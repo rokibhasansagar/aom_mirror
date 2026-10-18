@@ -12,6 +12,8 @@
 #ifndef AOM_AV1_ENCODER_ETHREAD_H_
 #define AOM_AV1_ENCODER_ETHREAD_H_
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -30,11 +32,14 @@ typedef struct EncWorkerData {
   int thread_id;
 } EncWorkerData;
 
-void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c);
+// Waits until the top-right dependency of column c in row r is met. Returns
+// true if the caller can continue, or false if it should exit because a worker
+// has encountered an error.
+bool av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c);
 void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
                            int cols);
 
-void av1_row_mt_sync_read_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
+bool av1_row_mt_sync_read_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
                                 int c);
 void av1_row_mt_sync_write_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
                                  int c, int cols);

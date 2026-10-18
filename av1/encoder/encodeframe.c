@@ -1378,19 +1378,13 @@ static inline void encode_sb_row(AV1_COMP *cpi, ThreadData *td,
        mi_col < tile_info->mi_col_end; mi_col += mib_size, sb_col_in_tile++) {
     // In realtime/allintra mode and when frequency of cost updates is off/tile,
     // wait for the top superblock to finish encoding. Otherwise, wait for the
-    // top-right superblock to finish encoding.
-    enc_row_mt->sync_read_ptr(
-        row_mt_sync, sb_row, sb_col_in_tile - delay_wait_for_top_right_sb(cpi));
-
-#if CONFIG_MULTITHREAD
-    if (row_mt_enabled) {
-      pthread_mutex_lock(enc_row_mt->mutex_);
-      const bool row_mt_exit = enc_row_mt->row_mt_exit;
-      pthread_mutex_unlock(enc_row_mt->mutex_);
-      // Exit in case any worker has encountered an error.
-      if (row_mt_exit) return;
+    // top-right superblock to finish encoding. Exit in case any worker has
+    // encountered an error.
+    if (!enc_row_mt->sync_read_ptr(
+            row_mt_sync, sb_row,
+            sb_col_in_tile - delay_wait_for_top_right_sb(cpi))) {
+      return;
     }
-#endif
 
     const int update_cdf = tile_data->allow_update_cdf && row_mt_enabled;
     if (update_cdf && (tile_info->mi_row_start != mi_row)) {

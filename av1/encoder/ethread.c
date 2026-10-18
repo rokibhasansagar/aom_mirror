@@ -10,6 +10,7 @@
  */
 
 #include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
 
 #include "aom_util/aom_pthread.h"
@@ -101,11 +102,17 @@ static inline void update_delta_lf_for_row_mt(AV1_COMP *cpi) {
   }
 }
 
-void av1_row_mt_sync_read_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
+// Value of num_finished_cols[r] after a worker has encountered an error. It
+// wakes up the workers waiting in av1_row_mt_sync_read() and tells them to
+// exit.
+#define ROW_MT_SYNC_EXIT INT_MAX
+
+bool av1_row_mt_sync_read_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
                                 int c) {
   (void)row_mt_sync;
   (void)r;
   (void)c;
+  return true;
 }
 
 void av1_row_mt_sync_write_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
@@ -116,7 +123,8 @@ void av1_row_mt_sync_write_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
   (void)cols;
 }
 
-void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
+bool av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
+  bool row_mt_continue = true;
 #if CONFIG_MULTITHREAD
   const int nsync = row_mt_sync->sync_range;
 
@@ -128,6 +136,7 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
                    row_mt_sync->intrabc_extra_top_right_sb_delay) {
       pthread_cond_wait(&row_mt_sync->cond_[r - 1], mutex);
     }
+    row_mt_continue = row_mt_sync->num_finished_cols[r - 1] != ROW_MT_SYNC_EXIT;
     pthread_mutex_unlock(mutex);
   }
 #else
@@ -135,6 +144,7 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
   (void)r;
   (void)c;
 #endif  // CONFIG_MULTITHREAD
+  return row_mt_continue;
 }
 
 void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
@@ -155,11 +165,10 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
   if (sig) {
     pthread_mutex_lock(&row_mt_sync->mutex_[r]);
 
-    // When a thread encounters an error, num_finished_cols[r] is set to maximum
-    // column number. In this case, the AOMMAX operation here ensures that
-    // num_finished_cols[r] is not overwritten with a smaller value thus
-    // preventing the infinite waiting of threads in the relevant sync_read()
-    // function.
+    // After an error num_finished_cols[r] holds ROW_MT_SYNC_EXIT, or the
+    // maximum column number in the first pass. AOMMAX keeps it from being
+    // lowered, so workers waiting in sync_read() still see it and do not wait
+    // forever.
     row_mt_sync->num_finished_cols[r] =
         AOMMAX(row_mt_sync->num_finished_cols[r], cur);
 
@@ -557,32 +566,36 @@ static void launch_loop_filter_rows(AV1_COMMON *cm, EncWorkerData *thread_data,
 }
 
 static void set_encoding_done(AV1_COMP *cpi) {
+#if CONFIG_MULTITHREAD
   AV1_COMMON *const cm = &cpi->common;
   const int tile_cols = cm->tiles.cols;
   const int tile_rows = cm->tiles.rows;
-  AV1EncRowMultiThreadInfo *const enc_row_mt = &cpi->mt_info.enc_row_mt;
   const int mib_size = cm->seq_params->mib_size;
 
   // In case of row-multithreading, due to top-right dependency, the worker on
   // an SB row waits for the completion of the encode of the top and top-right
-  // SBs. Hence, in case a thread (main/worker) encounters an error, update that
-  // encoding of every SB row in the frame is complete in order to avoid the
-  // dependent workers of every tile from waiting indefinitely.
+  // SBs. Hence, in case a thread (main/worker) encounters an error, mark every
+  // SB row in the frame with ROW_MT_SYNC_EXIT. This avoids dependent workers
+  // waiting indefinitely and makes them exit instead of encoding.
   for (int tile_row = 0; tile_row < tile_rows; tile_row++) {
     for (int tile_col = 0; tile_col < tile_cols; tile_col++) {
       TileDataEnc *const this_tile =
           &cpi->tile_data[tile_row * tile_cols + tile_col];
       const TileInfo *const tile_info = &this_tile->tile_info;
       AV1EncRowMultiThreadSync *const row_mt_sync = &this_tile->row_mt_sync;
-      const int sb_cols_in_tile = av1_get_sb_cols_in_tile(cm, tile_info);
       for (int mi_row = tile_info->mi_row_start, sb_row_in_tile = 0;
            mi_row < tile_info->mi_row_end;
            mi_row += mib_size, sb_row_in_tile++) {
-        enc_row_mt->sync_write_ptr(row_mt_sync, sb_row_in_tile,
-                                   sb_cols_in_tile - 1, sb_cols_in_tile);
+        pthread_mutex_lock(&row_mt_sync->mutex_[sb_row_in_tile]);
+        row_mt_sync->num_finished_cols[sb_row_in_tile] = ROW_MT_SYNC_EXIT;
+        pthread_cond_broadcast(&row_mt_sync->cond_[sb_row_in_tile]);
+        pthread_mutex_unlock(&row_mt_sync->mutex_[sb_row_in_tile]);
       }
     }
   }
+#else
+  (void)cpi;
+#endif  // CONFIG_MULTITHREAD
 }
 
 static bool lpf_mt_with_enc_enabled(int pipeline_lpf_mt_with_enc,
@@ -668,9 +681,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
     row_mt_exit = enc_row_mt->row_mt_exit;
-    // row_mt_exit check here can be avoided as it is checked after
-    // sync_read_ptr() in encode_sb_row(). However, checking row_mt_exit here,
-    // tries to return before calling the function get_next_job().
+    // encode_sb_row() stops when sync_read_ptr() reports an error, but the
+    // first SB row of a tile has no row above to wait on. Checking
+    // row_mt_exit here keeps the workers from starting a new job.
     if (!row_mt_exit &&
         !get_next_job(&cpi->tile_data[cur_tile_id], &current_mi_row,
                       cm->seq_params->mib_size)) {
