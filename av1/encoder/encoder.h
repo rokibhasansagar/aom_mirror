@@ -1604,9 +1604,9 @@ typedef struct {
    */
   /**@{*/
   /*!
-   * Reader.
+   * Reader. Returns true if the caller can continue.
    */
-  void (*sync_read_ptr)(AV1EncRowMultiThreadSync *const, int, int);
+  bool (*sync_read_ptr)(AV1EncRowMultiThreadSync *const, int, int);
   /*!
    * Writer.
    */
@@ -1636,7 +1636,7 @@ typedef struct {
   /*!
    * Reader.
    */
-  void (*intra_sync_read_ptr)(AV1EncRowMultiThreadSync *const, int, int);
+  bool (*intra_sync_read_ptr)(AV1EncRowMultiThreadSync *const, int, int);
   /*!
    * Writer.
    */
