@@ -5074,4 +5074,99 @@ const IntraBCTilesParams kIntraBCTilesParams[] = {
 INSTANTIATE_TEST_SUITE_P(AV1, IntraBCTilesTest,
                          ::testing::ValuesIn(kIntraBCTilesParams));
 
+// Sets kf_max_dist to 0 in the same aom_codec_enc_config_set() call that
+// raises the forced maximum frame size before the first frame. The encoder
+// buffers then grow to the new maximum and are reallocated for all intra
+// coding.
+void KfMaxDistZeroWithForcedMaxFrameSizeTest(unsigned int usage, int speed,
+                                             aom_kf_mode kf_mode) {
+  aom_codec_iface_t *iface = aom_codec_av1_cx();
+  aom_codec_enc_cfg_t cfg;
+  ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, usage), AOM_CODEC_OK);
+  cfg.g_w = 64;
+  cfg.g_h = 64;
+  cfg.g_threads = 1;
+  cfg.g_lag_in_frames = 0;
+  cfg.kf_mode = kf_mode;
+
+  aom_codec_ctx_t enc;
+  ASSERT_EQ(aom_codec_enc_init(&enc, iface, &cfg, 0), AOM_CODEC_OK);
+  ASSERT_EQ(aom_codec_control(&enc, AOME_SET_CPUUSED, speed), AOM_CODEC_OK);
+  cfg.g_forced_max_frame_width = 128;
+  cfg.g_forced_max_frame_height = 128;
+  cfg.kf_max_dist = 0;
+  ASSERT_EQ(aom_codec_enc_config_set(&enc, &cfg), AOM_CODEC_OK);
+
+  aom_image_t *img_small = aom_img_alloc(nullptr, AOM_IMG_FMT_I420, 64, 64, 1);
+  ASSERT_NE(img_small, nullptr);
+  FillImageRandom(img_small);
+  aom_image_t *img_large =
+      aom_img_alloc(nullptr, AOM_IMG_FMT_I420, 128, 128, 1);
+  ASSERT_NE(img_large, nullptr);
+  FillImageRandom(img_large);
+
+  EncodeOne(&enc, img_small, 0);
+  EncodeOne(&enc, img_small, 1);
+
+  cfg.g_w = 128;
+  cfg.g_h = 128;
+  ASSERT_EQ(aom_codec_enc_config_set(&enc, &cfg), AOM_CODEC_OK);
+  EncodeOne(&enc, img_large, 2);
+  EncodeOne(&enc, img_large, 3);
+
+  aom_img_free(img_small);
+  aom_img_free(img_large);
+  ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
+}
+
+TEST(EncodeAPI, KfMaxDistZeroWithForcedMaxFrameSize) {
+  KfMaxDistZeroWithForcedMaxFrameSizeTest(AOM_USAGE_REALTIME, 10, AOM_KF_AUTO);
+}
+
+TEST(EncodeAPI, KfMaxDistZeroWithForcedMaxFrameSizeKfDisabled) {
+  KfMaxDistZeroWithForcedMaxFrameSizeTest(AOM_USAGE_REALTIME, 10,
+                                          AOM_KF_DISABLED);
+}
+
+#if !CONFIG_REALTIME_ONLY
+TEST(EncodeAPI, KfMaxDistZeroWithForcedMaxFrameSizeGood) {
+  KfMaxDistZeroWithForcedMaxFrameSizeTest(AOM_USAGE_GOOD_QUALITY, 6,
+                                          AOM_KF_AUTO);
+}
+#endif  // !CONFIG_REALTIME_ONLY
+
+// kf_max_dist 0 skips the inter frame buffers, so every frame has to be a key
+// frame even when automatic key frames are disabled.
+TEST(EncodeAPI, KfMaxDistZeroKfDisabled) {
+  aom_codec_iface_t *iface = aom_codec_av1_cx();
+  aom_codec_enc_cfg_t cfg;
+  ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_REALTIME),
+            AOM_CODEC_OK);
+  cfg.g_w = 64;
+  cfg.g_h = 64;
+  cfg.kf_mode = AOM_KF_DISABLED;
+  cfg.kf_max_dist = 0;
+
+  aom_codec_ctx_t enc;
+  ASSERT_EQ(aom_codec_enc_init(&enc, iface, &cfg, 0), AOM_CODEC_OK);
+  ASSERT_EQ(aom_codec_control(&enc, AOME_SET_CPUUSED, 10), AOM_CODEC_OK);
+
+  aom_image_t *img = aom_img_alloc(nullptr, AOM_IMG_FMT_I420, 64, 64, 1);
+  ASSERT_NE(img, nullptr);
+  FillImageRandom(img);
+  for (int i = 0; i < 3; ++i) {
+    // Move the content so that the encoder runs motion search.
+    for (unsigned int r = 0; r < img->d_h; ++r) {
+      for (unsigned int c = 0; c < img->d_w; ++c) {
+        img->planes[0][r * img->stride[0] + c] =
+            static_cast<uint8_t>(((c + 4 * i) / 8 + r / 8) * 29);
+      }
+    }
+    EncodeOne(&enc, img, i);
+  }
+
+  aom_img_free(img);
+  ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
+}
+
 }  // namespace
