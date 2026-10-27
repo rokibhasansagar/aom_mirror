@@ -13,6 +13,8 @@
 #include <limits.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1051,21 +1053,32 @@ void av1_resize_and_extend_frame_c(const YV12_BUFFER_CONFIG *src,
     const int dst_h = dst->crop_heights[is_uv];
     uint8_t *dst_buffer = dst->buffers[i];
     const int dst_stride = dst->strides[is_uv];
-    for (int y = 0; y < dst_h; y += 16) {
+    // The 4:3 scaling step cannot be represented exactly in Q4. Reset the
+    // sampling position every three output pixels to match the specialized
+    // SIMD scalers, which advance by four input pixels at a time.
+    const int block_size =
+        4 * dst_w == 3 * src_w && 4 * dst_h == 3 * src_h ? 3 : 16;
+    for (int y = 0; y < dst_h; y += block_size) {
       const int y_q4 =
-          src_h == dst_h ? 0 : y * 16 * src_h / dst_h + phase_scaler;
-      for (int x = 0; x < dst_w; x += 16) {
+          src_h == dst_h
+              ? 0
+              : (int)((int64_t)y * 16 * src_h / dst_h + phase_scaler);
+      const int src_y = (int)((int64_t)y * src_h / dst_h);
+      for (int x = 0; x < dst_w; x += block_size) {
         const int x_q4 =
-            src_w == dst_w ? 0 : x * 16 * src_w / dst_w + phase_scaler;
+            src_w == dst_w
+                ? 0
+                : (int)((int64_t)x * 16 * src_w / dst_w + phase_scaler);
+        const int src_x = (int)((int64_t)x * src_w / dst_w);
         const uint8_t *src_ptr =
-            src_buffer + y * src_h / dst_h * src_stride + x * src_w / dst_w;
-        uint8_t *dst_ptr = dst_buffer + y * dst_stride + x;
+            src_buffer + (ptrdiff_t)src_y * src_stride + src_x;
+        uint8_t *dst_ptr = dst_buffer + (ptrdiff_t)y * dst_stride + x;
 
         // Width and height of the actual working area.
-        const int work_w = AOMMIN(16, dst_w - x);
-        const int work_h = AOMMIN(16, dst_h - y);
-        // SIMD versions of aom_scaled_2d() have some trouble handling
-        // nonstandard sizes, so fall back on the C version to handle borders.
+        const int work_w = AOMMIN(block_size, dst_w - x);
+        const int work_h = AOMMIN(block_size, dst_h - y);
+        // SIMD versions of aom_scaled_2d() have trouble with nonstandard sizes.
+        // Use the C version for borders and the 3x3 blocks used in 4:3 scaling.
         if (work_w != 16 || work_h != 16) {
           aom_scaled_2d_c(src_ptr, src_stride, dst_ptr, dst_stride, kernel,
                           x_q4 & 0xf, 16 * src_w / dst_w, y_q4 & 0xf,
