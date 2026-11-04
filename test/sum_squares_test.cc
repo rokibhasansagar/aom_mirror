@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -157,6 +158,60 @@ TEST_P(SumSquaresTest, ExtremeValues) {
 TEST_P(SumSquaresTest, ArbitraryWidthAndHeight) {
   // GenRandomData, width and height not necessarily multiple of 4
   RunTest(true, false);
+}
+
+TEST_P(SumSquaresTest, EdgeValues) {
+  static constexpr int kEdgeSizes[][2] = { { 8, 128 }, { 16, 128 } };
+  static constexpr int16_t kExtremeVals[] = { kInt13Max, -kInt13Max };
+  for (const auto &size : kEdgeSizes) {
+    const int width = size[0];
+    const int height = size[1];
+    const int strides[] = { width, 256 };
+    for (int stride : strides) {
+      for (int16_t val : kExtremeVals) {
+        for (int r = 0; r < height; ++r) {
+          for (int c = 0; c < width; ++c) {
+            src_[r * stride + c] = val;
+          }
+        }
+        const uint64_t res_ref = params_.ref_func(src_, stride, width, height);
+        uint64_t res_tst;
+        API_REGISTER_STATE_CHECK(
+            res_tst = params_.tst_func(src_, stride, width, height));
+        EXPECT_EQ(res_ref, res_tst)
+            << "Error: Sum Squares Edge Test [" << width << "x" << height
+            << ", stride=" << stride
+            << "] C output does not match optimized output.";
+      }
+    }
+  }
+#if HAVE_AVX2
+  if (params_.tst_func == &aom_sum_squares_2d_i16_avx2) {
+    static constexpr int kAvx2EdgeSizes[][2] = { { 4, 256 }, { 4, 260 },
+                                                 { 8, 132 }, { 16, 132 },
+                                                 { 0, 4 },   { 4, 0 },
+                                                 { 0, 0 } };
+    for (const auto &size : kAvx2EdgeSizes) {
+      const int width = size[0];
+      const int height = size[1];
+      const int stride = width > 0 ? width : 4;
+      for (int16_t val : kExtremeVals) {
+        for (int r = 0; r < height; ++r) {
+          for (int c = 0; c < width; ++c) {
+            src_[r * stride + c] = val;
+          }
+        }
+        const uint64_t res_ref = params_.ref_func(src_, stride, width, height);
+        uint64_t res_tst;
+        API_REGISTER_STATE_CHECK(
+            res_tst = params_.tst_func(src_, stride, width, height));
+        EXPECT_EQ(res_ref, res_tst)
+            << "Error: Sum Squares AVX2 Edge Test [" << width << "x" << height
+            << "] C output does not match optimized output.";
+      }
+    }
+  }
+#endif  // HAVE_AVX2
 }
 
 TEST_P(SumSquaresTest, DISABLED_Speed) { RunSpeedTest(); }
@@ -543,10 +598,10 @@ void SSE_Sum_Test::RunTest(bool is_random, int tx_size, int run_times) {
         GenExtremeData(width, height, stride, src_, -limit);
       }
     }
-    int sum_c = 0;
-    int64_t sse_intr = 0;
-    int sum_intr = 0;
-    int64_t sse_c = 0;
+    int sum_c = 12345;
+    int64_t sse_intr = -987654321LL;
+    int sum_intr = -54321;
+    int64_t sse_c = 123456789LL;
 
     params_.ref_func(src_, stride, width, height, &sum_c, &sse_c);
     params_.tst_func(src_, stride, width, height, &sum_intr, &sse_intr);
@@ -616,6 +671,40 @@ TestSSE_SumFuncs sse_sum_avx2[] = { TestSSE_SumFuncs(
 INSTANTIATE_TEST_SUITE_P(AVX2, SSE_Sum_Test,
                          Combine(ValuesIn(sse_sum_avx2),
                                  ValuesIn(kValidBlockSize)));
+
+TEST(AVX2_BlkSseSumTest, EdgeValues) {
+  static constexpr int kEdgeSizes[][2] = { { 4, 128 },  { 8, 128 }, { 16, 128 },
+                                           { 64, 128 }, { 4, 132 }, { 8, 132 },
+                                           { 16, 132 }, { 0, 4 },   { 4, 0 },
+                                           { 0, 0 } };
+  static constexpr int16_t kExtremeVals[] = { kInt13Max, -kInt13Max };
+  for (const auto &size : kEdgeSizes) {
+    const int width = size[0];
+    const int height = size[1];
+    const int strides[] = { width > 0 ? width : 4, 256 };
+    for (int stride : strides) {
+      const size_t buf_elems =
+          height > 0 ? static_cast<size_t>(height) * stride : 1;
+      for (int16_t val : kExtremeVals) {
+        std::vector<int16_t> buf(buf_elems, val);
+        int sum_c = 12345;
+        int64_t sse_c = 123456789LL;
+        int sum_tst = -54321;
+        int64_t sse_tst = -987654321LL;
+        aom_get_blk_sse_sum_c(buf.data(), stride, width, height, &sum_c,
+                              &sse_c);
+        API_REGISTER_STATE_CHECK(aom_get_blk_sse_sum_avx2(
+            buf.data(), stride, width, height, &sum_tst, &sse_tst));
+        EXPECT_EQ(sum_c, sum_tst)
+            << "Error: BlkSseSum AVX2 Edge Test [" << width << "x" << height
+            << ", stride=" << stride << "] sum mismatch.";
+        EXPECT_EQ(sse_c, sse_tst)
+            << "Error: BlkSseSum AVX2 Edge Test [" << width << "x" << height
+            << ", stride=" << stride << "] sse mismatch.";
+      }
+    }
+  }
+}
 #endif  // HAVE_AVX2
 
 #if CONFIG_HIGHWAY && HAVE_AVX512
