@@ -56,9 +56,12 @@ class NnPredictTest : public ::testing::TestWithParam<NnPredictTestParam> {
     aom_free(bias_buf);
   }
   void RunNnPredictTest(const NN_CONFIG *const shape);
+  void RunNnPredictReducePrecTest(const NN_CONFIG *const shape);
   void RunNnPredictSpeedTest(const NN_CONFIG *const shape, const int run_times);
   void RunNnPredictTest_all(const NN_CONFIG *const shapes,
                             const int num_shapes);
+  void RunNnPredictReducePrecTest_all(const NN_CONFIG *const shapes,
+                                      const int num_shapes);
   void RunNnPredictSpeedTest_all(const NN_CONFIG *const shapes,
                                  const int num_shapes, const int run_times);
 
@@ -134,6 +137,55 @@ void NnPredictTest::RunNnPredictTest(const NN_CONFIG *const shape) {
   }
 }
 
+void NnPredictTest::RunNnPredictReducePrecTest(const NN_CONFIG *const shape) {
+  float inputs[NN_MAX_NODES_PER_LAYER] = { 0 };
+  float outputs_test[NN_MAX_NODES_PER_LAYER] = { 0 };
+  float outputs_ref[NN_MAX_NODES_PER_LAYER] = { 0 };
+
+  NN_CONFIG nn_config = *shape;
+  for (int i = 0; i < NN_MAX_HIDDEN_LAYERS + 1; i++) {
+    nn_config.weights[i] = weights[i];
+    nn_config.bias[i] = bias[i];
+  }
+
+  for (int iter = 0; iter < 500 && !HasFatalFailure(); ++iter) {
+    for (int node = 0; node < shape->num_inputs; node++) {
+      inputs[node] =
+          static_cast<float>(static_cast<int>(rng_.Rand31() % 5) - 2) / 8.0f;
+    }
+    for (int layer = 0; layer < shape->num_hidden_layers; layer++) {
+      for (int node = 0; node < NN_MAX_NODES_PER_LAYER; node++) {
+        bias[layer][node] =
+            static_cast<float>(static_cast<int>(rng_.Rand31() % 17) - 8) / 8.0f;
+      }
+      for (int node = 0; node < NN_MAX_NODES_PER_LAYER * NN_MAX_NODES_PER_LAYER;
+           node++) {
+        weights[layer][node] =
+            static_cast<float>(static_cast<int>(rng_.Rand31() % 5) - 2) / 8.0f;
+      }
+    }
+    const int out_layer = shape->num_hidden_layers;
+    for (int node = 0; node < NN_MAX_NODES_PER_LAYER; node++) {
+      bias[out_layer][node] =
+          static_cast<float>(static_cast<int>(rng_.Rand31() % 65) - 32) /
+          1024.0f;
+    }
+    for (int node = 0; node < NN_MAX_NODES_PER_LAYER * NN_MAX_NODES_PER_LAYER;
+         node++) {
+      weights[out_layer][node] =
+          static_cast<float>(static_cast<int>(rng_.Rand31() % 5) - 2) / 8.0f;
+    }
+
+    av1_nn_predict_c(inputs, &nn_config, 1, outputs_ref);
+    target_func_(inputs, &nn_config, 1, outputs_test);
+
+    for (int node = 0; node < shape->num_outputs; node++) {
+      ASSERT_FLOAT_EQ(outputs_ref[node], outputs_test[node])
+          << "ReducePrec mismatch at node " << node;
+    }
+  }
+}
+
 void NnPredictTest::RunNnPredictSpeedTest(const NN_CONFIG *const shape,
                                           const int run_times) {
   float inputs[NN_MAX_NODES_PER_LAYER] = { 0 };
@@ -185,12 +237,27 @@ static const NN_CONFIG kShapes[] = {
   { 4, 3, 0, { 64 }, {}, {} },      { 9, 5, 0, { 0 }, {}, {} },
   { 6, 5, 0, { 0 }, {}, {} },       { 3, 2, 0, { 0 }, {}, {} },
   { 13, 13, 1, { 13 }, {}, {} },    { 6, 5, 1, { 5 }, {}, {} },
-  { 32, 8, 0, { 0 }, {}, {} },
+  { 32, 8, 0, { 0 }, {}, {} },      { 14, 1, 1, { 16 }, {}, {} },
+  { 4, 1, 1, { 8 }, {}, {} },       { 8, 1, 1, { 16 }, {}, {} },
+  { 8, 7, 0, { 0 }, {}, {} },       { 16, 5, 0, { 0 }, {}, {} },
+  { 12, 5, 0, { 0 }, {}, {} },      { 9, 4, 0, { 0 }, {}, {} },
+  { 9, 8, 0, { 0 }, {}, {} },       { 10, 4, 0, { 0 }, {}, {} },
+  { 10, 8, 0, { 0 }, {}, {} },      { 11, 12, 1, { 12 }, {}, {} },
+  { 11, 8, 0, { 0 }, {}, {} },      { 12, 4, 0, { 0 }, {}, {} },
+  { 12, 8, 0, { 0 }, {}, {} },      { 13, 4, 0, { 0 }, {}, {} },
+  { 13, 8, 0, { 0 }, {}, {} },      { 14, 4, 0, { 0 }, {}, {} },
+  { 14, 12, 1, { 8 }, {}, {} },     { 15, 4, 0, { 0 }, {}, {} },
+  { 15, 8, 0, { 0 }, {}, {} },
 };
 
 void NnPredictTest::RunNnPredictTest_all(const NN_CONFIG *const shapes,
                                          const int num_shapes) {
   for (int i = 0; i < num_shapes; i++) RunNnPredictTest(&shapes[i]);
+}
+
+void NnPredictTest::RunNnPredictReducePrecTest_all(
+    const NN_CONFIG *const shapes, const int num_shapes) {
+  for (int i = 0; i < num_shapes; i++) RunNnPredictReducePrecTest(&shapes[i]);
 }
 
 void NnPredictTest::RunNnPredictSpeedTest_all(const NN_CONFIG *const shapes,
@@ -202,6 +269,10 @@ void NnPredictTest::RunNnPredictSpeedTest_all(const NN_CONFIG *const shapes,
 
 TEST_P(NnPredictTest, RandomValues) {
   RunNnPredictTest_all(kShapes, sizeof(kShapes) / sizeof(kShapes[0]));
+}
+
+TEST_P(NnPredictTest, ReducePrec) {
+  RunNnPredictReducePrecTest_all(kShapes, sizeof(kShapes) / sizeof(kShapes[0]));
 }
 
 TEST_P(NnPredictTest, DISABLED_Speed) {

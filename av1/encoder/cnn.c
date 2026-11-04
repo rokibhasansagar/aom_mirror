@@ -39,30 +39,67 @@ static inline float softsign(float x) { return x / (fabsf(x) + 1.0f); }
 static inline float relu(float x) { return (x < 0) ? 0 : x; }
 
 typedef struct {
-  int allocsize;
+  size_t allocsize;
   int channels;
   int width, height, stride;
+  bool from_arena;
   float *buf[CNN_MAX_CHANNELS];
 } TENSOR;
 
-static void init_tensor(TENSOR *tensor) { memset(tensor, 0, sizeof(*tensor)); }
+typedef struct {
+  float *base;
+  size_t cap;
+  size_t used;
+} CNN_ARENA;
+
+static void init_tensor(TENSOR *tensor) {
+  tensor->allocsize = 0;
+  tensor->channels = 0;
+  tensor->width = 0;
+  tensor->height = 0;
+  tensor->stride = 0;
+  tensor->from_arena = false;
+  tensor->buf[0] = NULL;
+}
 
 static void free_tensor(TENSOR *tensor) {
   if (tensor->allocsize) {
-    aom_free(tensor->buf[0]);
+    if (!tensor->from_arena) {
+      aom_free(tensor->buf[0]);
+    }
     tensor->buf[0] = NULL;
     tensor->allocsize = 0;
+    tensor->channels = 0;
+    tensor->from_arena = false;
   }
 }
 
-static bool realloc_tensor(TENSOR *tensor, int channels, int width,
-                           int height) {
-  const int newallocsize = channels * width * height;
+static bool realloc_tensor(TENSOR *tensor, int channels, int width, int height,
+                           CNN_ARENA *arena) {
+  if (channels <= 0 || channels > CNN_MAX_CHANNELS || width <= 0 ||
+      height <= 0) {
+    return false;
+  }
+  const size_t w = (size_t)width;
+  const size_t h = (size_t)height;
+  const size_t ch = (size_t)channels;
+  if (w > SIZE_MAX / h) return false;
+  const size_t ch_size = w * h;
+  if (ch > SIZE_MAX / ch_size) return false;
+  const size_t newallocsize = ch * ch_size;
+  if (newallocsize > SIZE_MAX / sizeof(*tensor->buf[0])) return false;
   if (tensor->allocsize < newallocsize) {
     free_tensor(tensor);
-    tensor->buf[0] =
-        (float *)aom_malloc(sizeof(*tensor->buf[0]) * newallocsize);
-    if (!tensor->buf[0]) return false;
+    if (arena && newallocsize <= arena->cap - arena->used) {
+      tensor->buf[0] = arena->base + arena->used;
+      arena->used += newallocsize;
+      tensor->from_arena = true;
+    } else {
+      tensor->buf[0] =
+          (float *)aom_malloc(sizeof(*tensor->buf[0]) * newallocsize);
+      if (!tensor->buf[0]) return false;
+      tensor->from_arena = false;
+    }
     tensor->allocsize = newallocsize;
   }
   tensor->width = width;
@@ -70,7 +107,7 @@ static bool realloc_tensor(TENSOR *tensor, int channels, int width,
   tensor->stride = width;
   tensor->channels = channels;
   for (int c = 1; c < channels; ++c)
-    tensor->buf[c] = &tensor->buf[0][c * width * height];
+    tensor->buf[c] = &tensor->buf[0][(size_t)c * ch_size];
   return true;
 }
 
@@ -82,14 +119,14 @@ static void copy_tensor(const TENSOR *src, int copy_channels, int dst_offset,
   if (src->stride == dst->width && dst->stride == dst->width) {
     for (int c = 0; c < copy_channels; ++c) {
       memcpy(dst->buf[dst_offset + c], src->buf[c],
-             sizeof(*dst->buf[0]) * src->width * src->height);
+             sizeof(*dst->buf[0]) * (size_t)src->width * (size_t)src->height);
     }
   } else {
     for (int c = 0; c < copy_channels; ++c) {
       for (int r = 0; r < dst->height; ++r) {
-        memcpy(&dst->buf[dst_offset + c][r * dst->stride],
-               &src->buf[c][r * src->stride],
-               dst->width * sizeof(*dst->buf[c]));
+        memcpy(&dst->buf[dst_offset + c][(ptrdiff_t)r * dst->stride],
+               &src->buf[c][(ptrdiff_t)r * src->stride],
+               (size_t)dst->width * sizeof(*dst->buf[c]));
       }
     }
   }
@@ -102,7 +139,10 @@ static void assign_tensor(TENSOR *tensor, float *buf[CNN_MAX_CHANNELS],
   tensor->width = width;
   tensor->height = height;
   tensor->stride = stride;
-  if (buf) {
+  tensor->from_arena = false;
+  if (channels <= 0) {
+    tensor->buf[0] = NULL;
+  } else if (buf) {
     for (int c = 0; c < channels; ++c) tensor->buf[c] = buf[c];
   } else {
     for (int c = 0; c < channels; ++c) tensor->buf[c] = NULL;
@@ -110,32 +150,71 @@ static void assign_tensor(TENSOR *tensor, float *buf[CNN_MAX_CHANNELS],
 }
 
 static void swap_tensor(TENSOR *t1, TENSOR *t2) {
-  TENSOR t = *t1;
-  *t1 = *t2;
-  *t2 = t;
+  const int c1 = t1->channels;
+  const int c2 = t2->channels;
+  const int min_ch = AOMMIN(c1, c2);
+  const size_t tmp_alloc = t1->allocsize;
+  t1->allocsize = t2->allocsize;
+  t2->allocsize = tmp_alloc;
+  const bool tmp_from_arena = t1->from_arena;
+  t1->from_arena = t2->from_arena;
+  t2->from_arena = tmp_from_arena;
+  int tmp = t1->channels;
+  t1->channels = t2->channels;
+  t2->channels = tmp;
+  tmp = t1->width;
+  t1->width = t2->width;
+  t2->width = tmp;
+  tmp = t1->height;
+  t1->height = t2->height;
+  t2->height = tmp;
+  tmp = t1->stride;
+  t1->stride = t2->stride;
+  t2->stride = tmp;
+  // buf[0] is always initialized by init_tensor() even when channels == 0.
+  const int swap_end = AOMMAX(min_ch, 1);
+  for (int c = 0; c < swap_end; ++c) {
+    float *p = t1->buf[c];
+    t1->buf[c] = t2->buf[c];
+    t2->buf[c] = p;
+  }
+  for (int c = swap_end; c < c2; ++c) t1->buf[c] = t2->buf[c];
+  for (int c = swap_end; c < c1; ++c) t2->buf[c] = t1->buf[c];
 }
 
 // The concatenated tensor goes into dst with first the channels in
 // original dst followed by the channels in the src
-static bool concat_tensor(const TENSOR *src, TENSOR *dst) {
+static bool concat_tensor(const TENSOR *src, TENSOR *dst, CNN_ARENA *arena) {
   assert(src->width == dst->width);
   assert(src->height == dst->height);
+  if (src->channels <= 0 || dst->channels <= 0 ||
+      dst->channels > CNN_MAX_CHANNELS - src->channels || dst->width <= 0 ||
+      dst->height <= 0) {
+    return false;
+  }
 
   const int dst_channels = dst->channels;
   const int channels = dst->channels + src->channels;
-  const int newallocsize = channels * dst->width * dst->height;
+  const size_t w = (size_t)dst->width;
+  const size_t h = (size_t)dst->height;
+  if (w > SIZE_MAX / h) return false;
+  const size_t ch_size = w * h;
+  if ((size_t)channels > SIZE_MAX / ch_size) return false;
+  const size_t newallocsize = (size_t)channels * ch_size;
   if (dst->allocsize < newallocsize) {
     TENSOR t;
     init_tensor(&t);
     // allocate new buffers and copy first the dst channels
-    if (!realloc_tensor(&t, channels, dst->width, dst->height)) return false;
+    if (!realloc_tensor(&t, channels, dst->width, dst->height, arena))
+      return false;
     copy_tensor(dst, dst->channels, 0, &t);
     // Swap the tensors and free the old buffers
     swap_tensor(dst, &t);
     free_tensor(&t);
   }
+  dst->channels = channels;
   for (int c = 1; c < channels; ++c)
-    dst->buf[c] = &dst->buf[0][c * dst->width * dst->height];
+    dst->buf[c] = &dst->buf[0][(size_t)c * ch_size];
   // Copy the channels in src after the first dst_channels channels.
   copy_tensor(src, src->channels, dst_channels, dst);
   return true;
@@ -312,6 +391,16 @@ void av1_cnn_add_c(float **output, int channels, int width, int height,
 void av1_cnn_activate_c(float **output, int channels, int width, int height,
                         int stride, ACTIVATION layer_activation) {
   if (layer_activation == RELU) {
+    if (stride == width && channels > 0 && width > 0 && height > 0) {
+      const size_t ch_size = (size_t)width * (size_t)height;
+      for (int c = 0; c < channels; ++c) {
+        float *const ptr = output[c];
+        for (size_t idx = 0; idx < ch_size; ++idx) {
+          ptr[idx] = relu(ptr[idx]);
+        }
+      }
+      return;
+    }
     for (int c = 0; c < channels; ++c) {
       for (int i = 0; i < height; ++i)
         for (int j = 0; j < width; ++j)
@@ -332,7 +421,8 @@ void av1_cnn_activate_c(float **output, int channels, int width, int height,
 
 static bool copy_active_tensor_to_branches(const TENSOR *layer_active_tensor,
                                            const CNN_LAYER_CONFIG *layer_config,
-                                           int branch, TENSOR branch_output[]) {
+                                           int branch, TENSOR branch_output[],
+                                           CNN_ARENA *arena) {
   const CNN_BRANCH_CONFIG *branch_config = &layer_config->branch_config;
   for (int b = 0; b < CNN_MAX_BRANCHES; ++b) {
     if ((branch_config->input_to_branches & (1 << b)) && b != branch) {
@@ -344,7 +434,7 @@ static bool copy_active_tensor_to_branches(const TENSOR *layer_active_tensor,
                               : layer_active_tensor->channels;
       if (!realloc_tensor(&branch_output[b], copy_channels,
                           layer_active_tensor->width,
-                          layer_active_tensor->height)) {
+                          layer_active_tensor->height, arena)) {
         return false;
       }
       copy_tensor(layer_active_tensor, copy_channels, 0, &branch_output[b]);
@@ -905,8 +995,14 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
                        const CNN_THREAD_DATA *thread_data,
                        CNN_MULTI_OUT *output_struct) {
   bool success = false;
-  TENSOR tensor1[CNN_MAX_BRANCHES] = { { 0 } };
-  TENSOR tensor2[CNN_MAX_BRANCHES] = { { 0 } };
+  TENSOR tensor1[CNN_MAX_BRANCHES];
+  TENSOR tensor2[CNN_MAX_BRANCHES];
+  // 20 * 16 * 16 = 5120 floats (20 KiB) covers Layer 0's 16x16x20 intra-
+  // partition intermediate tensor on stack; larger or concurrent tensors fall
+  // back to aom_malloc() cleanly.
+  enum { kCnnArenaElems = 5120 };
+  DECLARE_ALIGNED(32, float, stack_buf[kCnnArenaElems]);
+  CNN_ARENA arena = { stack_buf, sizeof(stack_buf) / sizeof(stack_buf[0]), 0 };
 
   float **output[CNN_MAX_BRANCHES];
   const int *out_chs = output_struct->output_channels;
@@ -948,7 +1044,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
     const int output_num = layer_config->output_num;
     if (output_num == -1) {  // Non-output layer
       if (!realloc_tensor(&tensor2[branch], layer_config->out_channels, o_width,
-                          o_height)) {
+                          o_height, &arena)) {
         goto Error;
       }
     } else {  // Output layer
@@ -965,7 +1061,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
 
     if (layer_config->branch_copy_type == BRANCH_INPUT) {
       if (!copy_active_tensor_to_branches(&tensor1[branch], layer_config,
-                                          branch, tensor2)) {
+                                          branch, tensor2, &arena)) {
         goto Error;
       }
     }
@@ -995,7 +1091,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
 
     if (layer_config->branch_copy_type == BRANCH_OUTPUT) {
       if (!copy_active_tensor_to_branches(&tensor2[branch], layer_config,
-                                          branch, tensor2)) {
+                                          branch, tensor2, &arena)) {
         goto Error;
       }
     }
@@ -1013,9 +1109,11 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
     }
 
     // Non-linearity
-    av1_cnn_activate(tensor2[branch].buf, tensor2[branch].channels,
-                     tensor2[branch].width, tensor2[branch].height,
-                     tensor2[branch].stride, layer_config->activation);
+    if (layer_config->activation != NONE) {
+      av1_cnn_activate(tensor2[branch].buf, tensor2[branch].channels,
+                       tensor2[branch].width, tensor2[branch].height,
+                       tensor2[branch].stride, layer_config->activation);
+    }
 
     if (layer_config->bn_params.bn_gamma) {
       av1_cnn_batchnorm(
@@ -1032,7 +1130,8 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
           if ((branch_config->branches_to_combine & (1 << b)) && b != branch) {
             assert(check_tensor_equal_dims(&tensor2[b], &tensor2[branch]));
             assert(tensor2[b].channels > 0);
-            if (!concat_tensor(&tensor2[b], &tensor2[branch])) goto Error;
+            if (!concat_tensor(&tensor2[b], &tensor2[branch], &arena))
+              goto Error;
           }
         }
       } else {  // Output layer
@@ -1063,7 +1162,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
 
     if (layer_config->branch_copy_type == BRANCH_COMBINED) {
       if (!copy_active_tensor_to_branches(&tensor2[branch], layer_config,
-                                          branch, tensor2)) {
+                                          branch, tensor2, &arena)) {
         goto Error;
       }
     }
@@ -1157,12 +1256,15 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
             &input[(ptrdiff_t)(height - 1) * in_stride - cnn_config->ext_width],
             (size_t)in_width * sizeof(*input));
     } else {
+      const uint8_t *const dgd_c = dgd[c];
       for (int i = -cnn_config->ext_height; i < height + cnn_config->ext_height;
-           ++i)
+           ++i) {
+        const uint8_t *const src_row = &dgd_c[(ptrdiff_t)i * stride];
+        float *const restrict dst_row = &input[(ptrdiff_t)i * in_stride];
         for (int j = -cnn_config->ext_width; j < width + cnn_config->ext_width;
              ++j)
-          input[(ptrdiff_t)i * in_stride + j] =
-              inv_255_lut[dgd[c][(ptrdiff_t)i * stride + j]];
+          dst_row[j] = inv_255_lut[src_row[j]];
+      }
     }
   }
   bool success = av1_cnn_predict((const float **)inputs, in_width, in_height,
