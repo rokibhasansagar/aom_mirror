@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <immintrin.h>
 #include <string.h>
 
@@ -3980,6 +3981,21 @@ static void dr_prediction_z2_Nx4_avx2(int N, uint8_t *dst, ptrdiff_t stride,
   }
 }
 
+static AOM_FORCE_INLINE __m128i dr_z2_pred_above_x8_avx2(
+    const uint8_t *above, int base_x, int y, int dx, int upsample_above,
+    __m128i shuf_even_odd, __m128i a16_128) {
+  assert(base_x >= -16);
+  const int shift_val = (((-y * dx) * (1 << upsample_above)) & 0x3f) >> 1;
+  const __m128i weights_x =
+      _mm_set1_epi16((int16_t)((shift_val << 8) | (32 - shift_val)));
+  const __m128i raw = _mm_loadu_si128((const __m128i *)(above + base_x));
+  const __m128i pairs_x =
+      upsample_above ? raw : _mm_shuffle_epi8(raw, shuf_even_odd);
+  const __m128i res16 = _mm_maddubs_epi16(pairs_x, weights_x);
+  const __m128i rounded = _mm_srli_epi16(_mm_add_epi16(res16, a16_128), 5);
+  return _mm_packus_epi16(rounded, rounded);
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -3991,135 +4007,101 @@ static void dr_prediction_z2_Nx8_avx2(int N, uint8_t *dst, ptrdiff_t stride,
   const int min_base_y = -(1 << upsample_left);
   const int frac_bits_x = 6 - upsample_above;
   const int frac_bits_y = 6 - upsample_left;
+  assert(dx > 0);
+  assert(dy > 0);
+  assert(upsample_above == 0 || upsample_above == 1);
+  assert(upsample_left == 0 || upsample_left == 1);
 
-  // pre-filter above pixels
-  // store in temp buffers:
-  //   above[x] * 32 + 16
-  //   above[x+1] - above[x]
-  // final pixels will be calculated as:
-  //   (above[x] * 32 + 16 + (above[x+1] - above[x]) * shift) >> 5
-  __m256i diff, a32, a16;
-  __m256i a0_x, a1_x;
-  __m128i a0_x128, a1_x128, min_base_y128, c3f;
-  __m128i c1234, dy128;
+  const __m128i a16_128 = _mm_set1_epi16(16);
+  const __m128i c3f = _mm_set1_epi16(0x3f);
+  const __m128i min_base_y128 = _mm_set1_epi16((int16_t)min_base_y);
+  const __m128i dy128 = _mm_set1_epi16((int16_t)dy);
+  const __m128i c1234 = _mm_setr_epi16(1, 2, 3, 4, 5, 6, 7, 8);
+  const __m128i mul_y128 = _mm_mullo_epi16(c1234, dy128);
+  const __m128i neg_mul_y128 = _mm_sub_epi16(_mm_setzero_si128(), mul_y128);
+  // Because (r << 6) * (1 << upsample_left) is a multiple of 64, the 6-bit
+  // fractional offset of (r << 6) - c * dy depends only on -c * dy and stays
+  // constant across all rows.
+  const __m128i shifty =
+      upsample_left
+          ? _mm_srli_epi16(_mm_and_si128(_mm_slli_epi16(neg_mul_y128, 1), c3f),
+                           1)
+          : _mm_srli_epi16(_mm_and_si128(neg_mul_y128, c3f), 1);
+  const __m128i weights_y = _mm_or_si128(
+      _mm_sub_epi16(_mm_set1_epi16(32), shifty), _mm_slli_epi16(shifty, 8));
+  // ((r << 6) - c * dy) >> frac_bits_y advances by (1 << upsample_left) per
+  // row because (1 << 6) >> (6 - upsample_left) == 1 << upsample_left.
+  __m128i running_base_y = _mm_srai_epi16(neg_mul_y128, frac_bits_y);
+  const __m128i step_y128 = _mm_set1_epi16((int16_t)(1 << upsample_left));
+  const __m128i shuf_even_odd =
+      _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8);
+  const __m128i c0100 = _mm_set1_epi16(0x0100);
 
-  a16 = _mm256_set1_epi16(16);
-  c3f = _mm_set1_epi16(0x3f);
-  min_base_y128 = _mm_set1_epi16(min_base_y);
-  dy128 = _mm_set1_epi16(dy);
-  c1234 = _mm_setr_epi16(1, 2, 3, 4, 5, 6, 7, 8);
-
-  for (int r = 0; r < N; r++) {
-    __m256i b, res, shift;
-    __m128i resx, resy, resxy, r6;
-
-    int y = r + 1;
-    int base_x = (-y * dx) >> frac_bits_x;
-    int base_shift = 0;
-    if (base_x < (min_base_x - 1)) {
-      base_shift = (min_base_x - base_x - 1) >> upsample_above;
-    }
-    int base_min_diff =
+  for (int r = 0; r < N;
+       r++, running_base_y = _mm_add_epi16(running_base_y, step_y128)) {
+    const int y = r + 1;
+    const int base_x = (-y * dx) >> frac_bits_x;
+    // First column c in [0..7] where (c << upsample_above) + base_x >=
+    // min_base_x; columns < base_min_diff predict from left, >= from above.
+    const int base_min_diff =
         (min_base_x - base_x + upsample_above) >> upsample_above;
-    if (base_min_diff > 8) {
-      base_min_diff = 8;
+
+    if (base_min_diff <= 0) {
+      const __m128i res_x = dr_z2_pred_above_x8_avx2(
+          above, base_x, y, dx, upsample_above, shuf_even_odd, a16_128);
+      _mm_storel_epi64((__m128i *)dst, res_x);
+      dst += stride;
+      continue;
+    }
+
+    // Clamp base_y to min_base_y across the 8 columns (non-increasing from
+    // lane 0 = max_y to lane 7 = min_y).
+    const __m128i base_y_c128 = _mm_max_epi16(running_base_y, min_base_y128);
+    const int min_y = (int16_t)_mm_extract_epi16(base_y_c128, 7);
+    const int max_y = (int16_t)_mm_extract_epi16(base_y_c128, 0);
+    const int offset_diff = max_y - min_y;
+
+    __m128i pairs_y;
+    if (offset_diff < 15) {
+      const __m128i min_y128 = _mm_set1_epi16((int16_t)min_y);
+      const __m128i base_y_offset = _mm_sub_epi16(base_y_c128, min_y128);
+      // base_y_offset holds 16-bit offsets in [0..14]; build [o, o + 1] pairs.
+      const __m128i shuf_y = _mm_add_epi8(
+          _mm_or_si128(base_y_offset, _mm_slli_epi16(base_y_offset, 8)), c0100);
+      const __m128i v = _mm_loadu_si128((const __m128i *)(left + min_y));
+      pairs_y = _mm_shuffle_epi8(v, shuf_y);
     } else {
-      if (base_min_diff < 0) base_min_diff = 0;
+      pairs_y = _mm_setr_epi16(
+          load_u16_unaligned(left + max_y),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 1)),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 2)),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 3)),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 4)),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 5)),
+          load_u16_unaligned(left + (int16_t)_mm_extract_epi16(base_y_c128, 6)),
+          load_u16_unaligned(left + min_y));
+    }
+    const __m128i res16_y = _mm_maddubs_epi16(pairs_y, weights_y);
+    const __m128i rounded_y =
+        _mm_srli_epi16(_mm_add_epi16(res16_y, a16_128), 5);
+    const __m128i res_y = _mm_packus_epi16(rounded_y, rounded_y);
+
+    if (base_min_diff >= 8) {
+      _mm_storel_epi64((__m128i *)dst, res_y);
+      dst += stride;
+      continue;
     }
 
-    if (base_shift > 7) {
-      a0_x = _mm256_setzero_si256();
-      a1_x = _mm256_setzero_si256();
-      shift = _mm256_setzero_si256();
-    } else {
-      a0_x128 = _mm_loadu_si128((__m128i *)(above + base_x + base_shift));
-      const int shift_val = (((-y * dx) * (1 << upsample_above)) & 0x3f) >> 1;
-      shift = _mm256_castsi128_si256(_mm_set1_epi16(shift_val));
-      if (upsample_above) {
-        a0_x128 =
-            _mm_shuffle_epi8(a0_x128, *(__m128i *)EvenOddMaskx[base_shift]);
-        a1_x128 = _mm_srli_si128(a0_x128, 8);
-      } else {
-        a1_x128 = _mm_srli_si128(a0_x128, 1);
-        a0_x128 = _mm_shuffle_epi8(a0_x128, *(__m128i *)LoadMaskx[base_shift]);
-        a1_x128 = _mm_shuffle_epi8(a1_x128, *(__m128i *)LoadMaskx[base_shift]);
-      }
-      a0_x = _mm256_castsi128_si256(_mm_cvtepu8_epi16(a0_x128));
-      a1_x = _mm256_castsi128_si256(_mm_cvtepu8_epi16(a1_x128));
-    }
+    // 0 < base_min_diff < 8 bounds base_x >= -16 (even for upsample_above ==
+    // 1), so loading 16 bytes from above + base_x stays in the 16-byte prefix.
+    assert(base_min_diff > 0 && base_min_diff < 8);
+    assert(base_x >= -16);
+    const __m128i res_x = dr_z2_pred_above_x8_avx2(
+        above, base_x, y, dx, upsample_above, shuf_even_odd, a16_128);
 
-    // y calc
-    __m128i a0_y, a1_y, shifty;
-    if (base_x < min_base_x) {
-      __m128i y_c128, base_y_c128;
-      r6 = _mm_set1_epi16(r << 6);
-      y_c128 = _mm_sub_epi16(r6, _mm_mullo_epi16(c1234, dy128));
-      base_y_c128 = _mm_srai_epi16(y_c128, frac_bits_y);
-      base_y_c128 = _mm_max_epi16(base_y_c128, min_base_y128);
-      const int min_y = (int16_t)_mm_extract_epi16(base_y_c128, 7);
-      const int max_y = (int16_t)_mm_extract_epi16(base_y_c128, 0);
-      const int offset_diff = max_y - min_y;
-      // When the vertical span fits within a 16-byte window, use masked vector
-      // load and _mm_shuffle_epi8 instead of scalar extracts.
-      if (offset_diff < 16) {
-        const __m128i min_y128 = _mm_set1_epi16((int16_t)min_y);
-        const __m128i base_y_offset = _mm_sub_epi16(base_y_c128, min_y128);
-        const __m128i base_y_offset128 =
-            _mm_packus_epi16(base_y_offset, base_y_offset);
-        const __m128i mask = *(__m128i *)LoadMaskz2[offset_diff >> 2];
-        const __m128i a0_y128 =
-            _mm_maskload_epi32((const int *)(left + min_y), mask);
-        const __m128i a1_y128 =
-            _mm_maskload_epi32((const int *)(left + min_y + 1), mask);
-        a0_y = _mm_cvtepu8_epi16(_mm_shuffle_epi8(a0_y128, base_y_offset128));
-        a1_y = _mm_cvtepu8_epi16(_mm_shuffle_epi8(a1_y128, base_y_offset128));
-      } else {
-        const __m128i pairs = _mm_setr_epi16(
-            load_u16_unaligned(left + max_y),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 1)),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 2)),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 3)),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 4)),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 5)),
-            load_u16_unaligned(left +
-                               (int16_t)_mm_extract_epi16(base_y_c128, 6)),
-            load_u16_unaligned(left + min_y));
-        a0_y = _mm_and_si128(pairs, _mm_set1_epi16(0x00ff));
-        a1_y = _mm_srli_epi16(pairs, 8);
-      }
-
-      if (upsample_left) {
-        shifty = _mm_srli_epi16(
-            _mm_and_si128(_mm_slli_epi16(y_c128, upsample_left), c3f), 1);
-      } else {
-        shifty = _mm_srli_epi16(_mm_and_si128(y_c128, c3f), 1);
-      }
-
-      a0_x = _mm256_inserti128_si256(a0_x, a0_y, 1);
-      a1_x = _mm256_inserti128_si256(a1_x, a1_y, 1);
-      shift = _mm256_inserti128_si256(shift, shifty, 1);
-    }
-
-    diff = _mm256_sub_epi16(a1_x, a0_x);  // a[x+1] - a[x]
-    a32 = _mm256_slli_epi16(a0_x, 5);     // a[x] * 32
-    a32 = _mm256_add_epi16(a32, a16);     // a[x] * 32 + 16
-
-    b = _mm256_mullo_epi16(diff, shift);
-    res = _mm256_add_epi16(a32, b);
-    res = _mm256_srli_epi16(res, 5);
-
-    resx = _mm_packus_epi16(_mm256_castsi256_si128(res),
-                            _mm256_castsi256_si128(res));
-    resy = _mm256_extracti128_si256(res, 1);
-    resy = _mm_packus_epi16(resy, resy);
-
-    resxy = _mm_blendv_epi8(resx, resy, *(__m128i *)BaseMask[base_min_diff]);
-    _mm_storel_epi64((__m128i *)(dst), resxy);
+    const __m128i resxy =
+        _mm_blendv_epi8(res_x, res_y, *(__m128i *)BaseMask[base_min_diff]);
+    _mm_storel_epi64((__m128i *)dst, resxy);
     dst += stride;
   }
 }
@@ -4218,8 +4200,10 @@ static void dr_prediction_z2_HxW_avx2(int H, int W, uint8_t *dst,
             (int16_t)_mm_extract_epi16(_mm256_castsi256_si128(base_y_c256), 0);
         int16_t offset_diff = max_y - min_y;
 
-        // Load 16 bytes for base_y, max_base_y is 30 so we may need a masked
-        // load
+        // Because W >= 16 implies upsample_left == 0, min_y is in [-1, H - 2]
+        // (<= 14 for H <= 16, so left + min_y + 1 + 15 <= left + 31, and
+        // within callers' padded buffers for larger H). Both 16-byte loads
+        // remain safe for offset_diff < 16 (including D135_PRED span 15).
         if (offset_diff < 16) {
           __m256i min_y256 = _mm256_set1_epi16(min_y);
 
@@ -4228,11 +4212,9 @@ static void dr_prediction_z2_HxW_avx2(int H, int W, uint8_t *dst,
               _mm_packs_epi16(_mm256_extracti128_si256(base_y_offset, 0),
                               _mm256_extracti128_si256(base_y_offset, 1));
 
-          __m128i a0_y128 = _mm_maskload_epi32(
-              (int *)(left + min_y), *(__m128i *)LoadMaskz2[offset_diff / 4]);
+          __m128i a0_y128 = _mm_loadu_si128((const __m128i *)(left + min_y));
           __m128i a1_y128 =
-              _mm_maskload_epi32((int *)(left + min_y + 1),
-                                 *(__m128i *)LoadMaskz2[offset_diff / 4]);
+              _mm_loadu_si128((const __m128i *)(left + min_y + 1));
           a0_y128 = _mm_shuffle_epi8(a0_y128, base_y_offset128);
           a1_y128 = _mm_shuffle_epi8(a1_y128, base_y_offset128);
           a0_y = _mm256_cvtepu8_epi16(a0_y128);
