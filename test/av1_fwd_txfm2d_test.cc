@@ -262,17 +262,44 @@ void AV1FwdTxfm2dMatchTest(TX_SIZE tx_size, lowbd_fwd_txfm_func target_func) {
       DECLARE_ALIGNED(32, int32_t, ref_output[64 * 64]);
       int input_stride = 64;
       ACMRandom rnd(ACMRandom::DeterministicSeed());
+      const int max_val = (1 << bd) - 1;
       for (int cnt = 0; cnt < 500; ++cnt) {
         if (cnt == 0) {
           for (int c = 0; c < cols; ++c) {
             for (int r = 0; r < rows; ++r) {
-              input[r * input_stride + c] = (1 << bd) - 1;
+              input[r * input_stride + c] = max_val;
+            }
+          }
+        } else if (cnt == 1) {
+          for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+              input[r * input_stride + c] = -max_val;
+            }
+          }
+        } else if (cnt == 2) {
+          for (int r = 0; r < rows; ++r) {
+            const int16_t val = (r & 1) ? -max_val : max_val;
+            for (int c = 0; c < cols; ++c) {
+              input[r * input_stride + c] = val;
+            }
+          }
+        } else if (cnt == 3) {
+          for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+              input[r * input_stride + c] = (c & 1) ? -max_val : max_val;
+            }
+          }
+        } else if (cnt == 4) {
+          for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+              input[r * input_stride + c] = ((r ^ c) & 1) ? -max_val : max_val;
             }
           }
         } else {
           for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-              input[r * input_stride + c] = rnd.Rand16() % (1 << bd);
+              input[r * input_stride + c] =
+                  (rnd.Rand16() % ((2 << bd) - 1)) - max_val;
             }
           }
         }
