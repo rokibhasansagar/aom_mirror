@@ -286,15 +286,35 @@ class HadamardTestBase
     const int kMaxBlockSize = 32 * 32;
     const int block_size = bw_ * bh_;
     const int kBitDepth = 8;
+    const int kExtremeVal = (1 << kBitDepth) - 1;
     DECLARE_ALIGNED(16, int16_t, a[kMaxBlockSize]);
     DECLARE_ALIGNED(16, OutputType, b[kMaxBlockSize]);
     memset(b, 0, sizeof(b));
 
     OutputType b_ref[kMaxBlockSize];
     memset(b_ref, 0, sizeof(b_ref));
-    for (int i = 0; i < 2; ++i) {
-      const int sign = (i == 0) ? 1 : -1;
-      for (int j = 0; j < block_size; ++j) a[j] = sign * ((1 << kBitDepth) - 1);
+    for (int pattern = 0; pattern < 6; ++pattern) {
+      for (int j = 0; j < block_size; ++j) {
+        const int row = j / bw_;
+        const int col = j % bw_;
+        int sign = 1;
+        switch (pattern) {
+          case 0: sign = 1; break;
+          case 1: sign = -1; break;
+          case 2:  // Left/right quadrant sign flip (stresses a0 - a1).
+            sign = (col < bw_ / 2) ? 1 : -1;
+            break;
+          case 3:  // Top/bottom quadrant sign flip (stresses b0 - b2).
+            sign = (row < bh_ / 2) ? 1 : -1;
+            break;
+          case 4:  // 2x2 quadrant checkerboard (stresses b1 - b3).
+            sign = ((row >= bh_ / 2) ^ (col >= bw_ / 2)) ? 1 : -1;
+            break;
+          case 5:  // 3 quadrants +255, 1 quadrant -255.
+          default: sign = (row >= bh_ / 2 && col >= bw_ / 2) ? -1 : 1; break;
+        }
+        a[j] = static_cast<int16_t>(sign * kExtremeVal);
+      }
 
       ReferenceHadamard(a, bw_, b_ref, bw_, bh_, shift_);
       API_REGISTER_STATE_CHECK(h_func_(a, bw_, b));
@@ -302,7 +322,7 @@ class HadamardTestBase
       // The order of the output is not important. Sort before checking.
       std::sort(b, b + block_size);
       std::sort(b_ref, b_ref + block_size);
-      EXPECT_EQ(memcmp(b, b_ref, sizeof(b)), 0);
+      EXPECT_EQ(memcmp(b, b_ref, sizeof(b)), 0) << "pattern=" << pattern;
     }
   }
 
