@@ -163,13 +163,14 @@ class QuantizeTestBase
     const int16_t *quant_shift = qtab_->quant.y_quant_shift[q];
     const int16_t *dequant = qtab_->dequant.y_dequant_QTX[q];
 
+    constexpr uint16_t kEobCanary = 0x5a5a;
     for (int i = 0; i < test_num; ++i) {
       if (is_loop) FillCoeffRandom();
 
       memset(qcoeff_ref, 0, 2 * n_coeffs * sizeof(*qcoeff_ref));
       memset(qcoeff, 0x5a, 2 * n_coeffs * sizeof(*qcoeff));
-      eob[0] = 0;
-      eob[1] = 0x5a5a;
+      eob[0] = static_cast<uint16_t>(~kEobCanary);
+      for (int k = 1; k < 8; ++k) eob[k] = kEobCanary;
 
       RunQuantizeFunc(coeff_ptr, n_coeffs, zbin, round, quant, quant_shift,
                       qcoeff, qcoeff_ref, dqcoeff, dqcoeff_ref, dequant,
@@ -189,6 +190,11 @@ class QuantizeTestBase
 
       ASSERT_EQ(eob[0], eob[1])
           << "eobs mismatch on test: " << i << " Q: " << q;
+      // eob[1] is the SIMD eob_ptr; eob[2..7] must stay untouched.
+      for (int k = 2; k < 8; ++k) {
+        ASSERT_EQ(eob[k], kEobCanary) << "eob_ptr overflow at word +" << (k - 1)
+                                      << " on test: " << i << " Q: " << q;
+      }
     }
   }
 
