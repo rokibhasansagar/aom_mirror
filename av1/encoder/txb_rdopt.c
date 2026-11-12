@@ -1381,11 +1381,6 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   const int *const eob_cost_tab =
       txb_eob_costs->eob_cost[tx_class != TX_CLASS_2D];
 
-  const int non_skip_cost = txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0];
-  const int non_skip_total_cost =
-      non_skip_cost +
-      get_tx_type_cost_mbmi(x, xd, mbmi, is_inter, plane, tx_size, tx_type,
-                            cpi->common.features.reduced_tx_set_used);
   int accu_rate = get_eob_cost_tab(eob, eob_cost_tab, txb_costs);
   int64_t accu_dist = 0;
   int si = eob - 1;
@@ -1476,8 +1471,7 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
         const unsigned int cul = abs_dc + ac_cul;
         p->txb_entropy_ctx[block] =
             (uint8_t)(AOMMIN(cul, COEFF_CONTEXT_MASK) | dc_sign);
-        *rate_cost = accu_rate + non_skip_total_cost;
-        return eob;
+        goto add_non_skip_total_cost;
       }
     }
   }
@@ -1501,6 +1495,8 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
       if (sharpness == 0) {
         const int skip_cost =
             txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][1];
+        const int non_skip_cost =
+            txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0];
         update_skip(&accu_rate, accu_dist, &eob, 1, nz_ci, rdmult, skip_cost,
                     non_skip_cost, qcoeff, dqcoeff);
       }
@@ -1576,6 +1572,8 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
       if (UNLIKELY(ctx_ptr->sharpness == 0) && ctx_ptr->nz_num <= max_nz_num) {
         const int skip_cost =
             ctx_ptr->txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][1];
+        const int non_skip_cost =
+            ctx_ptr->txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0];
         update_skip(&ctx_ptr->accu_rate, ctx_ptr->accu_dist, &ctx_ptr->eob,
                     ctx_ptr->nz_num, nz_ci, ctx_ptr->rdmult, skip_cost,
                     non_skip_cost, ctx_ptr->qcoeff, ctx_ptr->dqcoeff);
@@ -1592,7 +1590,6 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
     p->eobs[block] = 0;
     p->txb_entropy_ctx[block] = 0;
   } else {
-    accu_rate += non_skip_total_cost;
     p->eobs[block] = eob;
     const tran_low_t dc_val = qcoeff[0];
     const int dc_sign = ((dc_val < 0) + ((dc_val > 0) << 1))
@@ -1605,6 +1602,11 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
     }
     p->txb_entropy_ctx[block] =
         (uint8_t)(AOMMIN(cul_level, COEFF_CONTEXT_MASK) | dc_sign);
+  add_non_skip_total_cost:
+    accu_rate +=
+        txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0] +
+        get_tx_type_cost_mbmi(x, xd, mbmi, is_inter, plane, tx_size, tx_type,
+                              cpi->common.features.reduced_tx_set_used);
   }
 
   *rate_cost = accu_rate;
