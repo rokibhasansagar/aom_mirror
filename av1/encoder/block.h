@@ -1022,6 +1022,24 @@ typedef struct macroblock {
   //! Superblock level distortion propagation factor.
   double rb;
 
+  //! Superblock-level cache for TPL costs and coding-block rdmult values used
+  //! by \ref av1_get_cb_rdmult to avoid redundant TPL lookups and log/exp math.
+  int cb_rdmult_cur_frame_num;
+  int cb_rdmult_sb_row;
+  int cb_rdmult_sb_col;
+  int cb_rdmult_sb_gf_idx;
+  int cb_rdmult_sb_deltaq;
+  int cb_rdmult_sb_base_q;
+  int cb_rdmult_sb_base_rdmult;
+  double cb_rdmult_sb_rb;
+  int cb_rdmult_costs_row;
+  int cb_rdmult_costs_col;
+  int cb_rdmult_costs_gf_idx;
+  int cb_rdmult_16x16[MAX_TPL_BLK_IN_SB * MAX_TPL_BLK_IN_SB];
+  double cb_intra_cost_16x16[MAX_TPL_BLK_IN_SB * MAX_TPL_BLK_IN_SB];
+  double cb_mc_dep_cost_16x16[MAX_TPL_BLK_IN_SB * MAX_TPL_BLK_IN_SB];
+  double cb_cbcmp_16x16[MAX_TPL_BLK_IN_SB * MAX_TPL_BLK_IN_SB];
+
   //! Energy in the current source coding block. Used to calculate \ref rdmult
   int mb_energy;
   //! Energy in the current source superblock. Used to calculate \ref rdmult
