@@ -357,7 +357,7 @@ static void encode_block(int plane, int block, int blk_row, int blk_col,
                       &quant_param);
     av1_xform_quant(x, plane, block, blk_row, blk_col, plane_bsize, &txfm_param,
                     &quant_param);
-    if (use_trellis) {
+    if (use_trellis && p->eobs[block]) {
       TXB_CTX txb_ctx;
       get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx);
       av1_optimize_b(args->cpi, x, plane, block, tx_size, tx_type, &txb_ctx,
@@ -713,7 +713,7 @@ static void encode_block_intra(struct intra_b_args *const args, int block,
                  &args->txfm_param);
   SBUV_QUANT:
     av1_quant(x, plane, block, &args->txfm_param, &args->quant_param);
-    if (args->use_trellis) {
+    if (args->use_trellis && *eob) {
       TXB_CTX txb_ctx;
       int dummy_rate_cost = 0;
       get_txb_ctx(plane_bsize, tx_size, plane, &args->ta[blk_col],
