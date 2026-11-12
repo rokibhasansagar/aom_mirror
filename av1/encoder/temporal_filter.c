@@ -1652,6 +1652,18 @@ void av1_temporal_filter(AV1_COMP *cpi, const int filter_frame_lookahead_idx,
   // Only parallel level 0 frames go through temporal filtering.
   assert(cpi->ppi->gf_group.frame_parallel_level[gf_frame_index] == 0);
 
+  // At speed 3, leaf frames at low QP switch find_fractional_mv_step to
+  // SUBPEL_TREE_PRUNED_MORE. Because temporal filtering runs before per-frame
+  // speed features are updated for the new GOP, restore SUBPEL_TREE_PRUNED
+  // here so the previous leaf frame's setting does not leak into ARF/KF TF.
+  fractional_mv_step_fp *const saved_find_fractional_mv_step =
+      cpi->mv_search_params.find_fractional_mv_step;
+  if (cpi->oxcf.mode == GOOD && cpi->oxcf.speed == 3 &&
+      !cpi->oxcf.unit_test_cfg.motion_vector_unit_test) {
+    cpi->mv_search_params.find_fractional_mv_step =
+        av1_find_best_sub_pixel_tree_pruned;
+  }
+
   // Initialize temporal filter context structure.
   init_tf_ctx(cpi, filter_frame_lookahead_idx, gf_frame_index,
               compute_frame_diff, output_frame);
@@ -1674,6 +1686,7 @@ void av1_temporal_filter(AV1_COMP *cpi, const int filter_frame_lookahead_idx,
   }
   // Deallocate temporal filter buffers.
   tf_dealloc_data(tf_data, is_highbitdepth);
+  cpi->mv_search_params.find_fractional_mv_step = saved_find_fractional_mv_step;
 }
 
 int av1_is_temporal_filter_on(const AV1EncoderConfig *oxcf) {

@@ -3242,6 +3242,18 @@ static int64_t handle_inter_mode(
         find_ref_match_in_above_nbs(cm->mi_params.mi_cols, xd);
     ref_match_found_in_left_nb =
         find_ref_match_in_left_nbs(cm->mi_params.mi_rows, xd);
+    // For > 480p, exit early before ref_mv_idx_to_search() if TPL inter cost
+    // stats already prune ref_mv_idx 0 (which guarantees all ref_mv_idx entries
+    // in the loop below will also be pruned).
+    const int is_480p_or_lesser = AOMMIN(cm->width, cm->height) <= 480;
+    if (!is_480p_or_lesser && !ref_match_found_in_above_nb &&
+        !ref_match_found_in_left_nb && (ref_best_rd != INT64_MAX)) {
+      if (prune_modes_based_on_tpl_stats(
+              inter_cost_info_from_tpl, refs, 0, this_mode,
+              cpi->sf.inter_sf.prune_inter_modes_based_on_tpl)) {
+        return INT64_MAX;
+      }
+    }
   }
 
   // First, perform a simple translation search for each of the indices. If
