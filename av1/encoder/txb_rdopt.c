@@ -148,6 +148,17 @@ typedef struct {
   int min_eob_cutoff;
 } TxbOptCtx;
 
+static AOM_FORCE_INLINE int eval_better_qm_exact(tran_low_t tqc, tran_low_t dqc,
+                                                 tran_low_t dqc_low,
+                                                 int64_t scaled_qm, int rate,
+                                                 int rate_low, int64_t rdmult) {
+  const int64_t dist_diff = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) -
+                            get_coeff_dist_scaled_qm(tqc, dqc_low, scaled_qm);
+  const int64_t rd_thresh =
+      RDCOST(rdmult, rate_low, 0) - RDCOST(rdmult, rate, 0);
+  return dist_diff * (1 << RDDIV_BITS) > rd_thresh;
+}
+
 static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *__restrict ctx) {
   tran_low_t *const qcoeff = ctx->qcoeff;
   const tran_low_t qc = qcoeff[0];
@@ -190,29 +201,43 @@ static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *__restrict ctx) {
     }
 
     const int64_t rdmult = ctx->rdmult;
-    const int64_t rd_rate = RDCOST(rdmult, rate, 0);
-    const int64_t rd_low_rate = RDCOST(rdmult, rate_low, 0);
+    const int64_t approx_rd =
+        ((int64_t)(rate - rate_low) * rdmult) >> AV1_PROB_COST_SHIFT;
+    const int64_t sum_term = (int64_t)tqc * 2 - (int64_t)dqc - (int64_t)dqc_low;
     const qm_val_t *const qmatrix = ctx->qmatrix;
-    int64_t dist_diff_0, dist_diff_low_0;
+    int better;
     if (LIKELY(qmatrix != NULL)) {
       const int64_t scaled_qm = (int64_t)qmatrix[0] << shift;
-      dist_diff_0 = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm);
-      dist_diff_low_0 = (abs_qc == 1)
-                            ? get_coeff_dist_scaled_qm(tqc, 0, scaled_qm)
-                            : get_coeff_dist_scaled_qm(tqc, dqc_low, scaled_qm);
+      const int64_t sq_qm = scaled_qm * scaled_qm;
+      const int64_t approx_dd =
+          (((int64_t)(dqc - dqc_low) * sum_term) * sq_qm) >> (2 * AOM_QM_BITS);
+      const int64_t margin = approx_rd - (approx_dd * (1 << RDDIV_BITS));
+      if (margin >= 0) {
+        if (LIKELY(margin > (1 << RDDIV_BITS))) {
+          better = 1;
+        } else {
+          better = eval_better_qm_exact(tqc, dqc, dqc_low, scaled_qm, rate,
+                                        rate_low, rdmult);
+        }
+      } else {
+        better = 0;
+      }
     } else {
-      const int64_t tqc2 = (int64_t)tqc * 2;
-      dist_diff_0 = ((int64_t)dqc * (dqc - tqc2)) * (1LL << (2 * shift));
-      dist_diff_low_0 =
-          (abs_qc == 1)
-              ? 0
-              : (((int64_t)dqc_low * (dqc_low - tqc2)) * (1LL << (2 * shift)));
+      const int64_t dd_pos = ((int64_t)(dqc - dqc_low) * sum_term) *
+                             (1LL << (2 * shift + RDDIV_BITS));
+      if (approx_rd >= dd_pos) {
+        if (LIKELY(approx_rd > dd_pos)) {
+          better = 1;
+        } else {
+          better =
+              -dd_pos > RDCOST(rdmult, rate_low, 0) - RDCOST(rdmult, rate, 0);
+        }
+      } else {
+        better = 0;
+      }
     }
 
-    const int64_t rd = rd_rate + dist_diff_0 * (1 << RDDIV_BITS);
-    const int64_t rd_low = rd_low_rate + dist_diff_low_0 * (1 << RDDIV_BITS);
-
-    if (rd_low < rd) {
+    if (better) {
       qcoeff[0] = qc_low;
       ctx->dqcoeff[0] = dqc_low;
       levels[0] = AOMMIN(abs_qc_low, INT8_MAX);
@@ -319,17 +344,6 @@ static AOM_FORCE_INLINE int get_br_ctx_simple_fast(const uint8_t *const levels,
 static AOM_FORCE_INLINE uint64_t pack_rate_cul(int rate, tran_low_t abs_val) {
   const unsigned int capped = (unsigned int)AOMMIN(abs_val, COEFF_CONTEXT_MASK);
   return (uint64_t)(uint32_t)rate | ((uint64_t)capped << 32);
-}
-
-static AOM_FORCE_INLINE int eval_better_qm_exact(tran_low_t tqc, tran_low_t dqc,
-                                                 tran_low_t dqc_low,
-                                                 int64_t scaled_qm, int rate,
-                                                 int rate_low, int64_t rdmult) {
-  const int64_t dist_diff = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) -
-                            get_coeff_dist_scaled_qm(tqc, dqc_low, scaled_qm);
-  const int64_t rd_thresh =
-      RDCOST(rdmult, rate_low, 0) - RDCOST(rdmult, rate, 0);
-  return dist_diff * (1 << RDDIV_BITS) > rd_thresh;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
