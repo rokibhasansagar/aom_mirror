@@ -2499,6 +2499,50 @@ void av1_set_screen_content_options(AV1_COMP *cpi, FeatureFlags *features) {
   } else {
     estimate_screen_content(cpi, features);
   }
+
+  // In two-pass mode, inspect upcoming first-pass stats (up to 160 frames) to
+  // detect static screen-content sequences (slides, UI captures) that frame
+  // heuristics may miss, characterized by high zero-motion and intra-skip
+  // ratios.
+  if (is_stat_consumption_stage_twopass(cpi) &&
+      cpi->ppi->twopass.stats_buf_ctx != NULL) {
+    const FIRSTPASS_STATS *const start =
+        cpi->ppi->twopass.stats_buf_ctx->stats_in_start;
+    const FIRSTPASS_STATS *const end =
+        cpi->ppi->twopass.stats_buf_ctx->stats_in_end;
+    if (start != NULL && end != NULL && end > start) {
+      double sum_zm = 0.0;
+      double sum_intra_skip = 0.0;
+      int static_cnt = 0;
+      int total_cnt = 0;
+      const int max_frames = AOMMIN((int)(end - start), 160);
+      for (int idx = 0; idx < max_frames; ++idx) {
+        const FIRSTPASS_STATS *st = &start[idx];
+        const double zm = st->pcnt_inter - st->pcnt_motion;
+        sum_zm += zm;
+        sum_intra_skip += st->intra_skip_pct;
+        if (zm >= 0.80) ++static_cnt;
+        ++total_cnt;
+      }
+      if (total_cnt >= 10) {
+        const double mean_zm = sum_zm / total_cnt;
+        const double static_ratio = (double)static_cnt / total_cnt;
+        const double mean_intra_skip = sum_intra_skip / total_cnt;
+        cpi->ppi->twopass.is_static_sc_kf_group =
+            (mean_zm >= STATIC_SC_KF_MEAN_ZM_THRESH &&
+             static_ratio >= STATIC_SC_KF_RATIO_THRESH &&
+             mean_intra_skip >= STATIC_SC_KF_INTRA_SKIP_THRESH);
+      }
+    }
+  }
+  // Force screen content tools (palette and IntraBC) when the current KF group
+  // is identified as static screen content.
+  if (cpi->ppi->twopass.is_static_sc_kf_group) {
+    features->allow_screen_content_tools = 1;
+    features->allow_intrabc = 1;
+    cpi->use_screen_content_tools = 1;
+    cpi->is_screen_content_type = 1;
+  }
 }
 
 static void init_motion_estimation(AV1_COMP *cpi) {
