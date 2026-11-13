@@ -2290,6 +2290,112 @@ TEST(EncodeAPI, ChromaChangeInMovedBlockRealtime) {
     }
   }
 }
+
+// Encodes a flat 64x64 screen in realtime mode. In the second frame a chroma
+// dot appears. The luma stays flat, so the block stays 64x64, and its 32x32
+// chroma transform must not lose the dot. A smaller dot must not be lost in the
+// 16x16 chroma transform of the 32x32 block it ends up in either. With the same
+// luma the block is coded inter, with a new luma level intra.
+TEST(EncodeAPI, ChromaDotInFlatBlockRealtime) {
+  constexpr int kSize = 64;
+  // Color change of the dot.
+  constexpr int kDotDelta = 30;
+  // Chroma position and size of the dot, and the quantizer.
+  struct DotCase {
+    int x;
+    int y;
+    int size;
+    int q;
+  };
+  constexpr DotCase kDots[] = { { 8, 8, 4, 20 }, { 4, 4, 2, 18 } };
+  for (const DotCase &dot : kDots) {
+    for (const int luma : { 128, 60 }) {
+      for (int speed = 7; speed <= 11; ++speed) {
+        SCOPED_TRACE(testing::Message() << "dot size " << dot.size << ", luma "
+                                        << luma << ", speed " << speed);
+        aom_codec_iface_t *iface = aom_codec_av1_cx();
+        aom_codec_enc_cfg_t cfg;
+        ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_REALTIME),
+                  AOM_CODEC_OK);
+        cfg.g_w = kSize;
+        cfg.g_h = kSize;
+        cfg.g_lag_in_frames = 0;
+        cfg.g_threads = 1;
+        cfg.rc_min_quantizer = dot.q;
+        cfg.rc_max_quantizer = dot.q;
+
+        aom_codec_ctx_t enc;
+        ASSERT_EQ(aom_codec_enc_init(&enc, iface, &cfg, 0), AOM_CODEC_OK);
+        ASSERT_EQ(aom_codec_control(&enc, AOME_SET_CPUUSED, speed),
+                  AOM_CODEC_OK);
+        ASSERT_EQ(
+            aom_codec_control(&enc, AV1E_SET_TUNE_CONTENT, AOM_CONTENT_SCREEN),
+            AOM_CODEC_OK);
+        // Decode to 8 bit buffers even when FORCE_HIGHBITDEPTH_DECODING is on.
+        aom_codec_dec_cfg_t dec_cfg = {};
+        dec_cfg.allow_lowbitdepth = 1;
+        aom_codec_ctx_t dec;
+        ASSERT_EQ(aom_codec_dec_init(&dec, aom_codec_av1_dx(), &dec_cfg, 0),
+                  AOM_CODEC_OK);
+
+        aom_image_t *img =
+            aom_img_alloc(nullptr, AOM_IMG_FMT_I420, kSize, kSize, 1);
+        ASSERT_NE(img, nullptr);
+        for (int frame = 0; frame < 2; ++frame) {
+          for (int y = 0; y < kSize; ++y) {
+            memset(img->planes[0] + y * img->stride[0], frame ? luma : 128,
+                   kSize);
+          }
+          for (int plane = 1; plane < 3; ++plane) {
+            for (int y = 0; y < kSize / 2; ++y) {
+              uint8_t *row = img->planes[plane] + y * img->stride[plane];
+              memset(row, 128, kSize / 2);
+              if (frame == 1 && y >= dot.y && y < dot.y + dot.size) {
+                memset(row + dot.x,
+                       plane == 1 ? 128 + kDotDelta : 128 - kDotDelta,
+                       dot.size);
+              }
+            }
+          }
+          ASSERT_EQ(aom_codec_encode(&enc, img, frame, 1, 0), AOM_CODEC_OK);
+          aom_codec_iter_t iter = nullptr;
+          while (const aom_codec_cx_pkt_t *pkt =
+                     aom_codec_get_cx_data(&enc, &iter)) {
+            if (pkt->kind != AOM_CODEC_CX_FRAME_PKT) continue;
+            ASSERT_EQ(
+                aom_codec_decode(
+                    &dec, static_cast<const uint8_t *>(pkt->data.frame.buf),
+                    pkt->data.frame.sz, nullptr),
+                AOM_CODEC_OK);
+            aom_codec_iter_t dec_iter = nullptr;
+            const aom_image_t *decoded = aom_codec_get_frame(&dec, &dec_iter);
+            ASSERT_NE(decoded, nullptr);
+            if (frame == 0) continue;
+            for (int plane = 1; plane < 3; ++plane) {
+              int sse = 0;
+              for (int y = dot.y; y < dot.y + dot.size; ++y) {
+                const uint8_t *src =
+                    img->planes[plane] + y * img->stride[plane];
+                const uint8_t *out =
+                    decoded->planes[plane] + y * decoded->stride[plane];
+                for (int x = dot.x; x < dot.x + dot.size; ++x) {
+                  const int diff = out[x] - src[x];
+                  sse += diff * diff;
+                }
+              }
+              // 30 dB or better. A dot lost in the transform gives about 28 dB.
+              EXPECT_LT(sse, 65 * dot.size * dot.size) << "plane " << plane;
+            }
+          }
+        }
+
+        aom_img_free(img);
+        ASSERT_EQ(aom_codec_destroy(&dec), AOM_CODEC_OK);
+        ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
+      }
+    }
+  }
+}
 #endif  // CONFIG_AV1_DECODER
 
 #if !CONFIG_REALTIME_ONLY
