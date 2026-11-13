@@ -759,6 +759,9 @@ typedef struct {
   //! spatial_pred_cost
   int spatial_pred_cost[SPATIAL_PREDICTION_PROBS][MAX_SEGMENTS];
   /**@}*/
+
+  //! Whether inter-frame mode cost tables have been populated at least once.
+  uint8_t inter_mode_costs_initialized;
 } ModeCosts;
 
 /*! \brief Holds mv costs for encoding and motion search.
