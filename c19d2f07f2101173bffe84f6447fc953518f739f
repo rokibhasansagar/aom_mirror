@@ -1,0 +1,50 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f860af63_aeaf63bf",
+        "filename": "aom_dsp/variance_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 1171,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T21:35:13Z",
+      "side": 1,
+      "message": "instead of doing this, you can just guard the calling in _avx512.cc with `!CONFIG_REALTIME_ONLY`. Same as the macro defined below (with CONFIG_AV1_HIGHBITDEPTH).",
+      "range": {
+        "startLine": 1170,
+        "startChar": 0,
+        "endLine": 1171,
+        "endChar": 47
+      },
+      "revId": "c19d2f07f2101173bffe84f6447fc953518f739f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2005bae4_2b013c81",
+        "filename": "aom_dsp/variance_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 1213,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T21:35:13Z",
+      "side": 1,
+      "message": "I think it\u0027s better to keep the callsites for low bd and high bd version separate.",
+      "range": {
+        "startLine": 1213,
+        "startChar": 0,
+        "endLine": 1213,
+        "endChar": 32
+      },
+      "revId": "c19d2f07f2101173bffe84f6447fc953518f739f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
