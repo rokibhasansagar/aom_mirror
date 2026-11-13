@@ -1,0 +1,50 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "93857e41_de7f2200",
+        "filename": "aom_dsp/aom_dsp.cmake",
+        "patchSetId": 10
+      },
+      "lineNbr": 190,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T20:37:01Z",
+      "side": 1,
+      "message": "this should come before reduce_sum_hwy.h to keep the list sorted.",
+      "range": {
+        "startLine": 190,
+        "startChar": 17,
+        "endLine": 190,
+        "endChar": 47
+      },
+      "revId": "84136e3bcdc82e30d9fbd19774db62fe60115449",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "44feeaa4_6f371997",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 573,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T20:37:01Z",
+      "side": 1,
+      "message": "can you put the block size as the macro argument? it\u0027ll be clear what block size has been optimized in _avx512.c without digging into this macro. Same for the macro below.",
+      "range": {
+        "startLine": 573,
+        "startChar": 39,
+        "endLine": 573,
+        "endChar": 46
+      },
+      "revId": "84136e3bcdc82e30d9fbd19774db62fe60115449",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
