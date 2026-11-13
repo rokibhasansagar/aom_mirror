@@ -1,0 +1,28 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "26e7d0b0_4504aa2a",
+        "filename": "av1/encoder/ratectrl.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 3825,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T16:11:51Z",
+      "side": 1,
+      "message": "Thanks for the clean `N -\u003e 0` and `AOM_KF_DISABLED` fixes! One remaining issue with `\u0026\u0026 svc-\u003espatial_layer_id \u003d\u003d 0` here: when `key_freq_max \u003d\u003d 0` (at init or after `N -\u003e 0` reallocates buffers), `mv_costs` and the other inter-frame buffers aren\u0027t allocated for spatial enhancement layers either, so letting `svc-\u003espatial_layer_id \u003e 0` fall through to `INTER_FRAME` still crashes in `mv_cost()` (`mcomp.c:298`) in spatial SVC (on superframe 0 SL1 at speeds 5–6, and at speed 10 when SL1 searches `NEWMV`).\n\nDropping `\u0026\u0026 svc-\u003espatial_layer_id \u003d\u003d 0` here (and removing the now-redundant `cpi-\u003eoxcf.kf_cfg.key_freq_max \u003d\u003d 0 ||` on line 3833, plus updating the commit message note) — or setting `*frame_type \u003d INTRA_ONLY_FRAME` for `spatial_layer_id \u003e 0` when `key_freq_max \u003d\u003d 0` below — fixes spatial SVC as well.",
+      "range": {
+        "startLine": 3823,
+        "startChar": 0,
+        "endLine": 3825,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "3036c34161ec16d23b9c054096bcd29cc1ee30a9",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
