@@ -1,0 +1,118 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "31b4765e_f5c70d65",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 23,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-13T18:31:47Z",
+      "side": 1,
+      "message": "nit: `\"aom_dsp/reduce_sum_hwy.h\"` and `\"aom_ports/mem.h\"` are unused here and can be removed (unless `CalcTotSadAndStore512` uses `BlockReduceSum` from `reduce_sum_hwy.h`).",
+      "range": {
+        "startLine": 22,
+        "startChar": 0,
+        "endLine": 23,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "36e166e0_6ef85be0",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 46,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-13T18:31:47Z",
+      "side": 1,
+      "message": "IMPORTANT: `hn::PromoteLowerTo` / `hn::PromoteTo` (`vpmovsxwd`) sign-extends the 16 `int16_t` lanes linearly (`[0..3, 4..7, 8..11, 12..15]`), whereas AVX2 `store_tran_low()` (`aom_dsp/x86/bitdepth_conversion_avx2.h:24`) uses in-128-bit-lane `_mm256_unpacklo_epi16` / `_mm256_unpackhi_epi16` and swaps `[4..7]` with `[8..11]` in every 16-element group (matching the extra shift loop at the end of `aom_hadamard_16x16_c` in `aom_dsp/avg.c:280-288` and `aom_hadamard_32x32_c`).\n\nIn `av1_block_yrd()` (`av1/encoder/nonrd_opt.c:204`, `use_hbd \u003d\u003d 1`), `aom_hadamard_16x16` is paired with `default_scan_fp_16x16_transpose` and `av1_default_iscan_fp_16x16_transpose` (`av1/encoder/nonrd_opt.h:260-342`), which have indices `4..7` and `8..11` swapped in every 16-element row and rely on that exact layout when computing `eob`. (`HadamardLowbdTest` in `test/hadamard_test.cc:271` did not catch this because `HadamardTestBase` calls `std::sort` on `b` and `b_ref` before `memcmp`.)\n\nYou can match `aom_hadamard_16x16_c` / `aom_hadamard_16x16_avx2` and `aom_hadamard_32x32_c` / `aom_hadamard_32x32_avx2` with zero extra instructions by templating `Hadamard16x16QuadrantButterfly512\u003cbool DoShift, class D16\u003e` (and `Hadamard16x16Impl\u003cbool IsFinal, bool DoShift\u003e`) to fold the `[4..7] \u003c-\u003e [8..11]` swap into the existing `TwoTablesLookupLanes` index tables when `DoShift` is true (`Hadamard16x16` and `Hadamard32x32` pass `DoShift \u003d true`, while `HadamardLp16x16` passes `DoShift \u003d false`):\n```cpp\n  HWY_ALIGN static constexpr int64_t kEvenBlocks[8] \u003d {\n    0,         DoShift ? 4 : 1, DoShift ? 1 : 4,         5,\n    8 + 0,     DoShift ? 8 + 4 : 8 + 1, DoShift ? 8 + 1 : 8 + 4, 8 + 5\n  };\n  HWY_ALIGN static constexpr int64_t kOddBlocks[8] \u003d {\n    2,         DoShift ? 6 : 3, DoShift ? 3 : 6,         7,\n    8 + 2,     DoShift ? 8 + 6 : 8 + 3, DoShift ? 8 + 3 : 8 + 6, 8 + 7\n  };\n```",
+      "range": {
+        "startLine": 33,
+        "startChar": 0,
+        "endLine": 46,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c3cf7788_838b528b",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 531,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-13T18:31:47Z",
+      "side": 1,
+      "message": "optional: On `HWY_AVX3_DL`, `hn::ReorderWidenMulAccumulate(d32, s, one, accum0, accum1)` emits `_mm512_dpwssd_epi32(accum0, s, one)` and ignores `accum1`, so passing `accum0` to both calls in the unrolled loop serializes both `vpdpwssd` instructions on the same accumulator. Using a second accumulator pair (`accum2`, `accum3`) for `s1` breaks that dependency chain (matching `Satd` above). Also, at most one `kLanes` vector remains after the `2 * kLanes` loop, so `for (; i \u003c length; ...)` in `Satd` and `SatdLp` can be `if (i \u003c length)`.",
+      "range": {
+        "startLine": 522,
+        "startChar": 0,
+        "endLine": 531,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3abd7f29_9d84db49",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 579,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-13T18:31:47Z",
+      "side": 1,
+      "message": "optional: In `av1_int_pro_motion_estimation()` (`av1/encoder/mcomp.c:2173`), `aom_int_pro_row` is called with `width_ref_buf \u003d search_size_width_left + search_size_width_right + bw` (a multiple of 16, such as `96` or `160`). Stepping through 64-column chunks with `int wd \u003d 0; for (; wd + 64 \u003c\u003d width; wd +\u003d 64)` followed by `if (wd + 32 \u003c\u003d width)` and `if (wd \u003c width)` avoids falling back to AVX2 for the entire buffer when `width \u003e 32` is not a multiple of 64.",
+      "range": {
+        "startLine": 541,
+        "startChar": 0,
+        "endLine": 579,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3244d1c7_2931dacd",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 610,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-13T18:31:47Z",
+      "side": 1,
+      "message": "nit: Since the `width \u003d\u003d 128` and `width \u003d\u003d 64` loops process 4 rows per iteration (`ht +\u003d 4`), also assert `height % 4 \u003d\u003d 0` here:\n```cpp\nassert(width % 16 \u003d\u003d 0 \u0026\u0026 height % 4 \u003d\u003d 0);\n```",
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
