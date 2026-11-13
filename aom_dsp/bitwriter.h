@@ -32,6 +32,10 @@
 extern "C" {
 #endif
 
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
+
 struct aom_writer {
   unsigned int pos;
   uint8_t *buffer;
@@ -126,6 +130,10 @@ static AOM_FORCE_INLINE void aom_write_bit_state(aom_writer *w,
 #endif
   od_ec_encode_bool_q15_state(&w->ec, s, bit, p);
 }
+
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"
