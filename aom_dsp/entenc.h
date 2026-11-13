@@ -71,6 +71,11 @@ typedef struct od_ec_enc_state {
   int cnt;
 } od_ec_enc_state;
 
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
+
 /*See entenc.c for further documentation.*/
 
 void od_ec_enc_init(od_ec_enc *enc, uint32_t size) OD_ARG_NONNULL(1);
@@ -233,6 +238,11 @@ static AOM_FORCE_INLINE void od_ec_encode_cdf_q15_state(od_ec_enc *enc,
   enc->nb_symbols++;
 #endif
 }
+
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"

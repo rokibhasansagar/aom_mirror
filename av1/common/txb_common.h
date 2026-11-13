@@ -18,6 +18,16 @@
 extern "C" {
 #endif
 
+typedef struct txb_ctx {
+  int txb_skip_ctx;
+  int dc_sign_ctx;
+} TXB_CTX;
+
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
+
 extern const int16_t av1_eob_group_start[12];
 extern const int16_t av1_eob_offset_bits[12];
 
@@ -26,11 +36,6 @@ extern const int8_t *const av1_nz_map_ctx_offset[TX_SIZES_ALL];
 // Indexed by [bhl - MIN_TX_SIZE_LOG2][coeff_idx].
 extern const int16_t *const
     av1_txb_padded_idx[MAX_TX_SIZE_LOG2 - MIN_TX_SIZE_LOG2];
-
-typedef struct txb_ctx {
-  int txb_skip_ctx;
-  int dc_sign_ctx;
-} TXB_CTX;
 
 static const int base_level_count_to_index[13] = {
   0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
@@ -614,6 +619,11 @@ static inline void get_txb_ctx(const BLOCK_SIZE plane_bsize,
   }
 }
 #undef MAX_TX_SIZE_UNIT
+
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"
