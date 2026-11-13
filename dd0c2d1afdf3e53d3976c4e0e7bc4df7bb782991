@@ -27,6 +27,30 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "47651dd0_f82da095",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 23,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "Nit: `#include \"aom_dsp/reduce_sum_hwy.h\"` and `#include \"aom_ports/mem.h\"` are unused and can be removed (and `avg` can be dropped from the commit subject).",
+      "range": {
+        "startLine": 22,
+        "startChar": 0,
+        "endLine": 23,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "36e166e0_6ef85be0",
         "filename": "aom_dsp/avg_hwy.h",
         "patchSetId": 9
@@ -42,6 +66,102 @@
         "startLine": 33,
         "startChar": 0,
         "endLine": 46,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "205350d5_8c099676",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 46,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "- `StoreTranLow512` uses `PromoteLowerTo` and `PromoteTo(d32, UpperHalf(...))` (`vpmovsxwd`), which promotes 16-bit elements linearly (`0..3, 4..7, 8..11, 12..15`). By contrast, AVX2 `store_tran_low()` (`aom_dsp/x86/bitdepth_conversion_avx2.h:24`) uses 128-bit in-lane `_mm256_unpacklo_epi16` / `_mm256_unpackhi_epi16`, swapping `[4..7]` and `[8..11]` within every 16-element group (matching `aom_hadamard_16x16_c` and `aom_hadamard_16x16_neon`, whereas `aom_hadamard_lp_16x16` does not swap).\n- In `av1_block_yrd` (`av1/encoder/nonrd_opt.c:204`), `aom_hadamard_16x16` output is passed to `av1_quantize_fp` with `default_scan_fp_16x16_transpose` / `av1_default_iscan_fp_16x16_transpose`, which are hardcoded for that swapped layout (`test/hadamard_test.cc` missed this because `HadamardTestBase` calls `std::sort` on `b` and `b_ref`).\n- Parameterizing `Hadamard16x16QuadrantButterfly512\u003cbool ShiftOrder, class D16\u003e` so `ShiftOrder \u003d true` (used by `Hadamard16x16` and `Hadamard32x32`) uses `kEvenBlocks \u003d { 0, 4, 1, 5, 8 + 0, 8 + 4, 8 + 1, 8 + 5 }` and `kOddBlocks \u003d { 2, 6, 3, 7, 8 + 2, 8 + 6, 8 + 3, 8 + 7 }` (while `HadamardLp16x16` keeps `ShiftOrder \u003d false`) fixes both `Hadamard16x16` and `Hadamard32x32` at zero instruction cost.",
+      "range": {
+        "startLine": 33,
+        "startChar": 0,
+        "endLine": 46,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9a30b48b_9b065735",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 143,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "The 8-point 1D butterfly and the first two transpose stages are identical between `HadamardCol8` (`D16`) and `HighbdHadamardCol8x2` (`D32`, lines 311-402), and the 3rd butterfly stage is also duplicated in both branches of `if (iter \u003d\u003d 0)`. Extracting a shared `template \u003cclass D\u003e void Hadamard8x8Butterfly(D d, hn::VFromD\u003cD\u003e *in)` and `Transpose8x8(D d, hn::VFromD\u003cD\u003e *in)` (calling `Hadamard8x8Butterfly`, `Transpose8x8`, `Hadamard8x8Butterfly`) removes the `iter` parameter and eliminates ~85 lines of duplicated code.",
+      "range": {
+        "startLine": 50,
+        "startChar": 0,
+        "endLine": 143,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "7f20c82e_d87d24a4",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 240,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "- Line 201: `hn::ConcatLowerLower(d16, hn::ResizeBitCast(d16, bot), hn::ResizeBitCast(d16, top))` can be simplified to `hn::Combine(d16, bot, top)`.\n- Templating `Hadamard16x16Impl\u003cbool ShiftOrder, typename CoeffType\u003e` on the output pointer type (`tran_low_t` vs. `int16_t`) and looping `for (int half \u003d 0; half \u003c 2; ++half)` over `src + 4 * half` and `coeff + 32 * half` avoids the `reinterpret_cast\u003ctran_low_t *\u003e` / `reinterpret_cast\u003cint16_t *\u003e` round-trips and deduplicates the two butterfly + store blocks (lines 211-239).",
+      "range": {
+        "startLine": 188,
+        "startChar": 0,
+        "endLine": 240,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e496db33_c3e066a1",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 305,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "- Looping `for (int idx \u003d 0; idx \u003c 256; idx +\u003d 16)` and promoting 256-bit loads directly (`hn::PromoteTo(d32, hn::Load(d16_half, t_coeff + ...))`) avoids splitting every vector into `_lo` and `_hi` and cuts the loop body in half.\n- A small `template \u003cint Shift, class D\u003e void Hadamard2x2Butterfly(...)` helper can also be shared across `Hadamard16x16QuadrantButterfly512`, `Hadamard32x32`, `HighbdHadamard16x16` (lines 437-455), and `HighbdHadamard32x32` (lines 469-487).",
+      "range": {
+        "startLine": 270,
+        "startChar": 0,
+        "endLine": 305,
         "endChar": 9999
       },
       "isAi": true,
@@ -75,6 +195,30 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "54bf210b_737cd597",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 532,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "On `x86_512`, `hn::ReorderWidenMulAccumulate(d32, a, b, sum0, sum1)` lowers to `_mm512_dpwssd_epi32(sum0, a, b)` and leaves `sum1` unmodified, so accumulating both `s0` and `s1` into `accum0` creates a serial dependency on `accum0` while `accum1` stays zero. Using `accum0` for `s0` and `accum1` for `s1` (with separate `sum1` variables) breaks the dependency chain across the unrolled loop.",
+      "range": {
+        "startLine": 519,
+        "startChar": 0,
+        "endLine": 532,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "3abd7f29_9d84db49",
         "filename": "aom_dsp/avg_hwy.h",
         "patchSetId": 9
@@ -99,6 +243,30 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "f29fdcc5_a6297ffc",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 579,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "In `av1/encoder/mcomp.c` and `av1/encoder/ratectrl.c`, `aom_int_pro_row` is called with `width_ref_buf \u003d search_size_width + bw`, which is `96` (`64 + 32`) when `bw \u003d\u003d 32`. Handling `if (width \u003e\u003d 32 \u0026\u0026 width % 32 \u003d\u003d 0)` with a `wd + 64 \u003c\u003d width` loop followed by an `if (wd \u003c width)` 32-column tail covers `width \u003d\u003d 96` (and subsumes the separate `else if (width \u003d\u003d 32)` branch) without falling back to AVX2.",
+      "range": {
+        "startLine": 541,
+        "startChar": 0,
+        "endLine": 579,
+        "endChar": 9999
+      },
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "3244d1c7_2931dacd",
         "filename": "aom_dsp/avg_hwy.h",
         "patchSetId": 9
@@ -110,6 +278,30 @@
       "writtenOn": "2026-11-13T18:31:47Z",
       "side": 1,
       "message": "nit: Since the `width \u003d\u003d 128` and `width \u003d\u003d 64` loops process 4 rows per iteration (`ht +\u003d 4`), also assert `height % 4 \u003d\u003d 0` here:\n```cpp\nassert(width % 16 \u003d\u003d 0 \u0026\u0026 height % 4 \u003d\u003d 0);\n```",
+      "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "b0043e08_42e07b56",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 725,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-13T18:55:16Z",
+      "side": 1,
+      "message": "Nit: Since `config/aom_dsp_rtcd.h` is already included at line 20, the separate `extern \"C\"` forward declarations before each function definition in these macros are redundant; `extern \"C\" HWY_ATTR ...` on the definitions is sufficient.",
+      "range": {
+        "startLine": 665,
+        "startChar": 0,
+        "endLine": 725,
+        "endChar": 9999
+      },
       "isAi": true,
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
