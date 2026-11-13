@@ -83,6 +83,12 @@ include("${AOM_ROOT}/cmake/sanitizers.cmake")
 include("${AOM_ROOT}/cmake/util.cmake")
 include("${AOM_ROOT}/test/test.cmake")
 
+if(NOT MSVC AND NOT APPLE AND NOT WIN32)
+  # Gate internal header ELF hidden visibility behind a CMake-only macro so
+  # downstream split-DSO builds keep default symbol visibility.
+  add_definitions(-DAOM_INTERNAL_HIDDEN_VISIBILITY)
+endif()
+
 list(APPEND AOM_RTCD_SOURCES
             "${AOM_CONFIG_DIR}/config/aom_dsp_rtcd.h"
             "${AOM_CONFIG_DIR}/config/aom_scale_rtcd.h"

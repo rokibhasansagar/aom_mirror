@@ -20,6 +20,11 @@
 extern "C" {
 #endif
 
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
+
 // Direct lookup table for small p15 (< COST_LUT_LOW).
 // COST_LUT_LOW * 2 B = 8 KB.
 #define COST_LUT_LOW 4096
@@ -90,6 +95,11 @@ static inline void av1_cost_tokens_from_cdf_4(int *costs,
 void av1_cost_tokens_from_cdf(int *costs, const aom_cdf_prob *cdf,
                               const int *inv_map);
 void av1_init_cost_luts(void);  // one-time fill of av1_cost_lut_low
+
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"
