@@ -49,6 +49,11 @@ typedef struct TOKEN_STATS {
 #endif
 } TOKEN_STATS;
 
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
+
 static inline void init_token_stats(TOKEN_STATS *token_stats) {
 #if CONFIG_RD_DEBUG
   int r, c;
@@ -126,6 +131,11 @@ static AOM_FORCE_INLINE void aom_write_bit_state(aom_writer *w,
 #endif
   od_ec_encode_bool_q15_state(&w->ec, s, bit, p);
 }
+
+#if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
+    (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility pop
+#endif
 
 #ifdef __cplusplus
 }  // extern "C"
