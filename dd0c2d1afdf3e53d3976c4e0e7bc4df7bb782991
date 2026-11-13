@@ -49,6 +49,54 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "5ac532eb_f94b6f5c",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 23,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Removed the unused includes and dropped avg from the commit subject.",
+      "parentUuid": "47651dd0_f82da095",
+      "range": {
+        "startLine": 22,
+        "startChar": 0,
+        "endLine": 23,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "3e7585da_a5126608",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 23,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Removed \"aom_dsp/reduce_sum_hwy.h\" and \"aom_ports/mem.h\".",
+      "parentUuid": "31b4765e_f5c70d65",
+      "range": {
+        "startLine": 22,
+        "startChar": 0,
+        "endLine": 23,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "36e166e0_6ef85be0",
@@ -97,6 +145,54 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "073cc3e6_b7b4f79f",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 46,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done — templated Hadamard16x16QuadrantButterfly512 and Hadamard16x16Impl on DoShift to fold the [4..7] \u003c-\u003e [8..11] swap into kEvenBlocks / kOddBlocks for Hadamard16x16 and Hadamard32x32 while keeping DoShift \u003d false for HadamardLp16x16.",
+      "parentUuid": "36e166e0_6ef85be0",
+      "range": {
+        "startLine": 33,
+        "startChar": 0,
+        "endLine": 46,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "3f7dbb1d_6c290fa5",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 46,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done — folded the [4..7] \u003c-\u003e [8..11] swap into Hadamard16x16QuadrantButterfly512\u003cDoShift\u003e (true for Hadamard16x16 and Hadamard32x32, false for HadamardLp16x16).",
+      "parentUuid": "205350d5_8c099676",
+      "range": {
+        "startLine": 33,
+        "startChar": 0,
+        "endLine": 46,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "9a30b48b_9b065735",
@@ -117,6 +213,30 @@
         "endChar": 9999
       },
       "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "100a3fe8_10bbaa08",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 143,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Extracted shared Hadamard8x8Butterfly and Transpose8x8 helpers used by both lowbd (d16) and highbd (d32).",
+      "parentUuid": "9a30b48b_9b065735",
+      "range": {
+        "startLine": 50,
+        "startChar": 0,
+        "endLine": 143,
+        "endChar": 9999
+      },
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -145,6 +265,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "3107cd03_1e13fcb1",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 240,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Simplified to hn::Combine(d16, bot, top), templated Hadamard16x16Impl on CoeffType, and deduplicated the two butterfly + store blocks with a half loop.",
+      "parentUuid": "7f20c82e_d87d24a4",
+      "range": {
+        "startLine": 188,
+        "startChar": 0,
+        "endLine": 240,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "e496db33_c3e066a1",
@@ -165,6 +309,30 @@
         "endChar": 9999
       },
       "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "9e29b2b3_f98d5638",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 305,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Changed Hadamard32x32 to promote 256-bit loads directly in a 16-element loop and extracted Hadamard2x2Butterfly\u003cShift\u003e shared across all four 16x16/32x32 transforms.",
+      "parentUuid": "e496db33_c3e066a1",
+      "range": {
+        "startLine": 270,
+        "startChar": 0,
+        "endLine": 305,
+        "endChar": 9999
+      },
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -193,6 +361,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "acc041de_73d3e28f",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 531,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Added accum2/accum3 for s1 in SatdLp and changed the remainder loops in Satd and SatdLp to if (i \u003c length).",
+      "parentUuid": "c3cf7788_838b528b",
+      "range": {
+        "startLine": 522,
+        "startChar": 0,
+        "endLine": 531,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "54bf210b_737cd597",
@@ -213,6 +405,30 @@
         "endChar": 9999
       },
       "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "edb3f7e0_3653d13f",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 532,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Added a separate accumulator pair for s1 to break the vpdpwssd dependency chain.",
+      "parentUuid": "54bf210b_737cd597",
+      "range": {
+        "startLine": 519,
+        "startChar": 0,
+        "endLine": 532,
+        "endChar": 9999
+      },
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -265,6 +481,54 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "e2a888ca_274df952",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 579,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Updated IntProRow to process 64-column chunks followed by 32- and 16-column tails, and added 48, 80, 96, and 112 width cases to AVX512/IntProRowTest.",
+      "parentUuid": "3abd7f29_9d84db49",
+      "range": {
+        "startLine": 541,
+        "startChar": 0,
+        "endLine": 579,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "ff493094_6d435256",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 579,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Updated IntProRow to step through 64-column chunks followed by 32- and 16-column tails, and added test coverage for widths 48, 80, 96, and 112.",
+      "parentUuid": "f29fdcc5_a6297ffc",
+      "range": {
+        "startLine": 541,
+        "startChar": 0,
+        "endLine": 579,
+        "endChar": 9999
+      },
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "3244d1c7_2931dacd",
@@ -279,6 +543,24 @@
       "side": 1,
       "message": "nit: Since the `width \u003d\u003d 128` and `width \u003d\u003d 64` loops process 4 rows per iteration (`ht +\u003d 4`), also assert `height % 4 \u003d\u003d 0` here:\n```cpp\nassert(width % 16 \u003d\u003d 0 \u0026\u0026 height % 4 \u003d\u003d 0);\n```",
       "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "ac2f8abf_add74e0b",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 610,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Added \u0026\u0026 height % 4 \u003d\u003d 0 to the assert.",
+      "parentUuid": "3244d1c7_2931dacd",
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -303,6 +585,30 @@
         "endChar": 9999
       },
       "isAi": true,
+      "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d7a86227_236c09df",
+        "filename": "aom_dsp/avg_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 725,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-13T19:41:34Z",
+      "side": 1,
+      "message": "Done. Dropped the redundant forward declarations in MAKE_AVG_FUNCS and MAKE_HIGHBD_AVG_FUNCS.",
+      "parentUuid": "b0043e08_42e07b56",
+      "range": {
+        "startLine": 665,
+        "startChar": 0,
+        "endLine": 725,
+        "endChar": 9999
+      },
       "revId": "dd0c2d1afdf3e53d3976c4e0e7bc4df7bb782991",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
