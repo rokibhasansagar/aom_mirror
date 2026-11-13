@@ -269,17 +269,19 @@ void av1_update_state(const AV1_COMP *const cpi, ThreadData *td,
       int64_t spatial_cost = x->mode_costs.spatial_pred_cost[cdf_num][coded_id];
       td->rd_counts.seg_tmp_pred_cost[0] += spatial_cost;
 
-      const int pred_segment_id =
-          cm->last_frame_seg_map
-              ? get_segment_id(mi_params, cm->last_frame_seg_map, bsize, mi_row,
-                               mi_col)
-              : 0;
-      const int use_tmp_pred = pred_segment_id == mi_addr->segment_id;
-      const uint8_t tmp_pred_ctx = av1_get_pred_context_seg_id(xd);
-      td->rd_counts.seg_tmp_pred_cost[1] +=
-          x->mode_costs.tmp_pred_cost[tmp_pred_ctx][use_tmp_pred];
-      if (!use_tmp_pred) {
-        td->rd_counts.seg_tmp_pred_cost[1] += spatial_cost;
+      if (cm->features.primary_ref_frame != PRIMARY_REF_NONE) {
+        const int pred_segment_id =
+            cm->last_frame_seg_map
+                ? get_segment_id(mi_params, cm->last_frame_seg_map, bsize,
+                                 mi_row, mi_col)
+                : 0;
+        const int use_tmp_pred = pred_segment_id == mi_addr->segment_id;
+        const uint8_t tmp_pred_ctx = av1_get_pred_context_seg_id(xd);
+        td->rd_counts.seg_tmp_pred_cost[1] +=
+            x->mode_costs.tmp_pred_cost[tmp_pred_ctx][use_tmp_pred];
+        if (!use_tmp_pred) {
+          td->rd_counts.seg_tmp_pred_cost[1] += spatial_cost;
+        }
       }
     }
   }
