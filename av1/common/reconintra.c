@@ -1304,7 +1304,7 @@ static AOM_FORCE_INLINE uint32_t sum_above_row_lbd(const uint8_t *above_ref,
 
 // Computes 8-bit DC_PRED directly from the reference boundary pixels without
 // staging above_row and left_col buffers on the stack.
-static void predict_dc_block_lbd_c(const uint8_t *ref, int ref_stride,
+void av1_predict_dc_block_lbd_c(const uint8_t *ref, int ref_stride,
                                 uint8_t *dst, int dst_stride, TX_SIZE tx_size,
                                 int txwpx, int txhpx, int n_top_px,
                                 int n_left_px) {
@@ -1923,7 +1923,7 @@ static AOM_FORCE_INLINE void predict_intra_block_internal(
     }
 #endif  // CONFIG_AV1_HIGHBITDEPTH
     if (mode == DC_PRED) {
-      predict_dc_block_lbd_c(ref, ref_stride, dst, dst_stride, tx_size, txwpx,
+      av1_predict_dc_block_lbd(ref, ref_stride, dst, dst_stride, tx_size, txwpx,
                                txhpx, n_top_px, n_left_px);
       return;
     }
