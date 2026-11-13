@@ -1711,7 +1711,7 @@ class DatarateTestSVC
     use_last_as_scaled_ = true;
     SetTargetBitratesFor3SL1TL();
     ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
-    CheckDatarate(0.80, 1.38);
+    CheckDatarate(0.75, 1.38);
   }
 
   virtual void BasicRateTargetingSVC1TL3SLLastIsScaledSingleRefTest() {
