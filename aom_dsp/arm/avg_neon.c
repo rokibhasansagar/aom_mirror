@@ -56,34 +56,47 @@ void aom_avg_8x8_quad_neon(const uint8_t *s, int p, int x16_idx, int y16_idx,
 }
 
 int aom_satd_lp_neon(const int16_t *coeff, int length) {
-  int16x8_t s0 = vld1q_s16(coeff);
-  int16x8_t s1 = vld1q_s16(coeff + 8);
+  assert(length >= 16);
+  assert(length % 16 == 0);
 
-  int16x8_t abs0 = vabsq_s16(s0);
-  int16x8_t abs1 = vabsq_s16(s1);
+  const int16x8_t s0 = vld1q_s16(coeff);
+  const int16x8_t s1 = vld1q_s16(coeff + 8);
 
-  int32x4_t acc0 = vpaddlq_s16(abs0);
-  int32x4_t acc1 = vpaddlq_s16(abs1);
+  int32x4_t acc0 = vpaddlq_s16(vabsq_s16(s0));
+  int32x4_t acc1 = vpaddlq_s16(vabsq_s16(s1));
 
   length -= 16;
   coeff += 16;
 
-  while (length != 0) {
-    s0 = vld1q_s16(coeff);
-    s1 = vld1q_s16(coeff + 8);
+  if (length >= 32) {
+    int32x4_t acc2 = vdupq_n_s32(0);
+    int32x4_t acc3 = vdupq_n_s32(0);
+    do {
+      const int16x8_t t0 = vld1q_s16(coeff + 0);
+      const int16x8_t t1 = vld1q_s16(coeff + 8);
+      const int16x8_t t2 = vld1q_s16(coeff + 16);
+      const int16x8_t t3 = vld1q_s16(coeff + 24);
 
-    abs0 = vabsq_s16(s0);
-    abs1 = vabsq_s16(s1);
+      acc0 = vpadalq_s16(acc0, vabsq_s16(t0));
+      acc1 = vpadalq_s16(acc1, vabsq_s16(t1));
+      acc2 = vpadalq_s16(acc2, vabsq_s16(t2));
+      acc3 = vpadalq_s16(acc3, vabsq_s16(t3));
 
-    acc0 = vpadalq_s16(acc0, abs0);
-    acc1 = vpadalq_s16(acc1, abs1);
-
-    length -= 16;
-    coeff += 16;
+      length -= 32;
+      coeff += 32;
+    } while (length >= 32);
+    acc0 = vaddq_s32(acc0, acc2);
+    acc1 = vaddq_s32(acc1, acc3);
   }
 
-  int32x4_t accum = vaddq_s32(acc0, acc1);
-  return horizontal_add_s32x4(accum);
+  if (length != 0) {
+    const int16x8_t t0 = vld1q_s16(coeff + 0);
+    const int16x8_t t1 = vld1q_s16(coeff + 8);
+    acc0 = vpadalq_s16(acc0, vabsq_s16(t0));
+    acc1 = vpadalq_s16(acc1, vabsq_s16(t1));
+  }
+
+  return horizontal_add_s32x4(vaddq_s32(acc0, acc1));
 }
 
 void aom_int_pro_row_neon(int16_t *hbuf, const uint8_t *ref,
@@ -178,38 +191,65 @@ void aom_int_pro_col_neon(int16_t *vbuf, const uint8_t *ref,
 // coeff: 20 bits, dynamic range [-524287, 524287].
 // length: value range {16, 32, 64, 128, 256, 512, 1024}.
 int aom_satd_neon(const tran_low_t *coeff, int length) {
-  const int32x4_t zero = vdupq_n_s32(0);
+  assert(length >= 16);
+  assert(length % 16 == 0);
 
-  int32x4_t s0 = vld1q_s32(&coeff[0]);
-  int32x4_t s1 = vld1q_s32(&coeff[4]);
-  int32x4_t s2 = vld1q_s32(&coeff[8]);
-  int32x4_t s3 = vld1q_s32(&coeff[12]);
+  const int32x4_t s0 = vld1q_s32(&coeff[0]);
+  const int32x4_t s1 = vld1q_s32(&coeff[4]);
+  const int32x4_t s2 = vld1q_s32(&coeff[8]);
+  const int32x4_t s3 = vld1q_s32(&coeff[12]);
 
   int32x4_t accum0 = vabsq_s32(s0);
-  int32x4_t accum1 = vabsq_s32(s2);
-  accum0 = vabaq_s32(accum0, s1, zero);
-  accum1 = vabaq_s32(accum1, s3, zero);
+  int32x4_t accum1 = vabsq_s32(s1);
+  int32x4_t accum2 = vabsq_s32(s2);
+  int32x4_t accum3 = vabsq_s32(s3);
 
   length -= 16;
   coeff += 16;
 
-  while (length != 0) {
-    s0 = vld1q_s32(&coeff[0]);
-    s1 = vld1q_s32(&coeff[4]);
-    s2 = vld1q_s32(&coeff[8]);
-    s3 = vld1q_s32(&coeff[12]);
+  if (length != 0) {
+    const int32x4_t zero = vdupq_n_s32(0);
 
-    accum0 = vabaq_s32(accum0, s0, zero);
-    accum1 = vabaq_s32(accum1, s1, zero);
-    accum0 = vabaq_s32(accum0, s2, zero);
-    accum1 = vabaq_s32(accum1, s3, zero);
+    while (length >= 32) {
+      const int32x4_t t0 = vld1q_s32(&coeff[0]);
+      const int32x4_t t1 = vld1q_s32(&coeff[4]);
+      const int32x4_t t2 = vld1q_s32(&coeff[8]);
+      const int32x4_t t3 = vld1q_s32(&coeff[12]);
+      const int32x4_t t4 = vld1q_s32(&coeff[16]);
+      const int32x4_t t5 = vld1q_s32(&coeff[20]);
+      const int32x4_t t6 = vld1q_s32(&coeff[24]);
+      const int32x4_t t7 = vld1q_s32(&coeff[28]);
 
-    length -= 16;
-    coeff += 16;
+      accum0 = vabaq_s32(accum0, t0, zero);
+      accum1 = vabaq_s32(accum1, t1, zero);
+      accum2 = vabaq_s32(accum2, t2, zero);
+      accum3 = vabaq_s32(accum3, t3, zero);
+      accum0 = vabaq_s32(accum0, t4, zero);
+      accum1 = vabaq_s32(accum1, t5, zero);
+      accum2 = vabaq_s32(accum2, t6, zero);
+      accum3 = vabaq_s32(accum3, t7, zero);
+
+      length -= 32;
+      coeff += 32;
+    }
+
+    if (length != 0) {
+      const int32x4_t t0 = vld1q_s32(&coeff[0]);
+      const int32x4_t t1 = vld1q_s32(&coeff[4]);
+      const int32x4_t t2 = vld1q_s32(&coeff[8]);
+      const int32x4_t t3 = vld1q_s32(&coeff[12]);
+
+      accum0 = vabaq_s32(accum0, t0, zero);
+      accum1 = vabaq_s32(accum1, t1, zero);
+      accum2 = vabaq_s32(accum2, t2, zero);
+      accum3 = vabaq_s32(accum3, t3, zero);
+    }
   }
 
+  accum0 = vaddq_s32(accum0, accum1);
+  accum2 = vaddq_s32(accum2, accum3);
   // satd: 30 bits, dynamic range [-524287 * 1024, 524287 * 1024]
-  return horizontal_add_s32x4(vaddq_s32(accum0, accum1));
+  return horizontal_add_s32x4(vaddq_s32(accum0, accum2));
 }
 
 int aom_vector_var_neon(const int16_t *ref, const int16_t *src, int bwl) {
