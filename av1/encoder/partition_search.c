@@ -8662,8 +8662,9 @@ bool av1_rd_pick_partition(AV1_COMP *const cpi, ThreadData *td,
   const int no_dry_trellis =
       !is_trellis_used(cpi->sf.rd_sf.optimize_coefficients, DRY_RUN_NORMAL) &&
       !is_trellis_used(cpi->optimize_seg_arr[0], DRY_RUN_NORMAL);
-  const int allintra_base_rdmult =
-      cpi->oxcf.mode == ALLINTRA && td->mb.rdmult_delta_qindex == 0;
+  const int allintra_base_rdmult = cpi->oxcf.mode == ALLINTRA &&
+                                   td->mb.rdmult_delta_qindex == 0 &&
+                                   !cpi->vaq_refresh;
   const int ssim_family_tuning =
       tuning < 32u &&
       (((1u << tuning) & ((1u << AOM_TUNE_SSIM) | (1u << AOM_TUNE_IQ) |
