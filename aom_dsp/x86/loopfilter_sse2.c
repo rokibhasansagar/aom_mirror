@@ -147,7 +147,8 @@ static AOM_FORCE_INLINE void filter4_sse2(__m128i *p1p0, __m128i *q1q0,
   const __m128i t3t4 =
       _mm_set_epi8(0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 4, 4, 4, 4);
   const __m128i t80 = _mm_set1_epi8((char)0x80);
-  const __m128i ff = _mm_cmpeq_epi8(t80, t80);
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i t1f = _mm_set1_epi8(0x1f);
 
   ps1ps0_work = _mm_xor_si128(*p1p0, t80); /* ^ 0x80 */
   qs1qs0_work = _mm_xor_si128(*q1q0, t80);
@@ -165,17 +166,15 @@ static AOM_FORCE_INLINE void filter4_sse2(__m128i *p1p0, __m128i *q1q0,
   /* filter1 = signed_char_clamp(filter + 4) >> 3; */
   /* filter2 = signed_char_clamp(filter + 3) >> 3; */
   filter2filter1 = _mm_adds_epi8(filter, t3t4); /* signed_char_clamp */
-  filter2filter1 =
-      _mm_unpacklo_epi8(filter2filter1, filter2filter1);  // goto 16 bit
-  filter2filter1 = _mm_srai_epi16(filter2filter1, 11);    /* >> 3 */
-  filter2filter1 = _mm_packs_epi16(filter2filter1, filter2filter1);
+  work = _mm_cmpgt_epi8(zero, filter2filter1);
+  filter2filter1 = _mm_srli_epi16(filter2filter1, 3);
+  filter2filter1 = _mm_xor_si128(filter2filter1, work);
+  filter2filter1 = _mm_and_si128(filter2filter1, t1f);
+  filter2filter1 = _mm_xor_si128(filter2filter1, work);
 
   /* filter = ROUND_POWER_OF_TWO(filter1, 1) & ~hev; */
-  filter = _mm_subs_epi8(filter2filter1, ff);  /* + 1 */
-  filter = _mm_unpacklo_epi8(filter, filter);  // goto 16 bit
-  filter = _mm_srai_epi16(filter, 9);          /* round */
-  filter = _mm_packs_epi16(filter, filter);
-  filter = _mm_andnot_si128(*hev, filter);
+  filter = _mm_avg_epu8(_mm_xor_si128(filter2filter1, t80), t80);
+  filter = _mm_andnot_si128(*hev, _mm_xor_si128(filter, t80));
   filter = _mm_unpacklo_epi32(filter, filter);
 
   filter2filter1 = _mm_unpacklo_epi32(filter2filter1, filter);
@@ -196,10 +195,11 @@ static AOM_FORCE_INLINE void filter4_dual_sse2(__m128i *p1p0, __m128i *q1q0,
   const __m128i t3t4 =
       _mm_set_epi8(3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4);
   const __m128i t80 = _mm_set1_epi8((char)0x80);
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i t1f = _mm_set1_epi8(0x1f);
   __m128i filter, filter2filter1, work;
   __m128i ps1ps0_work, qs1qs0_work;
   __m128i hev1;
-  const __m128i ff = _mm_cmpeq_epi8(t80, t80);
 
   ps1ps0_work = _mm_xor_si128(*p1p0, t80); /* ^ 0x80 */
   qs1qs0_work = _mm_xor_si128(*q1q0, t80);
@@ -217,18 +217,16 @@ static AOM_FORCE_INLINE void filter4_dual_sse2(__m128i *p1p0, __m128i *q1q0,
   /* filter1 = signed_char_clamp(filter + 4) >> 3; */
   /* filter2 = signed_char_clamp(filter + 3) >> 3; */
   filter2filter1 = _mm_adds_epi8(filter, t3t4); /* signed_char_clamp */
-  filter = _mm_unpackhi_epi8(filter2filter1, filter2filter1);
-  filter2filter1 = _mm_unpacklo_epi8(filter2filter1, filter2filter1);
-  filter2filter1 = _mm_srai_epi16(filter2filter1, 11); /* >> 3 */
-  filter = _mm_srai_epi16(filter, 11);                 /* >> 3 */
-  filter2filter1 = _mm_packs_epi16(filter2filter1, filter);
+  work = _mm_cmpgt_epi8(zero, filter2filter1);
+  filter2filter1 = _mm_srli_epi16(filter2filter1, 3);
+  filter2filter1 = _mm_xor_si128(filter2filter1, work);
+  filter2filter1 = _mm_and_si128(filter2filter1, t1f);
+  filter2filter1 = _mm_xor_si128(filter2filter1, work);
 
   /* filter = ROUND_POWER_OF_TWO(filter1, 1) & ~hev; */
-  filter = _mm_subs_epi8(filter2filter1, ff); /* + 1 */
-  filter = _mm_unpacklo_epi8(filter, filter);
-  filter = _mm_srai_epi16(filter, 9); /* round */
-  filter = _mm_packs_epi16(filter, filter);
-  filter = _mm_andnot_si128(*hev, filter);
+  filter = _mm_avg_epu8(_mm_xor_si128(filter2filter1, t80), t80);
+  filter = _mm_andnot_si128(*hev, _mm_xor_si128(filter, t80));
+  filter = _mm_unpacklo_epi64(filter, filter);
 
   hev1 = _mm_unpackhi_epi64(filter2filter1, filter);
   filter2filter1 = _mm_unpacklo_epi64(filter2filter1, filter);
@@ -986,21 +984,16 @@ void aom_lpf_horizontal_14_sse2(unsigned char *s, int p,
 }
 
 static AOM_FORCE_INLINE void lpf_internal_6_dual_sse2(
-    __m128i *p2, __m128i *q2, __m128i *p1, __m128i *q1, __m128i *p0,
-    __m128i *q0, __m128i *q1q0, __m128i *p1p0, __m128i *blimit, __m128i *limit,
-    __m128i *thresh) {
+    __m128i *q2p2, __m128i *q1p1, __m128i *q0p0, __m128i *q1q0, __m128i *p1p0,
+    __m128i *blimit, __m128i *limit, __m128i *thresh) {
   const __m128i zero = _mm_setzero_si128();
   __m128i mask, hev, flat;
-  __m128i q2p2, q1p1, q0p0, flat_p1p0, flat_q0q1;
+  __m128i flat_p1p0, flat_q0q1;
   __m128i p2_16, q2_16, p1_16, q1_16, p0_16, q0_16;
   __m128i ps1ps0, qs1qs0;
 
-  q2p2 = _mm_unpacklo_epi64(*p2, *q2);
-  q1p1 = _mm_unpacklo_epi64(*p1, *q1);
-  q0p0 = _mm_unpacklo_epi64(*p0, *q0);
-
-  *p1p0 = _mm_unpacklo_epi64(q0p0, q1p1);
-  *q1q0 = _mm_unpackhi_epi64(q0p0, q1p1);
+  *p1p0 = _mm_unpacklo_epi64(*q0p0, *q1p1);
+  *q1q0 = _mm_unpackhi_epi64(*q0p0, *q1p1);
 
   const __m128i one = _mm_set1_epi8(1);
   const __m128i fe = _mm_set1_epi8((char)0xfe);
@@ -1009,7 +1002,7 @@ static AOM_FORCE_INLINE void lpf_internal_6_dual_sse2(
   {
     // filter_mask and hev_mask
     __m128i abs_p1q1, abs_p0q0, abs_q1q0, abs_p1p0, work;
-    abs_p1p0 = abs_diff(q1p1, q0p0);
+    abs_p1p0 = abs_diff(*q1p1, *q0p0);
     abs_q1q0 = _mm_srli_si128(abs_p1p0, 8);
 
     abs_p0q0 = abs_diff(*p1p0, *q1q0);
@@ -1038,7 +1031,7 @@ static AOM_FORCE_INLINE void lpf_internal_6_dual_sse2(
     // mask |= (abs(p1 - p0) > limit) * -1;
     // mask |= (abs(q1 - q0) > limit) * -1;
 
-    work = abs_diff(q2p2, q1p1);
+    work = abs_diff(*q2p2, *q1p1);
     mask = _mm_max_epu8(work, mask);
     mask = _mm_max_epu8(mask, _mm_srli_si128(mask, 8));
     mask = _mm_subs_epu8(mask, *limit);
@@ -1048,7 +1041,7 @@ static AOM_FORCE_INLINE void lpf_internal_6_dual_sse2(
     filter4_dual_sse2(p1p0, q1q0, &hev, &mask, q1q0, p1p0);
 
     // flat_mask
-    flat = _mm_max_epu8(abs_diff(q2p2, q0p0), abs_p1p0);
+    flat = _mm_max_epu8(abs_diff(*q2p2, *q0p0), abs_p1p0);
     flat = _mm_max_epu8(flat, _mm_srli_si128(flat, 8));
     flat = _mm_subs_epu8(flat, one);
     flat = _mm_cmpeq_epi8(flat, zero);
@@ -1062,12 +1055,12 @@ static AOM_FORCE_INLINE void lpf_internal_6_dual_sse2(
   if (0xffff != _mm_movemask_epi8(_mm_cmpeq_epi8(flat, zero))) {
     const __m128i four = _mm_set1_epi16(4);
     __m128i workp_a, workp_b, workp_shft0, workp_shft1;
-    p2_16 = _mm_unpacklo_epi8(*p2, zero);
-    p1_16 = _mm_unpacklo_epi8(*p1, zero);
-    p0_16 = _mm_unpacklo_epi8(*p0, zero);
-    q0_16 = _mm_unpacklo_epi8(*q0, zero);
-    q1_16 = _mm_unpacklo_epi8(*q1, zero);
-    q2_16 = _mm_unpacklo_epi8(*q2, zero);
+    p2_16 = _mm_unpacklo_epi8(*q2p2, zero);
+    q2_16 = _mm_unpackhi_epi8(*q2p2, zero);
+    p1_16 = _mm_unpacklo_epi8(*q1p1, zero);
+    q1_16 = _mm_unpackhi_epi8(*q1p1, zero);
+    p0_16 = _mm_unpacklo_epi8(*q0p0, zero);
+    q0_16 = _mm_unpackhi_epi8(*q0p0, zero);
 
     // op1
     workp_a = _mm_add_epi16(_mm_add_epi16(p0_16, p0_16),
@@ -1289,6 +1282,7 @@ void aom_lpf_horizontal_6_dual_sse2(unsigned char *s, int p,
                                       _mm_load_si128((__m128i *)_thresh1));
 
   __m128i p2, p1, p0, q0, q1, q2;
+  __m128i q2p2, q1p1, q0p0;
   __m128i p1p0, q1q0;
 
   p2 = _mm_loadl_epi64((__m128i *)(s - 3 * p));
@@ -1298,8 +1292,12 @@ void aom_lpf_horizontal_6_dual_sse2(unsigned char *s, int p,
   q1 = _mm_loadl_epi64((__m128i *)(s + 1 * p));
   q2 = _mm_loadl_epi64((__m128i *)(s + 2 * p));
 
-  lpf_internal_6_dual_sse2(&p2, &q2, &p1, &q1, &p0, &q0, &q1q0, &p1p0, &blimit,
-                           &limit, &thresh);
+  q2p2 = _mm_unpacklo_epi64(p2, q2);
+  q1p1 = _mm_unpacklo_epi64(p1, q1);
+  q0p0 = _mm_unpacklo_epi64(p0, q0);
+
+  lpf_internal_6_dual_sse2(&q2p2, &q1p1, &q0p0, &q1q0, &p1p0, &blimit, &limit,
+                           &thresh);
 
   _mm_storel_epi64((__m128i *)(s - 1 * p), p1p0);
   _mm_storel_epi64((__m128i *)(s - 2 * p), _mm_srli_si128(p1p0, 8));
@@ -1462,24 +1460,18 @@ static AOM_FORCE_INLINE void lpf_internal_8_sse2(
 }
 
 static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
-    __m128i *p3, __m128i *q3, __m128i *p2, __m128i *q2, __m128i *p1,
-    __m128i *q1, __m128i *p0, __m128i *q0, __m128i *q1q0_out, __m128i *p1p0_out,
-    __m128i *blimit, __m128i *limit, __m128i *thresh) {
+    __m128i *q3p3, __m128i *q2p2, __m128i *q1p1, __m128i *q0p0,
+    __m128i *q1q0_out, __m128i *p1p0_out, __m128i *blimit, __m128i *limit,
+    __m128i *thresh) {
   const __m128i zero = _mm_setzero_si128();
   __m128i mask, hev, flat;
-  __m128i p2_16, q2_16, p1_16, p0_16, q0_16, q1_16, p3_16, q3_16, q3p3,
-      flat_p1p0, flat_q0q1;
-  __m128i q2p2, q1p1, q0p0;
+  __m128i p2_16, q2_16, p1_16, p0_16, q0_16, q1_16, p3_16, q3_16, flat_p1p0,
+      flat_q0q1;
   __m128i q1q0, p1p0, ps1ps0, qs1qs0;
   __m128i work_pq, opq2, pq2;
 
-  q3p3 = _mm_unpacklo_epi64(*p3, *q3);
-  q2p2 = _mm_unpacklo_epi64(*p2, *q2);
-  q1p1 = _mm_unpacklo_epi64(*p1, *q1);
-  q0p0 = _mm_unpacklo_epi64(*p0, *q0);
-
-  p1p0 = _mm_unpacklo_epi64(q0p0, q1p1);
-  q1q0 = _mm_unpackhi_epi64(q0p0, q1p1);
+  p1p0 = _mm_unpacklo_epi64(*q0p0, *q1p1);
+  q1q0 = _mm_unpackhi_epi64(*q0p0, *q1p1);
 
   {
     // filter_mask and hev_mask
@@ -1496,7 +1488,7 @@ static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
     const __m128i ff = _mm_cmpeq_epi8(fe, fe);
     __m128i abs_p1q1, abs_p0q0, abs_q1q0, abs_p1p0, work;
 
-    abs_p1p0 = abs_diff(q1p1, q0p0);
+    abs_p1p0 = abs_diff(*q1p1, *q0p0);
     abs_q1q0 = _mm_srli_si128(abs_p1p0, 8);
 
     abs_p0q0 = abs_diff(p1p0, q1q0);
@@ -1518,7 +1510,7 @@ static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
     // mask |= (abs(p1 - p0) > limit) * -1;
     // mask |= (abs(q1 - q0) > limit) * -1;
 
-    work = _mm_max_epu8(abs_diff(q2p2, q1p1), abs_diff(q3p3, q2p2));
+    work = _mm_max_epu8(abs_diff(*q2p2, *q1p1), abs_diff(*q3p3, *q2p2));
 
     mask = _mm_max_epu8(work, mask);
     mask = _mm_max_epu8(mask, _mm_srli_si128(mask, 8));
@@ -1529,7 +1521,7 @@ static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
     filter4_dual_sse2(&p1p0, &q1q0, &hev, &mask, q1q0_out, p1p0_out);
 
     // flat_mask4
-    flat = _mm_max_epu8(abs_diff(q2p2, q0p0), abs_diff(q3p3, q0p0));
+    flat = _mm_max_epu8(abs_diff(*q2p2, *q0p0), abs_diff(*q3p3, *q0p0));
     flat = _mm_max_epu8(abs_p1p0, flat);
 
     flat = _mm_max_epu8(flat, _mm_srli_si128(flat, 8));
@@ -1545,14 +1537,14 @@ static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
     const __m128i four = _mm_set1_epi16(4);
 
     __m128i workp_a, workp_b, workp_shft0, workp_shft1, workp_shft2;
-    p2_16 = _mm_unpacklo_epi8(*p2, zero);
-    p1_16 = _mm_unpacklo_epi8(*p1, zero);
-    p0_16 = _mm_unpacklo_epi8(*p0, zero);
-    q0_16 = _mm_unpacklo_epi8(*q0, zero);
-    q1_16 = _mm_unpacklo_epi8(*q1, zero);
-    q2_16 = _mm_unpacklo_epi8(*q2, zero);
-    p3_16 = _mm_unpacklo_epi8(*p3, zero);
-    q3_16 = _mm_unpacklo_epi8(*q3, zero);
+    p3_16 = _mm_unpacklo_epi8(*q3p3, zero);
+    q3_16 = _mm_unpackhi_epi8(*q3p3, zero);
+    p2_16 = _mm_unpacklo_epi8(*q2p2, zero);
+    q2_16 = _mm_unpackhi_epi8(*q2p2, zero);
+    p1_16 = _mm_unpacklo_epi8(*q1p1, zero);
+    q1_16 = _mm_unpackhi_epi8(*q1p1, zero);
+    p0_16 = _mm_unpacklo_epi8(*q0p0, zero);
+    q0_16 = _mm_unpackhi_epi8(*q0p0, zero);
 
     // op2
     workp_a =
@@ -1591,10 +1583,9 @@ static AOM_FORCE_INLINE void lpf_internal_8_dual_sse2(
 
     opq2 = _mm_packus_epi16(workp_shft2, workp_shft1);
 
-    work_pq = _mm_andnot_si128(flat, q2p2);
+    work_pq = _mm_andnot_si128(flat, *q2p2);
     pq2 = _mm_and_si128(flat, opq2);
-    *p2 = _mm_or_si128(work_pq, pq2);
-    *q2 = _mm_srli_si128(*p2, 8);
+    *q2p2 = _mm_or_si128(work_pq, pq2);
 
     qs1qs0 = _mm_andnot_si128(flat, *q1q0_out);
     q1q0 = _mm_and_si128(flat, flat_q0q1);
@@ -1702,6 +1693,7 @@ void aom_lpf_horizontal_8_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
                                       _mm_load_si128((__m128i *)_thresh1));
 
   __m128i p2, p1, p0, q0, q1, q2, p3, q3;
+  __m128i q3p3, q2p2, q1p1, q0p0;
   __m128i q1q0, p1p0;
 
   p3 = _mm_loadl_epi64((__m128i *)(s - 4 * p));
@@ -1713,15 +1705,20 @@ void aom_lpf_horizontal_8_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
   q2 = _mm_loadl_epi64((__m128i *)(s + 2 * p));
   q3 = _mm_loadl_epi64((__m128i *)(s + 3 * p));
 
-  lpf_internal_8_dual_sse2(&p3, &q3, &p2, &q2, &p1, &q1, &p0, &q0, &q1q0, &p1p0,
-                           &blimit, &limit, &thresh);
+  q3p3 = _mm_unpacklo_epi64(p3, q3);
+  q2p2 = _mm_unpacklo_epi64(p2, q2);
+  q1p1 = _mm_unpacklo_epi64(p1, q1);
+  q0p0 = _mm_unpacklo_epi64(p0, q0);
+
+  lpf_internal_8_dual_sse2(&q3p3, &q2p2, &q1p1, &q0p0, &q1q0, &p1p0, &blimit,
+                           &limit, &thresh);
 
   _mm_storel_epi64((__m128i *)(s - 1 * p), p1p0);
   _mm_storel_epi64((__m128i *)(s - 2 * p), _mm_srli_si128(p1p0, 8));
   _mm_storel_epi64((__m128i *)(s + 0 * p), q1q0);
   _mm_storel_epi64((__m128i *)(s + 1 * p), _mm_srli_si128(q1q0, 8));
-  _mm_storel_epi64((__m128i *)(s - 3 * p), p2);
-  _mm_storel_epi64((__m128i *)(s + 2 * p), q2);
+  _mm_storel_epi64((__m128i *)(s - 3 * p), q2p2);
+  _mm_storel_epi64((__m128i *)(s + 2 * p), _mm_srli_si128(q2p2, 8));
 }
 
 void aom_lpf_horizontal_4_dual_sse2(unsigned char *s, int p,
@@ -1875,6 +1872,7 @@ void aom_lpf_vertical_6_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
   __m128i x0, x1, x2, x3, x4, x5, x6, x7;
   __m128i p0, q0;
   __m128i p1p0, q1q0;
+  __m128i q2p2, q1p1;
   __m128i d0d1, d2d3, d4d5, d6d7;
 
   x0 = _mm_loadl_epi64((__m128i *)((s - 3) + 0 * p));
@@ -1889,13 +1887,11 @@ void aom_lpf_vertical_6_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
   transpose8x8_sse2(&x0, &x1, &x2, &x3, &x4, &x5, &x6, &x7, &d0d1, &d2d3, &d4d5,
                     &d6d7);
 
-  d1 = _mm_srli_si128(d0d1, 8);
-  d3 = _mm_srli_si128(d2d3, 8);
-  d5 = _mm_srli_si128(d4d5, 8);
-  d7 = _mm_srli_si128(d6d7, 8);
+  q2p2 = _mm_unpacklo_epi64(d0d1, _mm_srli_si128(d4d5, 8));
+  q1p1 = _mm_unpacklo_epi64(_mm_srli_si128(d0d1, 8), d4d5);
 
-  lpf_internal_6_dual_sse2(&d0d1, &d5, &d1, &d4d5, &d2d3, &d3, &q1q0, &p1p0,
-                           &blimit, &limit, &thresh);
+  lpf_internal_6_dual_sse2(&q2p2, &q1p1, &d2d3, &q1q0, &p1p0, &blimit, &limit,
+                           &thresh);
 
   p0 = _mm_srli_si128(p1p0, 8);
   q0 = _mm_srli_si128(q1q0, 8);
@@ -1963,9 +1959,9 @@ void aom_lpf_vertical_8_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
                                       _mm_load_si128((__m128i *)_thresh1));
 
   __m128i x0, x1, x2, x3, x4, x5, x6, x7;
-  __m128i d1, d3, d5, d7;
+  __m128i q3p3, q2p2, q1p1, q0p0;
   __m128i q1q0, p1p0;
-  __m128i p1, q1;
+  __m128i p1, q1, q2, q3;
   __m128i d0d1, d2d3, d4d5, d6d7;
 
   x0 = _mm_loadl_epi64((__m128i *)(s - 4 + 0 * p));
@@ -1980,18 +1976,20 @@ void aom_lpf_vertical_8_dual_sse2(uint8_t *s, int p, const uint8_t *_blimit0,
   transpose8x8_sse2(&x0, &x1, &x2, &x3, &x4, &x5, &x6, &x7, &d0d1, &d2d3, &d4d5,
                     &d6d7);
 
-  d1 = _mm_srli_si128(d0d1, 8);
-  d3 = _mm_srli_si128(d2d3, 8);
-  d5 = _mm_srli_si128(d4d5, 8);
-  d7 = _mm_srli_si128(d6d7, 8);
+  q3p3 = _mm_unpacklo_epi64(d0d1, _mm_srli_si128(d6d7, 8));
+  q2p2 = _mm_unpacklo_epi64(_mm_srli_si128(d0d1, 8), d6d7);
+  q1p1 = _mm_unpacklo_epi64(d2d3, _mm_srli_si128(d4d5, 8));
+  q0p0 = _mm_unpacklo_epi64(_mm_srli_si128(d2d3, 8), d4d5);
 
-  lpf_internal_8_dual_sse2(&d0d1, &d7, &d1, &d6d7, &d2d3, &d5, &d3, &d4d5,
-                           &q1q0, &p1p0, &blimit, &limit, &thresh);
+  lpf_internal_8_dual_sse2(&q3p3, &q2p2, &q1p1, &q0p0, &q1q0, &p1p0, &blimit,
+                           &limit, &thresh);
 
   p1 = _mm_srli_si128(p1p0, 8);
   q1 = _mm_srli_si128(q1q0, 8);
+  q2 = _mm_srli_si128(q2p2, 8);
+  q3 = _mm_srli_si128(q3p3, 8);
 
-  transpose8x8_sse2(&d0d1, &d1, &p1, &p1p0, &q1q0, &q1, &d6d7, &d7, &d0d1,
+  transpose8x8_sse2(&q3p3, &q2p2, &p1, &p1p0, &q1q0, &q1, &q2, &q3, &d0d1,
                     &d2d3, &d4d5, &d6d7);
 
   _mm_storel_epi64((__m128i *)(s - 4 + 0 * p), d0d1);
@@ -2072,7 +2070,6 @@ void aom_lpf_vertical_14_dual_sse2(
   q2p2 = _mm_unpacklo_epi64(d10d11, _mm_srli_si128(d4d5, 8));
   q1p1 = _mm_unpacklo_epi64(d12d13, _mm_srli_si128(d2d3, 8));
   q0p0 = _mm_unpacklo_epi64(d14d15, _mm_srli_si128(d0d1, 8));
-  q7 = _mm_srli_si128(d14d15, 8);
 
   lpf_internal_14_dual_sse2(&q6p6, &q5p5, &q4p4, &q3p3, &q2p2, &q1p1, &q0p0,
                             &blimit, &limit, &thresh);
@@ -2084,6 +2081,7 @@ void aom_lpf_vertical_14_dual_sse2(
   x4 = _mm_srli_si128(q4p4, 8);
   x5 = _mm_srli_si128(q5p5, 8);
   x6 = _mm_srli_si128(q6p6, 8);
+  q7 = _mm_srli_si128(d14d15, 8);
 
   transpose16x8_8x16_sse2(&d0d1, &q6p6, &q5p5, &q4p4, &q3p3, &q2p2, &q1p1,
                           &q0p0, &x0, &x1, &x2, &x3, &x4, &x5, &x6, &q7, &p0p1,

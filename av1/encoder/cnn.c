@@ -13,6 +13,11 @@
 #include <math.h>
 #include <stdbool.h>
 
+#include "config/aom_config.h"
+#if HAVE_SSE2 && defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/encoder/cnn.h"
@@ -1207,13 +1212,29 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
                in_width * sizeof(*input));
     } else {
       const uint8_t *const dgd_c = dgd[c];
+      const int row_end = width + cnn_config->ext_width;
+#if HAVE_SSE2 && defined(__SSE2__)
+      const __m128i zero = _mm_setzero_si128();
+      const __m128 denom = _mm_set1_ps(255.0f);
+#endif
       for (int i = -cnn_config->ext_height; i < height + cnn_config->ext_height;
            ++i) {
         const uint8_t *const src_row = &dgd_c[i * stride];
         float *const restrict dst_row = &input[i * in_stride];
-        for (int j = -cnn_config->ext_width; j < width + cnn_config->ext_width;
-             ++j)
-          dst_row[j] = kInv255Lut[src_row[j]];
+        int j = -cnn_config->ext_width;
+#if HAVE_SSE2 && defined(__SSE2__)
+        for (; j + 8 <= row_end; j += 8) {
+          const __m128i bytes = _mm_loadl_epi64((const __m128i *)(src_row + j));
+          const __m128i words = _mm_unpacklo_epi8(bytes, zero);
+          const __m128 f0 = _mm_div_ps(
+              _mm_cvtepi32_ps(_mm_unpacklo_epi16(words, zero)), denom);
+          const __m128 f1 = _mm_div_ps(
+              _mm_cvtepi32_ps(_mm_unpackhi_epi16(words, zero)), denom);
+          _mm_storeu_ps(&dst_row[j], f0);
+          _mm_storeu_ps(&dst_row[j + 4], f1);
+        }
+#endif
+        for (; j < row_end; ++j) dst_row[j] = kInv255Lut[src_row[j]];
       }
     }
   }

@@ -9,13 +9,16 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-#if defined(__GNUC__) && !defined(__clang__) && \
+#include "config/aom_config.h"
+
+#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
     (defined(__x86_64__) || defined(__i386__))
 #pragma GCC push_options
 #pragma GCC target("avx2")
 #include <immintrin.h>
 #pragma GCC pop_options
-#elif defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#elif HAVE_AVX2 && defined(__clang__) && \
+    (defined(__x86_64__) || defined(__i386__))
 #include <immintrin.h>
 #endif
 
@@ -23,6 +26,10 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+
+#if HAVE_AVX2
+#include "aom_ports/x86.h"
+#endif
 
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_mem/aom_mem.h"
@@ -45,7 +52,6 @@
 #include "av1/encoder/nonrd_opt.h"
 #include "av1/encoder/ratectrl.h"
 #include "av1/encoder/rd.h"
-#include "config/aom_config.h"
 
 #define RD_THRESH_POW 1.25
 
@@ -91,6 +97,7 @@ static const int av1_ext_tx_set_idx_to_type[2][AOMMAX(EXT_TX_SETS_INTRA,
 
 #if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
     (defined(__x86_64__) || defined(__i386__))
+#define RD_NOINLINE __attribute__((noinline, noclone))
 #pragma GCC push_options
 #pragma GCC target("avx2")
 
@@ -108,8 +115,8 @@ static AOM_FORCE_INLINE __m256i cost_8_symbols_avx2(__m256i p15) {
                           _mm256_slli_epi32(shift, AV1_PROB_COST_SHIFT));
 }
 
-static AOM_FORCE_INLINE void cost_4_cdf2_avx2(int (*costs)[2],
-                                              const aom_cdf_prob (*cdf)[3]) {
+static RD_NOINLINE void cost_4_cdf2_avx2(int (*costs)[2],
+                                         const aom_cdf_prob (*cdf)[3]) {
   const __m128i vc = _mm_setr_epi32(cdf[0][0], cdf[1][0], cdf[2][0], cdf[3][0]);
   const __m128i v0 = _mm_sub_epi32(_mm_set1_epi32(CDF_PROB_TOP), vc);
   __m256i p = _mm256_inserti128_si256(
@@ -120,15 +127,15 @@ static AOM_FORCE_INLINE void cost_4_cdf2_avx2(int (*costs)[2],
   _mm256_storeu_si256((__m256i *)costs, cost_8_symbols_avx2(p));
 }
 
-static AOM_FORCE_INLINE void cost_1_cdf2(int *costs, const aom_cdf_prob *cdf) {
+static RD_NOINLINE void cost_1_cdf2(int *costs, const aom_cdf_prob *cdf) {
   const int c0 = cdf[0];
   costs[0] = av1_cost_symbol_clamped(
       clamp(CDF_PROB_TOP - c0, EC_MIN_PROB, CDF_PROB_TOP - 1));
   costs[1] = av1_cost_symbol_clamped(clamp(c0, EC_MIN_PROB, CDF_PROB_TOP - 1));
 }
 
-static AOM_FORCE_INLINE void cost_2_cdf3_avx2(int (*costs)[4],
-                                              const aom_cdf_prob (*cdf)[4]) {
+static RD_NOINLINE void cost_2_cdf3_avx2(int (*costs)[4],
+                                         const aom_cdf_prob (*cdf)[4]) {
   const __m256i vc =
       _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)cdf));
   const __m256i prev = _mm256_blend_epi32(
@@ -141,8 +148,8 @@ static AOM_FORCE_INLINE void cost_2_cdf3_avx2(int (*costs)[4],
   _mm256_storeu_si256((__m256i *)costs, c);
 }
 
-static AOM_FORCE_INLINE __m256i cost_2_cdf4_avx2(const aom_cdf_prob *cdf0,
-                                                 const aom_cdf_prob *cdf1) {
+static RD_NOINLINE __m256i cost_2_cdf4_avx2(const aom_cdf_prob *cdf0,
+                                            const aom_cdf_prob *cdf1) {
   const __m128i c01 =
       _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)cdf0),
                          _mm_loadl_epi64((const __m128i *)cdf1));
@@ -155,7 +162,7 @@ static AOM_FORCE_INLINE __m256i cost_2_cdf4_avx2(const aom_cdf_prob *cdf0,
   return cost_8_symbols_avx2(p);
 }
 
-static AOM_FORCE_INLINE __m256i cost_1_cdf8_avx2(const aom_cdf_prob *cdf) {
+static RD_NOINLINE __m256i cost_1_cdf8_avx2(const aom_cdf_prob *cdf) {
   const __m128i c16 = _mm_loadu_si128((const __m128i *)cdf);
   const __m256i vc = _mm256_cvtepu16_epi32(c16);
   const __m256i vprev =
@@ -167,9 +174,8 @@ static AOM_FORCE_INLINE __m256i cost_1_cdf8_avx2(const aom_cdf_prob *cdf) {
   return cost_8_symbols_avx2(p);
 }
 
-static AOM_FORCE_INLINE void cost_cdf_9_to_16_avx2(int *costs,
-                                                   const aom_cdf_prob *cdf,
-                                                   int n) {
+static RD_NOINLINE void cost_cdf_9_to_16_avx2(int *costs,
+                                              const aom_cdf_prob *cdf, int n) {
   _mm256_storeu_si256((__m256i *)costs, cost_1_cdf8_avx2(cdf));
   const __m256i vprev =
       _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(cdf + n - 9)));
@@ -180,17 +186,136 @@ static AOM_FORCE_INLINE void cost_cdf_9_to_16_avx2(int *costs,
   p = _mm256_min_epi32(p, _mm256_set1_epi32(CDF_PROB_TOP - 1));
   _mm256_storeu_si256((__m256i *)(costs + n - 8), cost_8_symbols_avx2(p));
 }
-static __attribute__((noinline)) void cost_tokens_cold(int *costs,
-                                                       const aom_cdf_prob *cdf,
-                                                       const int *inv);
 
-static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
-                                 FRAME_CONTEXT *fc, const int is_intra_only) {
+static AOM_FORCE_INLINE void store_7_ints_avx2(int *dst, __m256i v) {
+  _mm_storeu_si128((__m128i *)dst, _mm256_castsi256_si128(v));
+  const __m128i hi = _mm256_extracti128_si256(v, 1);
+  _mm_storel_epi64((__m128i *)(dst + 4), hi);
+  dst[6] = _mm_cvtsi128_si32(_mm_srli_si128(hi, 8));
+}
+
+static AOM_FORCE_INLINE __m256i cost_8_lut(__m256i p15, __m256i bits,
+                                           __m256i c128, __m256i c344,
+                                           __m256i c10, __m256i c512,
+                                           __m256i c127) {
+  const __m256i u = _mm256_castps_si256(_mm256_cvtepi32_ps(p15));
+  const __m256i shift =
+      _mm256_sub_epi32(_mm256_set1_epi32(141), _mm256_srli_epi32(u, 23));
+  const __m256i mant = _mm256_and_si256(u, _mm256_set1_epi32(0x7fffff));
+  __m256i idx =
+      _mm256_srli_epi32(_mm256_add_epi32(mant, _mm256_set1_epi32(32768)), 16);
+  idx = _mm256_min_epi32(idx, c127);
+  const __m256i c31 = _mm256_srli_epi32(c127, 2);
+  const __m256i w =
+      _mm256_permutevar8x32_epi32(bits, _mm256_srli_epi32(idx, 5));
+  const __m256i shl = _mm256_xor_si256(_mm256_and_si256(idx, c31), c31);
+  const __m256i e = _mm256_srai_epi32(_mm256_sllv_epi32(w, shl), 31);
+  const __m256i t0 = _mm256_mullo_epi32(idx, _mm256_sub_epi32(c128, idx));
+  const __m256i t1 = _mm256_mullo_epi32(_mm256_sub_epi32(c344, idx), c10);
+  const __m256i corr = _mm256_srai_epi32(_mm256_mullo_epi32(t0, t1), 18);
+  const __m256i approx = _mm256_sub_epi32(c512, _mm256_slli_epi32(idx, 2));
+  const __m256i cost_tbl = _mm256_add_epi32(_mm256_sub_epi32(approx, corr), e);
+  return _mm256_add_epi32(cost_tbl,
+                          _mm256_slli_epi32(shift, AV1_PROB_COST_SHIFT));
+}
+
+static RD_NOINLINE void cost_4_cdf2_lut(int (*costs)[2],
+                                        const aom_cdf_prob (*cdf)[3],
+                                        __m256i bits, __m256i c128,
+                                        __m256i c344, __m256i c10, __m256i c512,
+                                        __m256i c127) {
+  const __m128i vc = _mm_setr_epi32(cdf[0][0], cdf[1][0], cdf[2][0], cdf[3][0]);
+  const __m128i v0 = _mm_sub_epi32(_mm_set1_epi32(CDF_PROB_TOP), vc);
+  __m256i p = _mm256_inserti128_si256(
+      _mm256_castsi128_si256(_mm_unpacklo_epi32(v0, vc)),
+      _mm_unpackhi_epi32(v0, vc), 1);
+  p = _mm256_max_epi32(p, _mm256_set1_epi32(EC_MIN_PROB));
+  p = _mm256_min_epi32(p, _mm256_set1_epi32(CDF_PROB_TOP - 1));
+  _mm256_storeu_si256((__m256i *)costs,
+                      cost_8_lut(p, bits, c128, c344, c10, c512, c127));
+}
+
+static RD_NOINLINE __m256i cost_2_cdf4_lut(const aom_cdf_prob *cdf0,
+                                           const aom_cdf_prob *cdf1,
+                                           __m256i bits, __m256i c128,
+                                           __m256i c344, __m256i c10,
+                                           __m256i c512, __m256i c127) {
+  const __m128i lo0 = _mm_loadl_epi64((const __m128i *)cdf0);
+  const __m128i lo1 = _mm_loadl_epi64((const __m128i *)cdf1);
+  const __m128i c01 = _mm_unpacklo_epi64(lo0, lo1);
+  const __m256i vc = _mm256_cvtepu16_epi32(c01);
+  const __m256i prev = _mm256_blend_epi32(
+      _mm256_slli_si256(vc, 4), _mm256_set1_epi32(CDF_PROB_TOP), 0x11);
+  __m256i p = _mm256_sub_epi32(prev, vc);
+  p = _mm256_max_epi32(p, _mm256_set1_epi32(EC_MIN_PROB));
+  p = _mm256_min_epi32(p, _mm256_set1_epi32(CDF_PROB_TOP - 1));
+  return cost_8_lut(p, bits, c128, c344, c10, c512, c127);
+}
+
+static RD_NOINLINE __m256i cost_1_cdf8_lut(const aom_cdf_prob *cdf,
+                                           __m256i bits, __m256i c128,
+                                           __m256i c344, __m256i c10,
+                                           __m256i c512, __m256i c127) {
+  const __m128i c16 = _mm_loadu_si128((const __m128i *)cdf);
+  const __m256i vc = _mm256_cvtepu16_epi32(c16);
+  const __m256i vprev =
+      _mm256_blend_epi32(_mm256_cvtepu16_epi32(_mm_slli_si128(c16, 2)),
+                         _mm256_set1_epi32(CDF_PROB_TOP), 0x01);
+  __m256i p = _mm256_sub_epi32(vprev, vc);
+  p = _mm256_max_epi32(p, _mm256_set1_epi32(EC_MIN_PROB));
+  p = _mm256_min_epi32(p, _mm256_set1_epi32(CDF_PROB_TOP - 1));
+  return cost_8_lut(p, bits, c128, c344, c10, c512, c127);
+}
+
+static RD_NOINLINE void cost_cdf_9_to_16_lut(int *costs,
+                                             const aom_cdf_prob *cdf, int n,
+                                             __m256i bits, __m256i c128,
+                                             __m256i c344, __m256i c10,
+                                             __m256i c512, __m256i c127) {
+  const __m128i c16 = _mm_loadu_si128((const __m128i *)cdf);
+  const __m256i vc0 = _mm256_cvtepu16_epi32(c16);
+  const __m256i vprev0 =
+      _mm256_blend_epi32(_mm256_cvtepu16_epi32(_mm_slli_si128(c16, 2)),
+                         _mm256_set1_epi32(CDF_PROB_TOP), 0x01);
+  __m256i p0 = _mm256_sub_epi32(vprev0, vc0);
+  p0 = _mm256_max_epi32(p0, _mm256_set1_epi32(EC_MIN_PROB));
+  p0 = _mm256_min_epi32(p0, _mm256_set1_epi32(CDF_PROB_TOP - 1));
+  _mm256_storeu_si256((__m256i *)costs,
+                      cost_8_lut(p0, bits, c128, c344, c10, c512, c127));
+  const __m256i vprev =
+      _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(cdf + n - 9)));
+  const __m256i vc =
+      _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(cdf + n - 8)));
+  __m256i p = _mm256_sub_epi32(vprev, vc);
+  p = _mm256_max_epi32(p, _mm256_set1_epi32(EC_MIN_PROB));
+  p = _mm256_min_epi32(p, _mm256_set1_epi32(CDF_PROB_TOP - 1));
+  _mm256_storeu_si256((__m256i *)(costs + n - 8),
+                      cost_8_lut(p, bits, c128, c344, c10, c512, c127));
+}
+
+#define RD_LUT_ARGS rb, r128, r344, r10, r512, r127
+
+static RD_NOINLINE void cost_tokens_cold(int *costs, const aom_cdf_prob *cdf,
+                                         const int *inv);
+static __attribute__((noinline)) void fill_mode_rates_inter_avx2(
+    ModeCosts *mode_costs, FRAME_CONTEXT *fc);
+
+static __attribute__((noinline)) void fill_mode_rates_intra_avx2(
+    AV1_COMMON *const cm, ModeCosts *mode_costs, FRAME_CONTEXT *fc) {
   int i, j;
+  const int is_intra_only = frame_is_intra_only(cm);
   (void)use_intra_ext_tx_for_txsize;
+  const __m128i bm128 = _mm_setr_epi32((int)0xfffffffaU, (int)0x800c6d7dU,
+                                       (int)0xdbd52911U, (int)0x03fbfdeeU);
+  const __m256i rb = _mm256_broadcastsi128_si256(bm128);
+  const __m256i r128 = _mm256_set1_epi32(128);
+  const __m256i r344 = _mm256_set1_epi32(344);
+  const __m256i r10 = _mm256_set1_epi32(10);
+  const __m256i r512 = _mm256_set1_epi32(512);
+  const __m256i r127 = _mm256_set1_epi32(127);
   for (i = 0; i < 4; i += 2) {
-    const __m256i c =
-        cost_2_cdf4_avx2(fc->partition_cdf[i], fc->partition_cdf[i + 1]);
+    const __m256i c = cost_2_cdf4_lut(fc->partition_cdf[i],
+                                      fc->partition_cdf[i + 1], RD_LUT_ARGS);
     _mm_storeu_si128((__m128i *)mode_costs->partition_cost[i],
                      _mm256_castsi256_si128(c));
     _mm_storeu_si128((__m128i *)mode_costs->partition_cost[i + 1],
@@ -198,12 +323,12 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
   }
 #pragma GCC unroll 1
   for (i = 4; i < 16; ++i)
-    cost_cdf_9_to_16_avx2(mode_costs->partition_cost[i], fc->partition_cdf[i],
-                          EXT_PARTITION_TYPES);
+    cost_cdf_9_to_16_lut(mode_costs->partition_cost[i], fc->partition_cdf[i],
+                         EXT_PARTITION_TYPES, RD_LUT_ARGS);
 #pragma GCC unroll 1
   for (i = 16; i < PARTITION_CONTEXTS; ++i)
     _mm256_storeu_si256((__m256i *)mode_costs->partition_cost[i],
-                        cost_1_cdf8_avx2(fc->partition_cdf[i]));
+                        cost_1_cdf8_lut(fc->partition_cdf[i], RD_LUT_ARGS));
 
   if (cm->current_frame.skip_mode_info.skip_mode_flag) {
     for (i = 0; i < SKIP_MODE_CONTEXTS; ++i)
@@ -219,73 +344,77 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
   for (i = 0; i < KF_MODE_CONTEXTS; ++i) {
 #pragma GCC unroll 1
     for (j = 0; j < KF_MODE_CONTEXTS; ++j)
-      cost_cdf_9_to_16_avx2(mode_costs->y_mode_costs[i][j], fc->kf_y_cdf[i][j],
-                            INTRA_MODES);
+      cost_cdf_9_to_16_lut(mode_costs->y_mode_costs[i][j], fc->kf_y_cdf[i][j],
+                           INTRA_MODES, RD_LUT_ARGS);
   }
 
 #pragma GCC unroll 1
   for (i = 0; i < BLOCK_SIZE_GROUPS; ++i)
-    cost_cdf_9_to_16_avx2(mode_costs->mbmode_cost[i], fc->y_mode_cdf[i],
-                          INTRA_MODES);
+    cost_cdf_9_to_16_lut(mode_costs->mbmode_cost[i], fc->y_mode_cdf[i],
+                         INTRA_MODES, RD_LUT_ARGS);
 
 #pragma GCC unroll 1
   for (j = 0; j < INTRA_MODES; ++j) {
-    cost_cdf_9_to_16_avx2(mode_costs->intra_uv_mode_cost[0][j],
-                          fc->uv_mode_cdf[0][j], INTRA_MODES);
-    cost_cdf_9_to_16_avx2(mode_costs->intra_uv_mode_cost[1][j],
-                          fc->uv_mode_cdf[1][j], UV_INTRA_MODES);
+    cost_cdf_9_to_16_lut(mode_costs->intra_uv_mode_cost[0][j],
+                         fc->uv_mode_cdf[0][j], INTRA_MODES, RD_LUT_ARGS);
+    cost_cdf_9_to_16_lut(mode_costs->intra_uv_mode_cost[1][j],
+                         fc->uv_mode_cdf[1][j], UV_INTRA_MODES, RD_LUT_ARGS);
   }
 
-  _mm256_storeu_si256((__m256i *)mode_costs->filter_intra_mode_cost,
-                      cost_1_cdf8_avx2(fc->filter_intra_mode_cdf));
+  cost_tokens_cold(mode_costs->filter_intra_mode_cost,
+                   fc->filter_intra_mode_cdf, NULL);
   if (cm->seq_params->enable_filter_intra) {
-    cost_4_cdf2_avx2(&mode_costs->filter_intra_cost[0],
-                     &fc->filter_intra_cdfs[0]);
-    cost_4_cdf2_avx2(&mode_costs->filter_intra_cost[4],
-                     &fc->filter_intra_cdfs[4]);
+    cost_4_cdf2_lut(&mode_costs->filter_intra_cost[0],
+                    &fc->filter_intra_cdfs[0], RD_LUT_ARGS);
+    cost_4_cdf2_lut(&mode_costs->filter_intra_cost[4],
+                    &fc->filter_intra_cdfs[4], RD_LUT_ARGS);
     cost_1_cdf2(mode_costs->filter_intra_cost[8], fc->filter_intra_cdfs[8]);
     cost_1_cdf2(mode_costs->filter_intra_cost[9], fc->filter_intra_cdfs[9]);
-    cost_4_cdf2_avx2(&mode_costs->filter_intra_cost[16],
-                     &fc->filter_intra_cdfs[16]);
+    cost_4_cdf2_lut(&mode_costs->filter_intra_cost[16],
+                    &fc->filter_intra_cdfs[16], RD_LUT_ARGS);
   }
 
 #pragma GCC unroll 1
   for (i = 0; i < DIRECTIONAL_MODES; ++i)
-    _mm256_storeu_si256((__m256i *)mode_costs->angle_delta_cost[i],
-                        cost_1_cdf8_avx2(fc->angle_delta_cdf[i]));
+    store_7_ints_avx2(mode_costs->angle_delta_cost[i],
+                      cost_1_cdf8_lut(fc->angle_delta_cdf[i], RD_LUT_ARGS));
 
   if (!is_intra_only) {
+#pragma GCC unroll 1
     for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i)
-      av1_cost_tokens_from_cdf(mode_costs->switchable_interp_costs[i],
-                               fc->switchable_interp_cdf[i], NULL);
+      cost_tokens_cold(mode_costs->switchable_interp_costs[i],
+                       fc->switchable_interp_cdf[i], NULL);
   }
 
   if (cm->features.allow_screen_content_tools) {
 #pragma GCC unroll 1
     for (i = 0; i < PALATTE_BSIZE_CTXS; ++i)
-      _mm256_storeu_si256((__m256i *)mode_costs->palette_y_size_cost[i],
-                          cost_1_cdf8_avx2(fc->palette_y_size_cdf[i]));
+      store_7_ints_avx2(
+          mode_costs->palette_y_size_cost[i],
+          cost_1_cdf8_lut(fc->palette_y_size_cdf[i], RD_LUT_ARGS));
 #pragma GCC unroll 1
     for (i = 0; i < PALATTE_BSIZE_CTXS; ++i)
-      _mm256_storeu_si256((__m256i *)mode_costs->palette_uv_size_cost[i],
-                          cost_1_cdf8_avx2(fc->palette_uv_size_cdf[i]));
+      store_7_ints_avx2(
+          mode_costs->palette_uv_size_cost[i],
+          cost_1_cdf8_lut(fc->palette_uv_size_cdf[i], RD_LUT_ARGS));
 #pragma GCC unroll 1
     for (i = 0; i < PALETTE_SIZES; ++i) {
 #pragma GCC unroll 1
       for (j = 0; j < PALETTE_COLOR_INDEX_CONTEXTS; ++j) {
         _mm256_storeu_si256(
             (__m256i *)mode_costs->palette_y_color_cost[i][j],
-            cost_1_cdf8_avx2(fc->palette_y_color_index_cdf[i][j]));
+            cost_1_cdf8_lut(fc->palette_y_color_index_cdf[i][j], RD_LUT_ARGS));
         _mm256_storeu_si256(
             (__m256i *)mode_costs->palette_uv_color_cost[i][j],
-            cost_1_cdf8_avx2(fc->palette_uv_color_index_cdf[i][j]));
+            cost_1_cdf8_lut(fc->palette_uv_color_index_cdf[i][j], RD_LUT_ARGS));
       }
     }
     int (*pym_cost)[2] = (int (*)[2])mode_costs->palette_y_mode_cost;
     const aom_cdf_prob(*pym_cdf)[3] =
         (const aom_cdf_prob(*)[3])fc->palette_y_mode_cdf;
 #pragma GCC unroll 1
-    for (i = 0; i < 20; i += 4) cost_4_cdf2_avx2(&pym_cost[i], &pym_cdf[i]);
+    for (i = 0; i < 20; i += 4)
+      cost_4_cdf2_lut(&pym_cost[i], &pym_cdf[i], RD_LUT_ARGS);
     cost_1_cdf2(pym_cost[20], pym_cdf[20]);
     for (i = 0; i < PALETTE_UV_MODE_CONTEXTS; ++i)
       cost_1_cdf2(mode_costs->palette_uv_mode_cost[i],
@@ -293,12 +422,13 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
   }
 
   int sign_cost[CFL_JOINT_SIGNS];
-  _mm256_storeu_si256((__m256i *)sign_cost, cost_1_cdf8_avx2(fc->cfl_sign_cdf));
+  _mm256_storeu_si256((__m256i *)sign_cost,
+                      cost_1_cdf8_lut(fc->cfl_sign_cdf, RD_LUT_ARGS));
   int alpha_cost[CFL_ALPHA_CONTEXTS][CFL_ALPHABET_SIZE];
 #pragma GCC unroll 1
   for (i = 0; i < CFL_ALPHA_CONTEXTS; ++i)
-    cost_cdf_9_to_16_avx2(alpha_cost[i], fc->cfl_alpha_cdf[i],
-                          CFL_ALPHABET_SIZE);
+    cost_cdf_9_to_16_lut(alpha_cost[i], fc->cfl_alpha_cdf[i], CFL_ALPHABET_SIZE,
+                         RD_LUT_ARGS);
 #pragma GCC unroll 1
   for (int joint_sign = 0; joint_sign < CFL_JOINT_SIGNS; joint_sign++) {
     int *cost_u = mode_costs->cfl_cost[joint_sign][CFL_PRED_U];
@@ -333,22 +463,22 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
     cost_1_cdf2(mode_costs->tx_size_cost[0][j], fc->tx_size_cdf[0][j]);
 #pragma GCC unroll 1
   for (i = 1; i < MAX_TX_CATS; ++i) {
-    const __m256i c01 =
-        cost_2_cdf4_avx2(fc->tx_size_cdf[i][0], fc->tx_size_cdf[i][1]);
+    const __m256i c01 = cost_2_cdf4_lut(fc->tx_size_cdf[i][0],
+                                        fc->tx_size_cdf[i][1], RD_LUT_ARGS);
     _mm_storeu_si128((__m128i *)mode_costs->tx_size_cost[i][0],
                      _mm256_castsi256_si128(c01));
     _mm_storeu_si128((__m128i *)mode_costs->tx_size_cost[i][1],
                      _mm256_extracti128_si256(c01, 1));
-    const __m256i c2 =
-        cost_2_cdf4_avx2(fc->tx_size_cdf[i][2], fc->tx_size_cdf[i][2]);
+    const __m256i c2 = cost_2_cdf4_lut(fc->tx_size_cdf[i][2],
+                                       fc->tx_size_cdf[i][2], RD_LUT_ARGS);
     _mm_storeu_si128((__m128i *)mode_costs->tx_size_cost[i][2],
                      _mm256_castsi256_si128(c2));
   }
 
 #pragma GCC unroll 1
   for (i = 0; i < 20; i += 4)
-    cost_4_cdf2_avx2(&mode_costs->txfm_partition_cost[i],
-                     &fc->txfm_partition_cdf[i]);
+    cost_4_cdf2_lut(&mode_costs->txfm_partition_cost[i],
+                    &fc->txfm_partition_cdf[i], RD_LUT_ARGS);
   cost_1_cdf2(mode_costs->txfm_partition_cost[20], fc->txfm_partition_cdf[20]);
 
   if (!is_intra_only || av1_allow_intrabc(cm)) {
@@ -366,27 +496,24 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
     }
   }
 
-  int p1_lo = 0x04060501, p1_hi = 0x07030200;
-  const __m256i perm1 = _mm256_cvtepu8_epi32(
-      _mm_insert_epi32(_mm_cvtsi32_si128(p1_lo), p1_hi, 1));
+  const __m256i perm1 = _mm256_setr_epi32(1, 5, 6, 4, 0, 2, 3, 7);
 #pragma GCC unroll 1
   for (i = 0; i < 2; ++i) {
 #pragma GCC unroll 1
     for (j = 0; j < INTRA_MODES; ++j) {
       int *dst = mode_costs->intra_tx_type_costs[1][i][j];
       const __m256i p = _mm256_permutevar8x32_epi32(
-          cost_1_cdf8_avx2(fc->intra_ext_tx_cdf[1][i][j]), perm1);
+          cost_1_cdf8_lut(fc->intra_ext_tx_cdf[1][i][j], RD_LUT_ARGS), perm1);
       _mm_storeu_si128((__m128i *)&dst[0], _mm256_castsi256_si128(p));
       _mm_storeu_si128((__m128i *)&dst[9], _mm256_extracti128_si256(p, 1));
     }
   }
-  int p2_lo = 0x02040301, p2_hi = 0x07060500;
-  const __m256i perm2 = _mm256_cvtepu8_epi32(
-      _mm_insert_epi32(_mm_cvtsi32_si128(p2_lo), p2_hi, 1));
+  const __m256i perm2 = _mm256_setr_epi32(1, 3, 4, 2, 0, 5, 6, 7);
 #pragma GCC unroll 1
   for (j = 0; j < INTRA_MODES; ++j) {
     int *dst = mode_costs->intra_tx_type_costs[2][2][j];
-    const __m256i c = cost_1_cdf8_avx2(fc->intra_ext_tx_cdf[2][2][j]);
+    const __m256i c =
+        cost_1_cdf8_lut(fc->intra_ext_tx_cdf[2][2][j], RD_LUT_ARGS);
     const __m256i p = _mm256_permutevar8x32_epi32(c, perm2);
     _mm_storeu_si128((__m128i *)&dst[0], _mm256_castsi256_si128(p));
     dst[9] = _mm_cvtsi128_si32(_mm256_castsi256_si128(c));
@@ -398,374 +525,373 @@ static void fill_mode_rates_avx2(AV1_COMMON *const cm, ModeCosts *mode_costs,
 
   if (cm->seg.enabled) {
     for (i = 0; i < SPATIAL_PREDICTION_PROBS; ++i) {
-      _mm256_storeu_si256((__m256i *)mode_costs->spatial_pred_cost[i],
-                          cost_1_cdf8_avx2(fc->seg.spatial_pred_seg_cdf[i]));
+      _mm256_storeu_si256(
+          (__m256i *)mode_costs->spatial_pred_cost[i],
+          cost_1_cdf8_lut(fc->seg.spatial_pred_seg_cdf[i], RD_LUT_ARGS));
     }
   }
-}
-
-static __attribute__((noinline)) void cost_tokens_cold(int *costs,
-                                                       const aom_cdf_prob *cdf,
-                                                       const int *inv) {
-  av1_cost_tokens_from_cdf(costs, cdf, inv);
 }
 #pragma GCC pop_options
 #endif
 
-void av1_fill_mode_rates(AV1_COMMON *const cm, ModeCosts *mode_costs,
-                         FRAME_CONTEXT *fc) {
+#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
+    (defined(__x86_64__) || defined(__i386__))
+static inline int rd_has_avx2(void) {
+#if CONFIG_RUNTIME_CPU_DETECT
+  return (x86_simd_caps() & HAS_AVX2) != 0;
+#else
+  return 1;
+#endif
+}
+#endif
+
+#if !HAVE_AVX2 || !defined(__GNUC__) || defined(__clang__) || \
+    (!defined(__x86_64__) && !defined(__i386__)) || CONFIG_RUNTIME_CPU_DETECT
+#if defined(__GNUC__) && !defined(__clang__)
+#define RD_SCALAR_NOINLINE __attribute__((noinline, noclone))
+#elif defined(__GNUC__) || defined(__clang__)
+#define RD_SCALAR_NOINLINE __attribute__((noinline))
+#else
+#define RD_SCALAR_NOINLINE
+#endif
+static RD_SCALAR_NOINLINE void cost_tokens_scalar(int *costs,
+                                                  const aom_cdf_prob *cdf,
+                                                  const int *inv) {
+  av1_cost_tokens_from_cdf(costs, cdf, inv);
+}
+static RD_SCALAR_NOINLINE void cost_cdf_arr(int *costs, size_t cstride,
+                                            const aom_cdf_prob *cdf,
+                                            size_t pstride, int n) {
+  for (int i = 0; i < n; ++i) {
+    cost_tokens_scalar(
+        (int *)((char *)costs + (size_t)i * cstride),
+        (const aom_cdf_prob *)((const char *)cdf + (size_t)i * pstride), NULL);
+  }
+}
+static RD_SCALAR_NOINLINE void fill_mode_rates_scalar(AV1_COMMON *const cm,
+                                                      ModeCosts *mode_costs,
+                                                      FRAME_CONTEXT *fc) {
+#define COST_ARR(dst, src, n) \
+  cost_cdf_arr((dst)[0], sizeof((dst)[0]), (src)[0], sizeof((src)[0]), (n))
   int i, j;
   const int is_intra_only = frame_is_intra_only(cm);
+  COST_ARR(mode_costs->partition_cost, fc->partition_cdf, PARTITION_CONTEXTS);
 
-#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
-    (defined(__x86_64__) || defined(__i386__))
-#if CONFIG_RUNTIME_CPU_DETECT
-  const int has_avx2_satd = (aom_satd == aom_satd_avx2);
-#else
-  const int has_avx2_satd = 1;
-#endif
-  if (has_avx2_satd) {
-    fill_mode_rates_avx2(cm, mode_costs, fc, is_intra_only);
-  } else {
-#endif
-    for (i = 0; i < PARTITION_CONTEXTS; ++i)
-      av1_cost_tokens_from_cdf(mode_costs->partition_cost[i],
-                               fc->partition_cdf[i], NULL);
-
-    if (cm->current_frame.skip_mode_info.skip_mode_flag) {
-      for (i = 0; i < SKIP_MODE_CONTEXTS; ++i) {
-        av1_cost_tokens_from_cdf(mode_costs->skip_mode_cost[i],
-                                 fc->skip_mode_cdfs[i], NULL);
-      }
-    } else {
-      av1_zero(mode_costs->skip_mode_cost);
-    }
-
-    for (i = 0; i < SKIP_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->skip_txfm_cost[i],
-                               fc->skip_txfm_cdfs[i], NULL);
-    }
-
-    for (i = 0; i < KF_MODE_CONTEXTS; ++i)
-      for (j = 0; j < KF_MODE_CONTEXTS; ++j)
-        av1_cost_tokens_from_cdf(mode_costs->y_mode_costs[i][j],
-                                 fc->kf_y_cdf[i][j], NULL);
-
-    for (i = 0; i < BLOCK_SIZE_GROUPS; ++i)
-      av1_cost_tokens_from_cdf(mode_costs->mbmode_cost[i], fc->y_mode_cdf[i],
-                               NULL);
-    for (i = 0; i < CFL_ALLOWED_TYPES; ++i)
-      for (j = 0; j < INTRA_MODES; ++j)
-        av1_cost_tokens_from_cdf(mode_costs->intra_uv_mode_cost[i][j],
-                                 fc->uv_mode_cdf[i][j], NULL);
-
-    av1_cost_tokens_from_cdf(mode_costs->filter_intra_mode_cost,
-                             fc->filter_intra_mode_cdf, NULL);
-    for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
-      if (av1_filter_intra_allowed_bsize(cm, i))
-        av1_cost_tokens_from_cdf(mode_costs->filter_intra_cost[i],
-                                 fc->filter_intra_cdfs[i], NULL);
-    }
-
-    if (!is_intra_only) {
-      for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i)
-        av1_cost_tokens_from_cdf(mode_costs->switchable_interp_costs[i],
-                                 fc->switchable_interp_cdf[i], NULL);
-    }
-
-    if (cm->features.allow_screen_content_tools) {
-      for (i = 0; i < PALATTE_BSIZE_CTXS; ++i) {
-        av1_cost_tokens_from_cdf(mode_costs->palette_y_size_cost[i],
-                                 fc->palette_y_size_cdf[i], NULL);
-        av1_cost_tokens_from_cdf(mode_costs->palette_uv_size_cost[i],
-                                 fc->palette_uv_size_cdf[i], NULL);
-        for (j = 0; j < PALETTE_Y_MODE_CONTEXTS; ++j) {
-          av1_cost_tokens_from_cdf(mode_costs->palette_y_mode_cost[i][j],
-                                   fc->palette_y_mode_cdf[i][j], NULL);
-        }
-      }
-
-      for (i = 0; i < PALETTE_UV_MODE_CONTEXTS; ++i) {
-        av1_cost_tokens_from_cdf(mode_costs->palette_uv_mode_cost[i],
-                                 fc->palette_uv_mode_cdf[i], NULL);
-      }
-
-      for (i = 0; i < PALETTE_SIZES; ++i) {
-        for (j = 0; j < PALETTE_COLOR_INDEX_CONTEXTS; ++j) {
-          av1_cost_tokens_from_cdf(mode_costs->palette_y_color_cost[i][j],
-                                   fc->palette_y_color_index_cdf[i][j], NULL);
-          av1_cost_tokens_from_cdf(mode_costs->palette_uv_color_cost[i][j],
-                                   fc->palette_uv_color_index_cdf[i][j], NULL);
-        }
-      }
-    }
-
-    int sign_cost[CFL_JOINT_SIGNS];
-    av1_cost_tokens_from_cdf(sign_cost, fc->cfl_sign_cdf, NULL);
-    for (int joint_sign = 0; joint_sign < CFL_JOINT_SIGNS; joint_sign++) {
-      int *cost_u = mode_costs->cfl_cost[joint_sign][CFL_PRED_U];
-      int *cost_v = mode_costs->cfl_cost[joint_sign][CFL_PRED_V];
-      if (CFL_SIGN_U(joint_sign) == CFL_SIGN_ZERO) {
-        memset(cost_u, 0, CFL_ALPHABET_SIZE * sizeof(*cost_u));
-      } else {
-        const aom_cdf_prob *cdf_u =
-            fc->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)];
-        av1_cost_tokens_from_cdf(cost_u, cdf_u, NULL);
-      }
-      if (CFL_SIGN_V(joint_sign) == CFL_SIGN_ZERO) {
-        memset(cost_v, 0, CFL_ALPHABET_SIZE * sizeof(*cost_v));
-      } else {
-        const aom_cdf_prob *cdf_v =
-            fc->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)];
-        av1_cost_tokens_from_cdf(cost_v, cdf_v, NULL);
-      }
-      for (int u = 0; u < CFL_ALPHABET_SIZE; u++)
-        cost_u[u] += sign_cost[joint_sign];
-    }
-
-    for (i = 0; i < MAX_TX_CATS; ++i)
-      for (j = 0; j < TX_SIZE_CONTEXTS; ++j)
-        av1_cost_tokens_from_cdf(mode_costs->tx_size_cost[i][j],
-                                 fc->tx_size_cdf[i][j], NULL);
-
-    for (i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->txfm_partition_cost[i],
-                               fc->txfm_partition_cdf[i], NULL);
-    }
-
-    for (i = TX_4X4; i < EXT_TX_SIZES; ++i) {
-      int s;
-      if (!is_intra_only || av1_allow_intrabc(cm)) {
-        for (s = 1; s < EXT_TX_SETS_INTER; ++s) {
-          if (use_inter_ext_tx_for_txsize[s][i]) {
-            av1_cost_tokens_from_cdf(
-                mode_costs->inter_tx_type_costs[s][i],
-                fc->inter_ext_tx_cdf[s][i],
-                av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[1][s]]);
-          }
-        }
-      }
-      for (s = 1; s < EXT_TX_SETS_INTRA; ++s) {
-        if (use_intra_ext_tx_for_txsize[s][i]) {
-          for (j = 0; j < INTRA_MODES; ++j) {
-            av1_cost_tokens_from_cdf(
-                mode_costs->intra_tx_type_costs[s][i][j],
-                fc->intra_ext_tx_cdf[s][i][j],
-                av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[0][s]]);
-          }
-        }
-      }
-    }
-    for (i = 0; i < DIRECTIONAL_MODES; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->angle_delta_cost[i],
-                               fc->angle_delta_cdf[i], NULL);
-    }
-    if (av1_allow_intrabc(cm)) {
-      av1_cost_tokens_from_cdf(mode_costs->intrabc_cost, fc->intrabc_cdf, NULL);
-    }
-
-    if (cm->seg.enabled) {
-      for (i = 0; i < SPATIAL_PREDICTION_PROBS; ++i) {
-        av1_cost_tokens_from_cdf(mode_costs->spatial_pred_cost[i],
-                                 fc->seg.spatial_pred_seg_cdf[i], NULL);
-      }
-    }
-#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
-    (defined(__x86_64__) || defined(__i386__))
-  }
-#endif
-
-  if (!is_intra_only) {
-#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
-    (defined(__x86_64__) || defined(__i386__))
-#pragma GCC unroll 1
-    for (i = 0; i < SEG_TEMPORAL_PRED_CTXS; ++i)
-      cost_tokens_cold(mode_costs->tmp_pred_cost[i], fc->seg.pred_cdf[i], NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < COMP_INTER_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->comp_inter_cost[i], fc->comp_inter_cdf[i],
-                       NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < REF_CONTEXTS; ++i) {
-#pragma GCC unroll 1
-      for (j = 0; j < SINGLE_REFS - 1; ++j)
-        cost_tokens_cold(mode_costs->single_ref_cost[i][j],
-                         fc->single_ref_cdf[i][j], NULL);
-#pragma GCC unroll 1
-      for (j = 0; j < FWD_REFS - 1; ++j)
-        cost_tokens_cold(mode_costs->comp_ref_cost[i][j],
-                         fc->comp_ref_cdf[i][j], NULL);
-#pragma GCC unroll 1
-      for (j = 0; j < BWD_REFS - 1; ++j)
-        cost_tokens_cold(mode_costs->comp_bwdref_cost[i][j],
-                         fc->comp_bwdref_cdf[i][j], NULL);
-    }
-#pragma GCC unroll 1
-    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->comp_ref_type_cost[i],
-                       fc->comp_ref_type_cdf[i], NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
-#pragma GCC unroll 1
-      for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
-        cost_tokens_cold(mode_costs->uni_comp_ref_cost[i][j],
-                         fc->uni_comp_ref_cdf[i][j], NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < INTRA_INTER_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->intra_inter_cost[i], fc->intra_inter_cdf[i],
-                       NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) {
-      cost_tokens_cold(mode_costs->newmv_mode_cost[i], fc->newmv_cdf[i], NULL);
-      cost_tokens_cold(mode_costs->refmv_mode_cost[i], fc->refmv_cdf[i], NULL);
-      cost_tokens_cold(mode_costs->comp_idx_cost[i], fc->compound_index_cdf[i],
-                       NULL);
-      cost_tokens_cold(mode_costs->comp_group_idx_cost[i],
-                       fc->comp_group_idx_cdf[i], NULL);
-    }
-#pragma GCC unroll 1
-    for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->zeromv_mode_cost[i], fc->zeromv_cdf[i],
-                       NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < DRL_MODE_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->drl_mode_cost0[i], fc->drl_cdf[i], NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < INTER_MODE_CONTEXTS; ++i)
-      cost_tokens_cold(mode_costs->inter_compound_mode_cost[i],
-                       fc->inter_compound_mode_cdf[i], NULL);
-#pragma GCC unroll 1
-    for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
-      cost_tokens_cold(mode_costs->compound_type_cost[i],
-                       fc->compound_type_cdf[i], NULL);
-      cost_tokens_cold(mode_costs->wedge_interintra_cost[i],
-                       fc->wedge_interintra_cdf[i], NULL);
-      if (av1_is_wedge_used(i))
-        cost_tokens_cold(mode_costs->wedge_idx_cost[i], fc->wedge_idx_cdf[i],
+  if (cm->current_frame.skip_mode_info.skip_mode_flag) {
+    for (i = 0; i < SKIP_MODE_CONTEXTS; ++i) {
+      cost_tokens_scalar(mode_costs->skip_mode_cost[i], fc->skip_mode_cdfs[i],
                          NULL);
     }
-#pragma GCC unroll 1
-    for (i = 0; i < BLOCK_SIZE_GROUPS; ++i) {
-      cost_tokens_cold(mode_costs->interintra_cost[i], fc->interintra_cdf[i],
-                       NULL);
-      cost_tokens_cold(mode_costs->interintra_mode_cost[i],
-                       fc->interintra_mode_cdf[i], NULL);
-    }
-#pragma GCC unroll 1
-    for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
-      cost_tokens_cold(mode_costs->motion_mode_cost[i], fc->motion_mode_cdf[i],
-                       NULL);
-      cost_tokens_cold(mode_costs->motion_mode_cost1[i], fc->obmc_cdf[i], NULL);
-    }
-#else
-    for (i = 0; i < SEG_TEMPORAL_PRED_CTXS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->tmp_pred_cost[i],
-                               fc->seg.pred_cdf[i], NULL);
+  } else {
+    av1_zero(mode_costs->skip_mode_cost);
+  }
+
+  COST_ARR(mode_costs->skip_txfm_cost, fc->skip_txfm_cdfs, SKIP_CONTEXTS);
+
+  for (i = 0; i < KF_MODE_CONTEXTS; ++i)
+    for (j = 0; j < KF_MODE_CONTEXTS; ++j)
+      cost_tokens_scalar(mode_costs->y_mode_costs[i][j], fc->kf_y_cdf[i][j],
+                         NULL);
+
+  COST_ARR(mode_costs->mbmode_cost, fc->y_mode_cdf, BLOCK_SIZE_GROUPS);
+  for (i = 0; i < CFL_ALLOWED_TYPES; ++i)
+    for (j = 0; j < INTRA_MODES; ++j)
+      cost_tokens_scalar(mode_costs->intra_uv_mode_cost[i][j],
+                         fc->uv_mode_cdf[i][j], NULL);
+
+  cost_tokens_scalar(mode_costs->filter_intra_mode_cost,
+                     fc->filter_intra_mode_cdf, NULL);
+  for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
+    if (av1_filter_intra_allowed_bsize(cm, i))
+      cost_tokens_scalar(mode_costs->filter_intra_cost[i],
+                         fc->filter_intra_cdfs[i], NULL);
+  }
+
+  if (!is_intra_only) {
+    for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i)
+      cost_tokens_scalar(mode_costs->switchable_interp_costs[i],
+                         fc->switchable_interp_cdf[i], NULL);
+  }
+
+  if (cm->features.allow_screen_content_tools) {
+    for (i = 0; i < PALATTE_BSIZE_CTXS; ++i) {
+      cost_tokens_scalar(mode_costs->palette_y_size_cost[i],
+                         fc->palette_y_size_cdf[i], NULL);
+      cost_tokens_scalar(mode_costs->palette_uv_size_cost[i],
+                         fc->palette_uv_size_cdf[i], NULL);
+      for (j = 0; j < PALETTE_Y_MODE_CONTEXTS; ++j) {
+        cost_tokens_scalar(mode_costs->palette_y_mode_cost[i][j],
+                           fc->palette_y_mode_cdf[i][j], NULL);
+      }
     }
 
-    for (i = 0; i < COMP_INTER_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->comp_inter_cost[i],
-                               fc->comp_inter_cdf[i], NULL);
+    COST_ARR(mode_costs->palette_uv_mode_cost, fc->palette_uv_mode_cdf,
+             PALETTE_UV_MODE_CONTEXTS);
+
+    for (i = 0; i < PALETTE_SIZES; ++i) {
+      for (j = 0; j < PALETTE_COLOR_INDEX_CONTEXTS; ++j) {
+        cost_tokens_scalar(mode_costs->palette_y_color_cost[i][j],
+                           fc->palette_y_color_index_cdf[i][j], NULL);
+        cost_tokens_scalar(mode_costs->palette_uv_color_cost[i][j],
+                           fc->palette_uv_color_index_cdf[i][j], NULL);
+      }
     }
+  }
+
+  int sign_cost[CFL_JOINT_SIGNS];
+  cost_tokens_scalar(sign_cost, fc->cfl_sign_cdf, NULL);
+  for (int joint_sign = 0; joint_sign < CFL_JOINT_SIGNS; joint_sign++) {
+    int *cost_u = mode_costs->cfl_cost[joint_sign][CFL_PRED_U];
+    int *cost_v = mode_costs->cfl_cost[joint_sign][CFL_PRED_V];
+    if (CFL_SIGN_U(joint_sign) == CFL_SIGN_ZERO) {
+      memset(cost_u, 0, CFL_ALPHABET_SIZE * sizeof(*cost_u));
+    } else {
+      const aom_cdf_prob *cdf_u = fc->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)];
+      cost_tokens_scalar(cost_u, cdf_u, NULL);
+    }
+    if (CFL_SIGN_V(joint_sign) == CFL_SIGN_ZERO) {
+      memset(cost_v, 0, CFL_ALPHABET_SIZE * sizeof(*cost_v));
+    } else {
+      const aom_cdf_prob *cdf_v = fc->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)];
+      cost_tokens_scalar(cost_v, cdf_v, NULL);
+    }
+    for (int u = 0; u < CFL_ALPHABET_SIZE; u++)
+      cost_u[u] += sign_cost[joint_sign];
+  }
+
+  for (i = 0; i < MAX_TX_CATS; ++i)
+    for (j = 0; j < TX_SIZE_CONTEXTS; ++j)
+      cost_tokens_scalar(mode_costs->tx_size_cost[i][j], fc->tx_size_cdf[i][j],
+                         NULL);
+
+  COST_ARR(mode_costs->txfm_partition_cost, fc->txfm_partition_cdf,
+           TXFM_PARTITION_CONTEXTS);
+
+  for (i = TX_4X4; i < EXT_TX_SIZES; ++i) {
+    int s;
+    if (!is_intra_only || av1_allow_intrabc(cm)) {
+      for (s = 1; s < EXT_TX_SETS_INTER; ++s) {
+        if (use_inter_ext_tx_for_txsize[s][i]) {
+          cost_tokens_scalar(mode_costs->inter_tx_type_costs[s][i],
+                             fc->inter_ext_tx_cdf[s][i],
+                             av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[1][s]]);
+        }
+      }
+    }
+    for (s = 1; s < EXT_TX_SETS_INTRA; ++s) {
+      if (use_intra_ext_tx_for_txsize[s][i]) {
+        for (j = 0; j < INTRA_MODES; ++j) {
+          cost_tokens_scalar(mode_costs->intra_tx_type_costs[s][i][j],
+                             fc->intra_ext_tx_cdf[s][i][j],
+                             av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[0][s]]);
+        }
+      }
+    }
+  }
+  COST_ARR(mode_costs->angle_delta_cost, fc->angle_delta_cdf,
+           DIRECTIONAL_MODES);
+  if (av1_allow_intrabc(cm)) {
+    cost_tokens_scalar(mode_costs->intrabc_cost, fc->intrabc_cdf, NULL);
+  }
+
+  if (cm->seg.enabled) {
+    COST_ARR(mode_costs->spatial_pred_cost, fc->seg.spatial_pred_seg_cdf,
+             SPATIAL_PREDICTION_PROBS);
+  }
+
+  if (!is_intra_only) {
+    COST_ARR(mode_costs->tmp_pred_cost, fc->seg.pred_cdf,
+             SEG_TEMPORAL_PRED_CTXS);
+    COST_ARR(mode_costs->comp_inter_cost, fc->comp_inter_cdf,
+             COMP_INTER_CONTEXTS);
 
     for (i = 0; i < REF_CONTEXTS; ++i) {
       for (j = 0; j < SINGLE_REFS - 1; ++j) {
-        av1_cost_tokens_from_cdf(mode_costs->single_ref_cost[i][j],
-                                 fc->single_ref_cdf[i][j], NULL);
+        cost_tokens_scalar(mode_costs->single_ref_cost[i][j],
+                           fc->single_ref_cdf[i][j], NULL);
       }
     }
 
-    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->comp_ref_type_cost[i],
-                               fc->comp_ref_type_cdf[i], NULL);
-    }
+    COST_ARR(mode_costs->comp_ref_type_cost, fc->comp_ref_type_cdf,
+             COMP_REF_TYPE_CONTEXTS);
 
     for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
       for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j) {
-        av1_cost_tokens_from_cdf(mode_costs->uni_comp_ref_cost[i][j],
-                                 fc->uni_comp_ref_cdf[i][j], NULL);
+        cost_tokens_scalar(mode_costs->uni_comp_ref_cost[i][j],
+                           fc->uni_comp_ref_cdf[i][j], NULL);
       }
     }
 
     for (i = 0; i < REF_CONTEXTS; ++i) {
       for (j = 0; j < FWD_REFS - 1; ++j) {
-        av1_cost_tokens_from_cdf(mode_costs->comp_ref_cost[i][j],
-                                 fc->comp_ref_cdf[i][j], NULL);
+        cost_tokens_scalar(mode_costs->comp_ref_cost[i][j],
+                           fc->comp_ref_cdf[i][j], NULL);
       }
     }
 
     for (i = 0; i < REF_CONTEXTS; ++i) {
       for (j = 0; j < BWD_REFS - 1; ++j) {
-        av1_cost_tokens_from_cdf(mode_costs->comp_bwdref_cost[i][j],
-                                 fc->comp_bwdref_cdf[i][j], NULL);
+        cost_tokens_scalar(mode_costs->comp_bwdref_cost[i][j],
+                           fc->comp_bwdref_cdf[i][j], NULL);
       }
     }
 
-    for (i = 0; i < INTRA_INTER_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->intra_inter_cost[i],
-                               fc->intra_inter_cdf[i], NULL);
-    }
-
-    for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->newmv_mode_cost[i], fc->newmv_cdf[i],
-                               NULL);
-    }
-
-    for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->zeromv_mode_cost[i],
-                               fc->zeromv_cdf[i], NULL);
-    }
-
-    for (i = 0; i < REFMV_MODE_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->refmv_mode_cost[i], fc->refmv_cdf[i],
-                               NULL);
-    }
-
-    for (i = 0; i < DRL_MODE_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->drl_mode_cost0[i], fc->drl_cdf[i],
-                               NULL);
-    }
-    for (i = 0; i < INTER_MODE_CONTEXTS; ++i)
-      av1_cost_tokens_from_cdf(mode_costs->inter_compound_mode_cost[i],
-                               fc->inter_compound_mode_cdf[i], NULL);
-    for (i = 0; i < BLOCK_SIZES_ALL; ++i)
-      av1_cost_tokens_from_cdf(mode_costs->compound_type_cost[i],
-                               fc->compound_type_cdf[i], NULL);
+    COST_ARR(mode_costs->intra_inter_cost, fc->intra_inter_cdf,
+             INTRA_INTER_CONTEXTS);
+    COST_ARR(mode_costs->newmv_mode_cost, fc->newmv_cdf, NEWMV_MODE_CONTEXTS);
+    COST_ARR(mode_costs->zeromv_mode_cost, fc->zeromv_cdf,
+             GLOBALMV_MODE_CONTEXTS);
+    COST_ARR(mode_costs->refmv_mode_cost, fc->refmv_cdf, REFMV_MODE_CONTEXTS);
+    COST_ARR(mode_costs->drl_mode_cost0, fc->drl_cdf, DRL_MODE_CONTEXTS);
+    COST_ARR(mode_costs->inter_compound_mode_cost, fc->inter_compound_mode_cdf,
+             INTER_MODE_CONTEXTS);
+    COST_ARR(mode_costs->compound_type_cost, fc->compound_type_cdf,
+             BLOCK_SIZES_ALL);
     for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
       if (av1_is_wedge_used(i)) {
-        av1_cost_tokens_from_cdf(mode_costs->wedge_idx_cost[i],
-                                 fc->wedge_idx_cdf[i], NULL);
+        cost_tokens_scalar(mode_costs->wedge_idx_cost[i], fc->wedge_idx_cdf[i],
+                           NULL);
       }
     }
-    for (i = 0; i < BLOCK_SIZE_GROUPS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->interintra_cost[i],
-                               fc->interintra_cdf[i], NULL);
-      av1_cost_tokens_from_cdf(mode_costs->interintra_mode_cost[i],
-                               fc->interintra_mode_cdf[i], NULL);
-    }
-    for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->wedge_interintra_cost[i],
-                               fc->wedge_interintra_cdf[i], NULL);
-    }
-    for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
-      av1_cost_tokens_from_cdf(mode_costs->motion_mode_cost[i],
-                               fc->motion_mode_cdf[i], NULL);
-    }
-    for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
-      av1_cost_tokens_from_cdf(mode_costs->motion_mode_cost1[i],
-                               fc->obmc_cdf[i], NULL);
-    }
-    for (i = 0; i < COMP_INDEX_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->comp_idx_cost[i],
-                               fc->compound_index_cdf[i], NULL);
-    }
-    for (i = 0; i < COMP_GROUP_IDX_CONTEXTS; ++i) {
-      av1_cost_tokens_from_cdf(mode_costs->comp_group_idx_cost[i],
-                               fc->comp_group_idx_cdf[i], NULL);
-    }
+    COST_ARR(mode_costs->interintra_cost, fc->interintra_cdf,
+             BLOCK_SIZE_GROUPS);
+    COST_ARR(mode_costs->interintra_mode_cost, fc->interintra_mode_cdf,
+             BLOCK_SIZE_GROUPS);
+    COST_ARR(mode_costs->wedge_interintra_cost, fc->wedge_interintra_cdf,
+             BLOCK_SIZES_ALL);
+    cost_cdf_arr(mode_costs->motion_mode_cost[BLOCK_8X8],
+                 sizeof(mode_costs->motion_mode_cost[0]),
+                 fc->motion_mode_cdf[BLOCK_8X8], sizeof(fc->motion_mode_cdf[0]),
+                 BLOCK_SIZES_ALL - BLOCK_8X8);
+    cost_cdf_arr(mode_costs->motion_mode_cost1[BLOCK_8X8],
+                 sizeof(mode_costs->motion_mode_cost1[0]),
+                 fc->obmc_cdf[BLOCK_8X8], sizeof(fc->obmc_cdf[0]),
+                 BLOCK_SIZES_ALL - BLOCK_8X8);
+    COST_ARR(mode_costs->comp_idx_cost, fc->compound_index_cdf,
+             COMP_INDEX_CONTEXTS);
+    COST_ARR(mode_costs->comp_group_idx_cost, fc->comp_group_idx_cdf,
+             COMP_GROUP_IDX_CONTEXTS);
+  }
+#undef COST_ARR
+}
 #endif
+
+void av1_fill_mode_rates(AV1_COMMON *const cm, ModeCosts *mode_costs,
+                         FRAME_CONTEXT *fc) {
+#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
+    (defined(__x86_64__) || defined(__i386__))
+#if CONFIG_RUNTIME_CPU_DETECT
+  if (rd_has_avx2()) {
+    fill_mode_rates_intra_avx2(cm, mode_costs, fc);
+    if (!frame_is_intra_only(cm)) fill_mode_rates_inter_avx2(mode_costs, fc);
+    return;
+  }
+#else
+  fill_mode_rates_intra_avx2(cm, mode_costs, fc);
+  if (!frame_is_intra_only(cm)) fill_mode_rates_inter_avx2(mode_costs, fc);
+  return;
+#endif
+#endif
+
+#if !HAVE_AVX2 || !defined(__GNUC__) || defined(__clang__) || \
+    (!defined(__x86_64__) && !defined(__i386__)) || CONFIG_RUNTIME_CPU_DETECT
+  fill_mode_rates_scalar(cm, mode_costs, fc);
+#endif
+}
+
+#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
+    (defined(__x86_64__) || defined(__i386__))
+#pragma GCC push_options
+#pragma GCC target("avx2")
+static RD_NOINLINE void cost_tokens_cold(int *costs, const aom_cdf_prob *cdf,
+                                         const int *inv) {
+  av1_cost_tokens_from_cdf(costs, cdf, inv);
+}
+
+static __attribute__((noinline)) void fill_mode_rates_inter_avx2(
+    ModeCosts *mode_costs, FRAME_CONTEXT *fc) {
+  int i, j;
+#pragma GCC unroll 1
+  for (i = 0; i < SEG_TEMPORAL_PRED_CTXS; ++i)
+    cost_tokens_cold(mode_costs->tmp_pred_cost[i], fc->seg.pred_cdf[i], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < COMP_INTER_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->comp_inter_cost[i], fc->comp_inter_cdf[i],
+                     NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < REF_CONTEXTS; ++i) {
+#pragma GCC unroll 1
+    for (j = 0; j < SINGLE_REFS - 1; ++j)
+      cost_tokens_cold(mode_costs->single_ref_cost[i][j],
+                       fc->single_ref_cdf[i][j], NULL);
+#pragma GCC unroll 1
+    for (j = 0; j < FWD_REFS - 1; ++j)
+      cost_tokens_cold(mode_costs->comp_ref_cost[i][j], fc->comp_ref_cdf[i][j],
+                       NULL);
+#pragma GCC unroll 1
+    for (j = 0; j < BWD_REFS - 1; ++j)
+      cost_tokens_cold(mode_costs->comp_bwdref_cost[i][j],
+                       fc->comp_bwdref_cdf[i][j], NULL);
+  }
+#pragma GCC unroll 1
+  for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->comp_ref_type_cost[i],
+                     fc->comp_ref_type_cdf[i], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
+#pragma GCC unroll 1
+    for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
+      cost_tokens_cold(mode_costs->uni_comp_ref_cost[i][j],
+                       fc->uni_comp_ref_cdf[i][j], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < INTRA_INTER_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->intra_inter_cost[i], fc->intra_inter_cdf[i],
+                     NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) {
+    cost_tokens_cold(mode_costs->newmv_mode_cost[i], fc->newmv_cdf[i], NULL);
+    cost_tokens_cold(mode_costs->refmv_mode_cost[i], fc->refmv_cdf[i], NULL);
+    cost_tokens_cold(mode_costs->comp_idx_cost[i], fc->compound_index_cdf[i],
+                     NULL);
+    cost_tokens_cold(mode_costs->comp_group_idx_cost[i],
+                     fc->comp_group_idx_cdf[i], NULL);
+  }
+#pragma GCC unroll 1
+  for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->zeromv_mode_cost[i], fc->zeromv_cdf[i], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < DRL_MODE_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->drl_mode_cost0[i], fc->drl_cdf[i], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < INTER_MODE_CONTEXTS; ++i)
+    cost_tokens_cold(mode_costs->inter_compound_mode_cost[i],
+                     fc->inter_compound_mode_cdf[i], NULL);
+#pragma GCC unroll 1
+  for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
+    cost_tokens_cold(mode_costs->compound_type_cost[i],
+                     fc->compound_type_cdf[i], NULL);
+    cost_tokens_cold(mode_costs->wedge_interintra_cost[i],
+                     fc->wedge_interintra_cdf[i], NULL);
+    if (av1_is_wedge_used(i))
+      cost_tokens_cold(mode_costs->wedge_idx_cost[i], fc->wedge_idx_cdf[i],
+                       NULL);
+  }
+#pragma GCC unroll 1
+  for (i = 0; i < BLOCK_SIZE_GROUPS; ++i) {
+    cost_tokens_cold(mode_costs->interintra_cost[i], fc->interintra_cdf[i],
+                     NULL);
+    cost_tokens_cold(mode_costs->interintra_mode_cost[i],
+                     fc->interintra_mode_cdf[i], NULL);
+  }
+#pragma GCC unroll 1
+  for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
+    cost_tokens_cold(mode_costs->motion_mode_cost[i], fc->motion_mode_cdf[i],
+                     NULL);
+    cost_tokens_cold(mode_costs->motion_mode_cost1[i], fc->obmc_cdf[i], NULL);
   }
 }
+#pragma GCC pop_options
+#endif
 
 #if !CONFIG_REALTIME_ONLY
 void av1_fill_lr_rates(ModeCosts *mode_costs, FRAME_CONTEXT *fc) {
@@ -1060,8 +1186,8 @@ static AOM_FORCE_INLINE void fill_lps_cost_sse2(int *lps, __m128i v) {
   _mm_storeu_si128((__m128i *)&lps[9], v);
 }
 
-static void fill_coeff_costs_avx2(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
-                                  const int nplanes) {
+static __attribute__((noinline)) void fill_coeff_costs_avx2(
+    CoeffCosts *coeff_costs, FRAME_CONTEXT *fc, const int nplanes) {
   for (int plane = 0; plane < nplanes; ++plane) {
     for (int ctx = 0; ctx < 2; ++ctx) {
       _mm256_storeu_si256(
@@ -1164,19 +1290,11 @@ static void fill_coeff_costs_avx2(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
 #pragma GCC pop_options
 #endif
 
-void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
-                          const int num_planes) {
-  const int nplanes = AOMMIN(num_planes, PLANE_TYPES);
-#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
-    (defined(__x86_64__) || defined(__i386__))
-#if CONFIG_RUNTIME_CPU_DETECT
-  if (aom_satd == aom_satd_avx2)
-#endif
-  {
-    fill_coeff_costs_avx2(coeff_costs, fc, nplanes);
-    return;
-  }
-#endif
+#if !HAVE_AVX2 || !defined(__GNUC__) || defined(__clang__) || \
+    (!defined(__x86_64__) && !defined(__i386__)) || CONFIG_RUNTIME_CPU_DETECT
+static RD_SCALAR_NOINLINE void fill_coeff_costs_scalar(CoeffCosts *coeff_costs,
+                                                       FRAME_CONTEXT *fc,
+                                                       const int nplanes) {
   for (int eob_multi_size = 0; eob_multi_size < 7; ++eob_multi_size) {
     for (int plane = 0; plane < nplanes; ++plane) {
       LV_MAP_EOB_COST *pcost = &coeff_costs->eob_costs[eob_multi_size][plane];
@@ -1193,7 +1311,7 @@ void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
           case 6:
           default: pcdf = fc->eob_flag_cdf1024[plane][ctx]; break;
         }
-        av1_cost_tokens_from_cdf(pcost->eob_cost[ctx], pcdf, NULL);
+        cost_tokens_scalar(pcost->eob_cost[ctx], pcdf, NULL);
       }
     }
   }
@@ -1202,16 +1320,15 @@ void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
       LV_MAP_COEFF_COST *pcost = &coeff_costs->coeff_costs[tx_size][plane];
 
       for (int ctx = 0; ctx < TXB_SKIP_CONTEXTS; ++ctx)
-        av1_cost_tokens_from_cdf(pcost->txb_skip_cost[ctx],
-                                 fc->txb_skip_cdf[tx_size][ctx], NULL);
+        cost_tokens_scalar(pcost->txb_skip_cost[ctx],
+                           fc->txb_skip_cdf[tx_size][ctx], NULL);
 
       for (int ctx = 0; ctx < SIG_COEF_CONTEXTS_EOB; ++ctx)
-        av1_cost_tokens_from_cdf(pcost->base_eob_cost[ctx],
-                                 fc->coeff_base_eob_cdf[tx_size][plane][ctx],
-                                 NULL);
+        cost_tokens_scalar(pcost->base_eob_cost[ctx],
+                           fc->coeff_base_eob_cdf[tx_size][plane][ctx], NULL);
       for (int ctx = 0; ctx < SIG_COEF_CONTEXTS; ++ctx)
-        av1_cost_tokens_from_cdf(pcost->base_cost[ctx],
-                                 fc->coeff_base_cdf[tx_size][plane][ctx], NULL);
+        cost_tokens_scalar(pcost->base_cost[ctx],
+                           fc->coeff_base_cdf[tx_size][plane][ctx], NULL);
 
       for (int ctx = 0; ctx < SIG_COEF_CONTEXTS; ++ctx) {
         pcost->base_cost[ctx][4] = pcost->base_cost[ctx][0];
@@ -1224,13 +1341,13 @@ void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
       }
 
       for (int ctx = 0; ctx < EOB_COEF_CONTEXTS; ++ctx)
-        av1_cost_tokens_from_cdf(pcost->eob_extra_cost[ctx],
-                                 fc->eob_extra_cdf[tx_size][plane][ctx], NULL);
+        cost_tokens_scalar(pcost->eob_extra_cost[ctx],
+                           fc->eob_extra_cdf[tx_size][plane][ctx], NULL);
 
       if (tx_size == 0) {
         for (int ctx = 0; ctx < DC_SIGN_CONTEXTS; ++ctx)
-          av1_cost_tokens_from_cdf(pcost->dc_sign_cost[ctx],
-                                   fc->dc_sign_cdf[plane][ctx], NULL);
+          cost_tokens_scalar(pcost->dc_sign_cost[ctx],
+                             fc->dc_sign_cdf[plane][ctx], NULL);
       } else {
         memcpy(pcost->dc_sign_cost,
                coeff_costs->coeff_costs[0][plane].dc_sign_cost,
@@ -1242,8 +1359,8 @@ void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
           int br_rate[BR_CDF_SIZE];
           int prev_cost = 0;
           int i, j;
-          av1_cost_tokens_from_cdf(br_rate,
-                                   fc->coeff_br_cdf[tx_size][plane][ctx], NULL);
+          cost_tokens_scalar(br_rate, fc->coeff_br_cdf[tx_size][plane][ctx],
+                             NULL);
           for (i = 0; i < COEFF_BASE_RANGE; i += BR_CDF_SIZE - 1) {
             for (j = 0; j < BR_CDF_SIZE - 1; j++) {
               pcost->lps_cost[ctx][i + j] = prev_cost + br_rate[j];
@@ -1259,6 +1376,29 @@ void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
       }
     }
   }
+}
+#endif
+
+void av1_fill_coeff_costs(CoeffCosts *coeff_costs, FRAME_CONTEXT *fc,
+                          const int num_planes) {
+  const int nplanes = AOMMIN(num_planes, PLANE_TYPES);
+#if HAVE_AVX2 && defined(__GNUC__) && !defined(__clang__) && \
+    (defined(__x86_64__) || defined(__i386__))
+#if CONFIG_RUNTIME_CPU_DETECT
+  if (rd_has_avx2()) {
+    fill_coeff_costs_avx2(coeff_costs, fc, nplanes);
+    return;
+  }
+#else
+  fill_coeff_costs_avx2(coeff_costs, fc, nplanes);
+  return;
+#endif
+#endif
+
+#if !HAVE_AVX2 || !defined(__GNUC__) || defined(__clang__) || \
+    (!defined(__x86_64__) && !defined(__i386__)) || CONFIG_RUNTIME_CPU_DETECT
+  fill_coeff_costs_scalar(coeff_costs, fc, nplanes);
+#endif
 }
 
 void av1_fill_mv_costs(const nmv_context *nmvc, int integer_mv, int usehp,

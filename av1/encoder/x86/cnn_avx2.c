@@ -443,16 +443,18 @@ static inline void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
         in_k += in_stride * 2;
       }
     }
-    for (int i = start_idx; i < out_channels; i += channel_step) {
-      const __m256 b0 = _mm256_set1_ps(layer_config->bias[i]);
-      __m256 s0 = b0, s1 = b0, s2 = b0, s3 = b0;
-      __m256 s4 = b0, s5 = b0, s6 = b0, s7 = b0;
-      for (int k = 0; k < in_channels; ++k) {
-        const int off0 = k * out_channels + i;
-        const __m256 w0_0 = _mm256_set1_ps(w[off0]);
-        const __m256 w0_1 = _mm256_set1_ps(w[off0 + cstep]);
-        const __m256 w0_2 = _mm256_set1_ps(w[off0 + cstep2]);
-        const __m256 w0_3 = _mm256_set1_ps(w[off0 + cstep3]);
+    if (LIKELY(channel_step == 1)) {
+      for (int i = start_idx; i < out_channels; ++i) {
+        float *const out_i = output[i];
+        const __m256 b0 = _mm256_set1_ps(layer_config->bias[i]);
+        __m256 s0 = b0, s1 = b0, s2 = b0, s3 = b0;
+        __m256 s4 = b0, s5 = b0, s6 = b0, s7 = b0;
+        for (int k = 0; k < in_channels; ++k) {
+          const int off0 = k * out_channels + i;
+          const __m256 w0_0 = _mm256_set1_ps(w[off0]);
+          const __m256 w0_1 = _mm256_set1_ps(w[off0 + cstep]);
+          const __m256 w0_2 = _mm256_set1_ps(w[off0 + cstep2]);
+          const __m256 w0_3 = _mm256_set1_ps(w[off0 + cstep3]);
 #define ACCUM_L1(u, acc)                                                      \
   do {                                                                        \
     const __m256 pl =                                                         \
@@ -463,32 +465,57 @@ static inline void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
                       _mm256_mul_ps(_mm256_load_ps(in_shuf[k][u][3]), w0_3)); \
     acc = _mm256_add_ps(acc, _mm256_add_ps(pl, pr));                          \
   } while (0)
-        ACCUM_L1(0, s0);
-        ACCUM_L1(1, s1);
-        ACCUM_L1(2, s2);
-        ACCUM_L1(3, s3);
-        ACCUM_L1(4, s4);
-        ACCUM_L1(5, s5);
-        ACCUM_L1(6, s6);
-        ACCUM_L1(7, s7);
+          ACCUM_L1(0, s0);
+          ACCUM_L1(1, s1);
+          ACCUM_L1(2, s2);
+          ACCUM_L1(3, s3);
+          ACCUM_L1(4, s4);
+          ACCUM_L1(5, s5);
+          ACCUM_L1(6, s6);
+          ACCUM_L1(7, s7);
 #undef ACCUM_L1
+        }
+        _mm256_storeu_ps(&out_i[0 * out_stride],
+                         _mm256_permutevar8x32_ps(s0, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[1 * out_stride],
+                         _mm256_permutevar8x32_ps(s1, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[2 * out_stride],
+                         _mm256_permutevar8x32_ps(s2, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[3 * out_stride],
+                         _mm256_permutevar8x32_ps(s3, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[4 * out_stride],
+                         _mm256_permutevar8x32_ps(s4, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[5 * out_stride],
+                         _mm256_permutevar8x32_ps(s5, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[6 * out_stride],
+                         _mm256_permutevar8x32_ps(s6, shuffle_output_mask));
+        _mm256_storeu_ps(&out_i[7 * out_stride],
+                         _mm256_permutevar8x32_ps(s7, shuffle_output_mask));
       }
-      _mm256_storeu_ps(&output[i][0 * out_stride],
-                       _mm256_permutevar8x32_ps(s0, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][1 * out_stride],
-                       _mm256_permutevar8x32_ps(s1, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][2 * out_stride],
-                       _mm256_permutevar8x32_ps(s2, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][3 * out_stride],
-                       _mm256_permutevar8x32_ps(s3, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][4 * out_stride],
-                       _mm256_permutevar8x32_ps(s4, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][5 * out_stride],
-                       _mm256_permutevar8x32_ps(s5, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][6 * out_stride],
-                       _mm256_permutevar8x32_ps(s6, shuffle_output_mask));
-      _mm256_storeu_ps(&output[i][7 * out_stride],
-                       _mm256_permutevar8x32_ps(s7, shuffle_output_mask));
+    } else {
+      for (int i = start_idx; i < out_channels; i += channel_step) {
+        float *const out_i = output[i];
+        const __m256 b0 = _mm256_set1_ps(layer_config->bias[i]);
+        for (int u = 0; u < 8; ++u) {
+          __m256 acc = b0;
+          for (int k = 0; k < in_channels; ++k) {
+            const int off0 = k * out_channels + i;
+            const __m256 pl =
+                _mm256_add_ps(_mm256_mul_ps(_mm256_load_ps(in_shuf[k][u][0]),
+                                            _mm256_set1_ps(w[off0])),
+                              _mm256_mul_ps(_mm256_load_ps(in_shuf[k][u][2]),
+                                            _mm256_set1_ps(w[off0 + cstep2])));
+            const __m256 pr =
+                _mm256_add_ps(_mm256_mul_ps(_mm256_load_ps(in_shuf[k][u][1]),
+                                            _mm256_set1_ps(w[off0 + cstep])),
+                              _mm256_mul_ps(_mm256_load_ps(in_shuf[k][u][3]),
+                                            _mm256_set1_ps(w[off0 + cstep3])));
+            acc = _mm256_add_ps(acc, _mm256_add_ps(pl, pr));
+          }
+          _mm256_storeu_ps(&out_i[u * out_stride],
+                           _mm256_permutevar8x32_ps(acc, shuffle_output_mask));
+        }
+      }
     }
     return;
   }

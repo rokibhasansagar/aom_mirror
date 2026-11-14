@@ -9,6 +9,8 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include "config/aom_config.h"
+
 #include <assert.h>
 #include <limits.h>
 #include <stdbool.h>
@@ -50,7 +52,7 @@
 #include "av1/encoder/pickrst.h"
 #include "av1/encoder/segmentation.h"
 #include "av1/encoder/tokenize.h"
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
 #include <emmintrin.h>
 #endif
 
@@ -58,7 +60,7 @@
 #define SETUP_TIME_OH_CONST 5     // Setup time overhead constant per worker
 #define JOB_DISP_TIME_OH_CONST 1  // Job dispatch time overhead per tile
 
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
 static AOM_FORCE_INLINE void update_cdf_10_sse2(aom_cdf_prob *cdf, int8_t val) {
   const int count = cdf[10];
   const int rate = 5 + (count >> 4);
@@ -74,7 +76,7 @@ static AOM_FORCE_INLINE void update_cdf_10_sse2(aom_cdf_prob *cdf, int8_t val) {
   const int c8 = cdf[8];
   const int m8 = (val - 9) >> 31;
   cdf[8] = (aom_cdf_prob)(c8 - m8 + (((m8 | CDF_PROB_TOP) - c8) >> rate));
-  cdf[10] = (aom_cdf_prob)(count + (count < 32));
+  if (UNLIKELY(count < 32)) cdf[10] = (aom_cdf_prob)(count + 1);
 }
 
 static AOM_FORCE_INLINE void update_cdf_13_sse2(aom_cdf_prob *cdf, int8_t val) {
@@ -95,7 +97,7 @@ static AOM_FORCE_INLINE void update_cdf_13_sse2(aom_cdf_prob *cdf, int8_t val) {
   cdf1 = _mm_add_epi16(_mm_sub_epi16(cdf1, mask1), _mm_sra_epi16(diff1, r));
   _mm_storeu_si128((__m128i *)cdf, cdf0);
   _mm_storel_epi64((__m128i *)(cdf + 8), cdf1);
-  cdf[13] = (aom_cdf_prob)(count + (count < 32));
+  if (UNLIKELY(count < 32)) cdf[13] = (aom_cdf_prob)(count + 1);
 }
 
 static AOM_FORCE_INLINE void update_cdf_uv_sse2(aom_cdf_prob *cdf, int8_t val,
@@ -123,7 +125,7 @@ static AOM_FORCE_INLINE void update_cdf_uv_sse2(aom_cdf_prob *cdf, int8_t val,
     cdf[12] =
         (aom_cdf_prob)(c12 - m12 + (((m12 | CDF_PROB_TOP) - c12) >> rate));
   }
-  cdf[nsymbs] = (aom_cdf_prob)(count + (count < 32));
+  if (UNLIKELY(count < 32)) cdf[nsymbs] = (aom_cdf_prob)(count + 1);
 }
 
 static AOM_FORCE_INLINE void update_cdf_16_sse2(aom_cdf_prob *cdf, int8_t val) {
@@ -144,7 +146,7 @@ static AOM_FORCE_INLINE void update_cdf_16_sse2(aom_cdf_prob *cdf, int8_t val) {
   cdf1 = _mm_add_epi16(_mm_sub_epi16(cdf1, mask1), _mm_sra_epi16(diff1, r));
   _mm_storeu_si128((__m128i *)cdf, cdf0);
   _mm_storeu_si128((__m128i *)(cdf + 8), cdf1);
-  cdf[16] = (aom_cdf_prob)(count + (count < 32));
+  if (UNLIKELY(count < 32)) cdf[16] = (aom_cdf_prob)(count + 1);
 }
 
 static AOM_FORCE_INLINE void update_cdf_ext_tx_intra_sse2(aom_cdf_prob *cdf,
@@ -195,31 +197,133 @@ static AOM_FORCE_INLINE void update_cdf_ext_tx_inter_sse2(aom_cdf_prob *cdf,
   cdf[nsymbs] = (aom_cdf_prob)(count + (count < 32));
 }
 
-static AOM_FORCE_INLINE void write_symbol_10_sse2(aom_writer *w, int symb,
-                                                  aom_cdf_prob *cdf) {
-  aom_write_cdf(w, symb, cdf, 10);
-  if (w->allow_update_cdf) update_cdf_10_sse2(cdf, (int8_t)symb);
-}
-
-static AOM_FORCE_INLINE void write_symbol_13_sse2(aom_writer *w, int symb,
-                                                  aom_cdf_prob *cdf) {
-  aom_write_cdf(w, symb, cdf, 13);
-  if (w->allow_update_cdf) update_cdf_13_sse2(cdf, (int8_t)symb);
-}
-
-static AOM_FORCE_INLINE void write_symbol_uv_sse2(aom_writer *w, int symb,
-                                                  aom_cdf_prob *cdf,
-                                                  int nsymbs) {
-  aom_write_cdf(w, symb, cdf, nsymbs);
-  if (w->allow_update_cdf) update_cdf_uv_sse2(cdf, (int8_t)symb, nsymbs);
-}
-
 static AOM_FORCE_INLINE void write_symbol_16_sse2(aom_writer *w, int symb,
                                                   aom_cdf_prob *cdf) {
   aom_write_cdf(w, symb, cdf, 16);
   if (w->allow_update_cdf) update_cdf_16_sse2(cdf, (int8_t)symb);
 }
 #endif
+
+static AOM_FORCE_INLINE void od_ec_norm_reg(od_ec_enc *enc,
+                                            od_ec_enc_window *lp, unsigned *rp,
+                                            int *cp, od_ec_enc_window l,
+                                            unsigned r) {
+  const int c = *cp;
+  const int d = 15 ^ get_msb(r);
+  const int s = c + d;
+  if (UNLIKELY(s >= 40)) {
+    od_ec_enc_normalize_flush(enc, l, r, d, c, s);
+    *lp = enc->low;
+    *rp = enc->rng;
+    *cp = enc->cnt;
+    return;
+  }
+  *lp = l << d;
+  *rp = r << d;
+  *cp = s;
+}
+
+static AOM_FORCE_INLINE void ec_encode_cdf_reg(od_ec_enc *enc,
+                                               od_ec_enc_window *lp,
+                                               unsigned *rp, int *cp, int s,
+                                               const uint16_t *icdf,
+                                               int nsyms) {
+  assert(s >= 0 && s < nsyms);
+#if CONFIG_BITSTREAM_DEBUG
+  bitstream_queue_push(s, icdf, nsyms);
+#endif
+  od_ec_enc_window l = *lp;
+  unsigned r = *rp;
+  assert(32768U <= r && r <= 65535U);
+  const int N = nsyms - 1;
+  const unsigned r_shifted = r >> 8;
+  const unsigned fh = icdf[s];
+  const unsigned min_prob_v = (unsigned)(EC_MIN_PROB * (N - s));
+  const unsigned v =
+      (r_shifted * (uint32_t)(fh >> EC_PROB_SHIFT) >> (7 - EC_PROB_SHIFT)) +
+      min_prob_v;
+  if (s > 0) {
+    const unsigned fl = icdf[s - 1];
+    if (LIKELY(fl < CDF_PROB_TOP)) {
+      const unsigned u =
+          (r_shifted * (uint32_t)(fl >> EC_PROB_SHIFT) >> (7 - EC_PROB_SHIFT)) +
+          min_prob_v + EC_MIN_PROB;
+      l += r - u;
+      r = u;
+    }
+  }
+  r -= v;
+  od_ec_norm_reg(enc, lp, rp, cp, l, r);
+}
+
+static AOM_FORCE_INLINE void ec_encode_cdf2_reg(od_ec_enc *enc,
+                                                od_ec_enc_window *lp,
+                                                unsigned *rp, int *cp, int s,
+                                                const uint16_t *icdf) {
+  assert(s == 0 || s == 1);
+#if CONFIG_BITSTREAM_DEBUG
+  bitstream_queue_push(s, icdf, 2);
+#endif
+  od_ec_enc_window l = *lp;
+  unsigned r = *rp;
+  assert(32768U <= r && r <= 65535U);
+  const unsigned c0 = icdf[0];
+  const unsigned u =
+      ((r >> 8) * (uint32_t)(c0 >> EC_PROB_SHIFT) >> (7 - EC_PROB_SHIFT)) +
+      EC_MIN_PROB;
+  if (s) {
+    if (LIKELY(c0 < CDF_PROB_TOP)) {
+      l += r - u;
+      r = u;
+    }
+  } else {
+    r -= u;
+  }
+  od_ec_norm_reg(enc, lp, rp, cp, l, r);
+}
+
+static AOM_FORCE_INLINE void write_cdf_2_fast(aom_writer *w, int symb,
+                                              const aom_cdf_prob *cdf) {
+  od_ec_enc *const enc = &w->ec;
+  od_ec_enc_window l = enc->low;
+  unsigned r = enc->rng;
+  int c = enc->cnt;
+  ec_encode_cdf2_reg(enc, &l, &r, &c, symb, cdf);
+  enc->low = l;
+  enc->rng = r;
+  enc->cnt = (int16_t)c;
+}
+
+// Callers pass symb in {0, 1}, so mask = symb - 1 is -1 or 0 and updates
+// cdf[0] toward 0 or CDF_PROB_TOP without wraparound.
+static AOM_FORCE_INLINE void update_cdf_2_fast(aom_cdf_prob *cdf, int symb) {
+  assert(symb == 0 || symb == 1);
+  const int count = cdf[2];
+  const int rate = 4 + (count >> 4);
+  const int mask = symb - 1;
+  const int c = cdf[0];
+  cdf[0] = (aom_cdf_prob)(c - mask + (((mask | CDF_PROB_TOP) - c) >> rate));
+  if (UNLIKELY(count < 32)) cdf[2] = (aom_cdf_prob)(count + 1);
+}
+
+static AOM_FORCE_INLINE void write_symbol_2_fast(aom_writer *w, int symb,
+                                                 aom_cdf_prob *cdf) {
+  write_cdf_2_fast(w, symb, cdf);
+  if (w->allow_update_cdf) update_cdf_2_fast(cdf, symb);
+}
+
+static AOM_FORCE_INLINE void write_cdf_n_fast(aom_writer *w, int symb,
+                                              const aom_cdf_prob *cdf,
+                                              int nsymbs) {
+  od_ec_enc *const enc = &w->ec;
+  od_ec_enc_window l = enc->low;
+  unsigned r = enc->rng;
+  int c = enc->cnt;
+  ec_encode_cdf_reg(enc, &l, &r, &c, symb, cdf, nsymbs);
+  enc->low = l;
+  enc->rng = r;
+  enc->cnt = (int16_t)c;
+}
 
 static inline void write_uniform(aom_writer *w, int n, int v) {
   const int l = get_unsigned_bits(n);
@@ -239,19 +343,13 @@ static __attribute__((noinline)) void loop_restoration_write_sb_coeffs(
     aom_writer *const w, int plane, FRAME_COUNTS *counts);
 #endif
 
-static inline void write_intra_y_mode_kf(FRAME_CONTEXT *frame_ctx,
-                                         const MB_MODE_INFO *mi,
-                                         const MB_MODE_INFO *above_mi,
-                                         const MB_MODE_INFO *left_mi,
-                                         PREDICTION_MODE mode, aom_writer *w) {
-  assert(!is_intrabc_block(mi));
-  (void)mi;
-#if defined(__SSE2__)
-  write_symbol_13_sse2(w, mode, get_y_mode_cdf(frame_ctx, above_mi, left_mi));
-#else
-  aom_write_symbol(w, mode, get_y_mode_cdf(frame_ctx, above_mi, left_mi),
-                   INTRA_MODES);
-#endif
+static AOM_FORCE_INLINE aom_cdf_prob *get_y_mode_cdf_fast(
+    FRAME_CONTEXT *frame_ctx, const MB_MODE_INFO *above_mi,
+    const MB_MODE_INFO *left_mi) {
+  const PREDICTION_MODE above = above_mi ? above_mi->mode : DC_PRED;
+  const PREDICTION_MODE left = left_mi ? left_mi->mode : DC_PRED;
+  return frame_ctx
+      ->kf_y_cdf[intra_mode_context[above]][intra_mode_context[left]];
 }
 
 static inline void write_inter_mode(aom_writer *w, PREDICTION_MODE mode,
@@ -386,11 +484,12 @@ static inline void write_selected_tx_size(const MACROBLOCKD *xd,
     assert(IMPLIES(is_rect_tx(tx_size), is_rect_tx_allowed(xd, mbmi)));
 
     if (bsize <= BLOCK_8X8) {
-      aom_write_symbol(w, depth, ec_ctx->tx_size_cdf[0][tx_size_ctx], 2);
+      write_symbol_2_fast(w, depth, ec_ctx->tx_size_cdf[0][tx_size_ctx]);
     } else {
       const int32_t tx_size_cat = bsize_to_tx_size_cat(bsize);
-      aom_write_symbol(w, depth, ec_ctx->tx_size_cdf[tx_size_cat][tx_size_ctx],
-                       3);
+      aom_cdf_prob *const cdf = ec_ctx->tx_size_cdf[tx_size_cat][tx_size_ctx];
+      write_cdf_n_fast(w, depth, cdf, 3);
+      if (w->allow_update_cdf) update_cdf(cdf, depth, 3);
     }
   }
 }
@@ -404,7 +503,7 @@ static int write_skip(const AV1_COMMON *cm, const MACROBLOCKD *xd,
     const int skip_txfm = mi->skip_txfm;
     const int ctx = av1_get_skip_txfm_context(xd);
     FRAME_CONTEXT *ec_ctx = xd->tile_ctx;
-    aom_write_symbol(w, skip_txfm, ec_ctx->skip_txfm_cdfs[ctx], 2);
+    write_symbol_2_fast(w, skip_txfm, ec_ctx->skip_txfm_cdfs[ctx]);
     return skip_txfm;
   }
 }
@@ -773,28 +872,6 @@ static inline void write_ref_frames(const AV1_COMMON *cm, const MACROBLOCKD *xd,
   }
 }
 
-static inline void write_filter_intra_mode_info(const AV1_COMMON *cm,
-                                                const MACROBLOCKD *xd,
-                                                const MB_MODE_INFO *const mbmi,
-                                                aom_writer *w) {
-  if (av1_filter_intra_allowed(cm, mbmi)) {
-    aom_write_symbol(w, mbmi->filter_intra_mode_info.use_filter_intra,
-                     xd->tile_ctx->filter_intra_cdfs[mbmi->bsize], 2);
-    if (mbmi->filter_intra_mode_info.use_filter_intra) {
-      const FILTER_INTRA_MODE mode =
-          mbmi->filter_intra_mode_info.filter_intra_mode;
-      aom_write_symbol(w, mode, xd->tile_ctx->filter_intra_mode_cdf,
-                       FILTER_INTRA_MODES);
-    }
-  }
-}
-
-static inline void write_angle_delta(aom_writer *w, int angle_delta,
-                                     aom_cdf_prob *cdf) {
-  aom_write_symbol(w, angle_delta + MAX_ANGLE_DELTA, cdf,
-                   2 * MAX_ANGLE_DELTA + 1);
-}
-
 static inline void write_mb_interp_filter(AV1_COMMON *const cm, ThreadData *td,
                                           aom_writer *w) {
   const MACROBLOCKD *xd = &td->mb.e_mbd;
@@ -1001,7 +1078,7 @@ void av1_write_tx_type(const AV1_COMMON *const cm, const MACROBLOCKD *xd,
     assert(av1_ext_tx_used[tx_set_type][tx_type]);
     const int symb = av1_ext_tx_ind[tx_set_type][tx_type];
     if (is_inter) {
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
       aom_cdf_prob *cdf = ec_ctx->inter_ext_tx_cdf[eset][square_tx_size];
       aom_write_cdf(w, symb, cdf, num_ext_tx);
       if (w->allow_update_cdf) {
@@ -1018,7 +1095,7 @@ void av1_write_tx_type(const AV1_COMMON *const cm, const MACROBLOCKD *xd,
             fimode_to_intradir[mbmi->filter_intra_mode_info.filter_intra_mode];
       else
         intra_dir = mbmi->mode;
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
       aom_cdf_prob *cdf =
           ec_ctx->intra_ext_tx_cdf[eset][square_tx_size][intra_dir];
       aom_write_cdf(w, symb, cdf, num_ext_tx);
@@ -1031,55 +1108,6 @@ void av1_write_tx_type(const AV1_COMMON *const cm, const MACROBLOCKD *xd,
           num_ext_tx);
 #endif
     }
-  }
-}
-
-static inline void write_intra_y_mode_nonkf(FRAME_CONTEXT *frame_ctx,
-                                            BLOCK_SIZE bsize,
-                                            PREDICTION_MODE mode,
-                                            aom_writer *w) {
-#if defined(__SSE2__)
-  write_symbol_13_sse2(w, mode,
-                       frame_ctx->y_mode_cdf[size_group_lookup[bsize]]);
-#else
-  aom_write_symbol(w, mode, frame_ctx->y_mode_cdf[size_group_lookup[bsize]],
-                   INTRA_MODES);
-#endif
-}
-
-static inline void write_intra_uv_mode(FRAME_CONTEXT *frame_ctx,
-                                       UV_PREDICTION_MODE uv_mode,
-                                       PREDICTION_MODE y_mode,
-                                       CFL_ALLOWED_TYPE cfl_allowed,
-                                       aom_writer *w) {
-#if defined(__SSE2__)
-  write_symbol_uv_sse2(w, uv_mode, frame_ctx->uv_mode_cdf[cfl_allowed][y_mode],
-                       UV_INTRA_MODES - !cfl_allowed);
-#else
-  aom_write_symbol(w, uv_mode, frame_ctx->uv_mode_cdf[cfl_allowed][y_mode],
-                   UV_INTRA_MODES - !cfl_allowed);
-#endif
-}
-
-static inline void write_cfl_alphas(FRAME_CONTEXT *const ec_ctx, uint8_t idx,
-                                    int8_t joint_sign, aom_writer *w) {
-  aom_write_symbol(w, joint_sign, ec_ctx->cfl_sign_cdf, CFL_JOINT_SIGNS);
-  // Magnitudes are only signaled for nonzero codes.
-  if (CFL_SIGN_U(joint_sign) != CFL_SIGN_ZERO) {
-    aom_cdf_prob *cdf_u = ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)];
-#if defined(__SSE2__)
-    write_symbol_16_sse2(w, CFL_IDX_U(idx), cdf_u);
-#else
-    aom_write_symbol(w, CFL_IDX_U(idx), cdf_u, CFL_ALPHABET_SIZE);
-#endif
-  }
-  if (CFL_SIGN_V(joint_sign) != CFL_SIGN_ZERO) {
-    aom_cdf_prob *cdf_v = ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)];
-#if defined(__SSE2__)
-    write_symbol_16_sse2(w, CFL_IDX_V(idx), cdf_v);
-#else
-    aom_write_symbol(w, CFL_IDX_V(idx), cdf_v, CFL_ALPHABET_SIZE);
-#endif
   }
 }
 
@@ -1214,45 +1242,118 @@ static inline void write_intra_prediction_modes(const AV1_COMMON *cm,
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   const PREDICTION_MODE mode = mbmi->mode;
   const BLOCK_SIZE bsize = mbmi->bsize;
+  od_ec_enc *const enc = &w->ec;
+  od_ec_enc_window l = enc->low;
+  unsigned r = enc->rng;
+  int c = enc->cnt;
+  const int allow_upd = LIKELY(w->allow_update_cdf) ? 1 : 0;
 
   // Y mode.
-  if (is_keyframe) {
-    const MB_MODE_INFO *const above_mi = xd->above_mbmi;
-    const MB_MODE_INFO *const left_mi = xd->left_mbmi;
-    write_intra_y_mode_kf(ec_ctx, mbmi, above_mi, left_mi, mode, w);
-  } else {
-    write_intra_y_mode_nonkf(ec_ctx, bsize, mode, w);
+  {
+    aom_cdf_prob *const y_cdf =
+        is_keyframe ? get_y_mode_cdf_fast(ec_ctx, xd->above_mbmi, xd->left_mbmi)
+                    : ec_ctx->y_mode_cdf[size_group_lookup[bsize]];
+    ec_encode_cdf_reg(enc, &l, &r, &c, mode, y_cdf, INTRA_MODES);
+#if HAVE_SSE2 && defined(__SSE2__)
+    if (allow_upd) update_cdf_13_sse2(y_cdf, (int8_t)mode);
+#else
+    if (allow_upd) update_cdf(y_cdf, mode, INTRA_MODES);
+#endif
   }
 
   // Y angle delta.
   const int use_angle_delta = av1_use_angle_delta(bsize);
   if (use_angle_delta && av1_is_directional_mode(mode)) {
-    write_angle_delta(w, mbmi->angle_delta[PLANE_TYPE_Y],
-                      ec_ctx->angle_delta_cdf[mode - V_PRED]);
+    const int sym = mbmi->angle_delta[PLANE_TYPE_Y] + MAX_ANGLE_DELTA;
+    aom_cdf_prob *const acdf = ec_ctx->angle_delta_cdf[mode - V_PRED];
+    ec_encode_cdf_reg(enc, &l, &r, &c, sym, acdf, 2 * MAX_ANGLE_DELTA + 1);
+    if (allow_upd) update_cdf(acdf, sym, 2 * MAX_ANGLE_DELTA + 1);
   }
 
   // UV mode and UV angle delta.
   if (!cm->seq_params->monochrome && xd->is_chroma_ref) {
     const UV_PREDICTION_MODE uv_mode = mbmi->uv_mode;
-    write_intra_uv_mode(ec_ctx, uv_mode, mode, is_cfl_allowed(xd), w);
+    const CFL_ALLOWED_TYPE cfl_allowed = is_cfl_allowed(xd);
+    const int uv_nsyms = UV_INTRA_MODES - !cfl_allowed;
+    aom_cdf_prob *const uvcdf = ec_ctx->uv_mode_cdf[cfl_allowed][mode];
+    ec_encode_cdf_reg(enc, &l, &r, &c, uv_mode, uvcdf, uv_nsyms);
+#if HAVE_SSE2 && defined(__SSE2__)
+    if (allow_upd) update_cdf_uv_sse2(uvcdf, (int8_t)uv_mode, uv_nsyms);
+#else
+    if (allow_upd) update_cdf(uvcdf, uv_mode, uv_nsyms);
+#endif
     if (uv_mode == UV_CFL_PRED) {
-      write_cfl_alphas(ec_ctx, mbmi->cfl_alpha_idx, mbmi->cfl_alpha_signs, w);
+      const int8_t joint_sign = mbmi->cfl_alpha_signs;
+      const uint8_t idx = mbmi->cfl_alpha_idx;
+      ec_encode_cdf_reg(enc, &l, &r, &c, joint_sign, ec_ctx->cfl_sign_cdf,
+                        CFL_JOINT_SIGNS);
+      if (allow_upd) {
+        update_cdf(ec_ctx->cfl_sign_cdf, joint_sign, CFL_JOINT_SIGNS);
+      }
+      if (CFL_SIGN_U(joint_sign) != CFL_SIGN_ZERO) {
+        aom_cdf_prob *const cdf_u =
+            ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)];
+        const int u_sym = CFL_IDX_U(idx);
+        ec_encode_cdf_reg(enc, &l, &r, &c, u_sym, cdf_u, CFL_ALPHABET_SIZE);
+#if HAVE_SSE2 && defined(__SSE2__)
+        if (allow_upd) update_cdf_16_sse2(cdf_u, (int8_t)u_sym);
+#else
+        if (allow_upd) update_cdf(cdf_u, u_sym, CFL_ALPHABET_SIZE);
+#endif
+      }
+      if (CFL_SIGN_V(joint_sign) != CFL_SIGN_ZERO) {
+        aom_cdf_prob *const cdf_v =
+            ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)];
+        const int v_sym = CFL_IDX_V(idx);
+        ec_encode_cdf_reg(enc, &l, &r, &c, v_sym, cdf_v, CFL_ALPHABET_SIZE);
+#if HAVE_SSE2 && defined(__SSE2__)
+        if (allow_upd) update_cdf_16_sse2(cdf_v, (int8_t)v_sym);
+#else
+        if (allow_upd) update_cdf(cdf_v, v_sym, CFL_ALPHABET_SIZE);
+#endif
+      }
     } else if (use_angle_delta) {
       const PREDICTION_MODE intra_mode = get_uv_mode(uv_mode);
       if (av1_is_directional_mode(intra_mode)) {
-        write_angle_delta(w, mbmi->angle_delta[PLANE_TYPE_UV],
-                          ec_ctx->angle_delta_cdf[intra_mode - V_PRED]);
+        const int sym = mbmi->angle_delta[PLANE_TYPE_UV] + MAX_ANGLE_DELTA;
+        aom_cdf_prob *const acdf = ec_ctx->angle_delta_cdf[intra_mode - V_PRED];
+        ec_encode_cdf_reg(enc, &l, &r, &c, sym, acdf, 2 * MAX_ANGLE_DELTA + 1);
+        if (allow_upd) update_cdf(acdf, sym, 2 * MAX_ANGLE_DELTA + 1);
       }
     }
   }
 
   // Palette.
   if (av1_allow_palette(cm->features.allow_screen_content_tools, bsize)) {
+    enc->low = l;
+    enc->rng = r;
+    enc->cnt = (int16_t)c;
     write_palette_mode_info(cm, xd, mbmi, w);
+    l = enc->low;
+    r = enc->rng;
+    c = enc->cnt;
   }
 
   // Filter intra.
-  write_filter_intra_mode_info(cm, xd, mbmi, w);
+  if (av1_filter_intra_allowed(cm, mbmi)) {
+    const int use_fi = mbmi->filter_intra_mode_info.use_filter_intra;
+    aom_cdf_prob *const fi_cdf = ec_ctx->filter_intra_cdfs[mbmi->bsize];
+    ec_encode_cdf2_reg(enc, &l, &r, &c, use_fi, fi_cdf);
+    if (allow_upd) update_cdf_2_fast(fi_cdf, use_fi);
+    if (use_fi) {
+      const FILTER_INTRA_MODE fi_mode =
+          mbmi->filter_intra_mode_info.filter_intra_mode;
+      ec_encode_cdf_reg(enc, &l, &r, &c, fi_mode, ec_ctx->filter_intra_mode_cdf,
+                        FILTER_INTRA_MODES);
+      if (allow_upd) {
+        update_cdf(ec_ctx->filter_intra_mode_cdf, fi_mode, FILTER_INTRA_MODES);
+      }
+    }
+  }
+
+  enc->low = l;
+  enc->rng = r;
+  enc->cnt = (int16_t)c;
 }
 
 static inline int16_t mode_context_analyzer(
@@ -1391,7 +1492,7 @@ static inline void pack_inter_mode_mvs(AV1_COMP *cpi, ThreadData *const td,
           aom_write_symbol(w, mbmi->use_wedge_interintra,
                            ec_ctx->wedge_interintra_cdf[bsize], 2);
           if (mbmi->use_wedge_interintra) {
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
             write_symbol_16_sse2(w, mbmi->interintra_wedge_index,
                                  ec_ctx->wedge_idx_cdf[bsize]);
 #else
@@ -1447,7 +1548,7 @@ static inline void pack_inter_mode_mvs(AV1_COMP *cpi, ThreadData *const td,
 
         if (mbmi->interinter_comp.type == COMPOUND_WEDGE) {
           assert(is_interinter_compound_used(COMPOUND_WEDGE, bsize));
-#if defined(__SSE2__)
+#if HAVE_SSE2 && defined(__SSE2__)
           write_symbol_16_sse2(w, mbmi->interinter_comp.wedge_index,
                                ec_ctx->wedge_idx_cdf[bsize]);
 #else
@@ -1710,10 +1811,9 @@ static inline void write_modes_b(AV1_COMP *cpi, ThreadData *const td,
   FRAME_CONTEXT *tile_ctx = xd->tile_ctx;
   const int grid_idx = mi_row * mi_params->mi_stride + mi_col;
   xd->mi = mi_params->mi_grid_base + grid_idx;
-  td->mb.mbmi_ext_frame =
-      cpi->mbmi_ext_info.frame_base +
-      get_mi_ext_idx(mi_row, mi_col, cm->mi_params.mi_alloc_bsize,
-                     cpi->mbmi_ext_info.stride);
+  const int ext_idx = get_mi_ext_idx(
+      mi_row, mi_col, cm->mi_params.mi_alloc_bsize, cpi->mbmi_ext_info.stride);
+  td->mb.mbmi_ext_frame = cpi->mbmi_ext_info.frame_base + ext_idx;
   xd->tx_type_map = mi_params->tx_type_map + grid_idx;
   xd->tx_type_map_stride = mi_params->mi_stride;
 
@@ -1778,12 +1878,14 @@ static inline void write_modes_b(AV1_COMP *cpi, ThreadData *const td,
   }
 
   if (!mbmi->skip_txfm) {
+#if CONFIG_RATECTRL_LOG && CONFIG_THREE_PASS && CONFIG_BITRATE_ACCURACY
     int start = aom_tell_size(w);
-
+#endif
     write_tokens_b(cpi, &td->mb, w, tok, tok_end);
-
+#if CONFIG_RATECTRL_LOG && CONFIG_THREE_PASS && CONFIG_BITRATE_ACCURACY
     const int end = aom_tell_size(w);
     td->coefficient_size += end - start;
+#endif
   }
 }
 
@@ -1806,31 +1908,34 @@ static inline void write_partition(const AV1_COMMON *const cm,
   }
 
   if (has_rows && has_cols) {
+    aom_cdf_prob *const pcdf = ec_ctx->partition_cdf[ctx];
     if (bsize <= BLOCK_8X8) {
-      aom_write_symbol(w, p, ec_ctx->partition_cdf[ctx], PARTITION_TYPES);
+      write_cdf_n_fast(w, p, pcdf, PARTITION_TYPES);
+      if (w->allow_update_cdf) update_cdf(pcdf, p, PARTITION_TYPES);
     } else if (bsize < BLOCK_128X128) {
-#if defined(__SSE2__)
-      write_symbol_10_sse2(w, p, ec_ctx->partition_cdf[ctx]);
+      write_cdf_n_fast(w, p, pcdf, EXT_PARTITION_TYPES);
+#if HAVE_SSE2 && defined(__SSE2__)
+      if (w->allow_update_cdf) update_cdf_10_sse2(pcdf, (int8_t)p);
 #else
-      aom_write_symbol(w, p, ec_ctx->partition_cdf[ctx], EXT_PARTITION_TYPES);
+      if (w->allow_update_cdf) update_cdf(pcdf, p, EXT_PARTITION_TYPES);
 #endif
     } else {
-      aom_write_symbol(w, p, ec_ctx->partition_cdf[ctx],
-                       EXT_PARTITION_TYPES - 2);
+      write_cdf_n_fast(w, p, pcdf, EXT_PARTITION_TYPES - 2);
+      if (w->allow_update_cdf) update_cdf(pcdf, p, EXT_PARTITION_TYPES - 2);
     }
   } else if (!has_rows && has_cols) {
     assert(p == PARTITION_SPLIT || p == PARTITION_HORZ);
     assert(bsize > BLOCK_8X8);
     aom_cdf_prob cdf[2];
     partition_gather_vert_alike(cdf, ec_ctx->partition_cdf[ctx], bsize);
-    aom_write_cdf(w, p == PARTITION_SPLIT, cdf, 2);
+    write_cdf_2_fast(w, p == PARTITION_SPLIT, cdf);
   } else {
     assert(has_rows && !has_cols);
     assert(p == PARTITION_SPLIT || p == PARTITION_VERT);
     assert(bsize > BLOCK_8X8);
     aom_cdf_prob cdf[2];
     partition_gather_horz_alike(cdf, ec_ctx->partition_cdf[ctx], bsize);
-    aom_write_cdf(w, p == PARTITION_SPLIT, cdf, 2);
+    write_cdf_2_fast(w, p == PARTITION_SPLIT, cdf);
   }
 }
 

@@ -147,6 +147,7 @@ void av1_loop_filter_frame_init(AV1_COMMON *cm, int plane_start,
   filt_lvl_r[1] = cm->lf.filter_level_u;
   filt_lvl_r[2] = cm->lf.filter_level_v;
 
+  const int ref_end = frame_is_intra_only(cm) ? LAST_FRAME : REF_FRAMES;
   assert(plane_start >= AOM_PLANE_Y);
   assert(plane_end <= MAX_MB_PLANE);
 
@@ -179,7 +180,7 @@ void av1_loop_filter_frame_init(AV1_COMMON *cm, int plane_start,
           lfi->lvl[plane][seg_id][dir][INTRA_FRAME][0] =
               clamp(intra_lvl, 0, MAX_LOOP_FILTER);
 
-          for (ref = LAST_FRAME; ref < REF_FRAMES; ++ref) {
+          for (ref = LAST_FRAME; ref < ref_end; ++ref) {
             for (mode = 0; mode < MAX_MODE_LF_DELTAS; ++mode) {
               const int inter_lvl = lvl_seg + lf->ref_deltas[ref] * scale +
                                     lf->mode_deltas[mode] * scale;
@@ -193,10 +194,46 @@ void av1_loop_filter_frame_init(AV1_COMMON *cm, int plane_start,
   }
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static const loop_filter_thresh *get_const_intra_lf(const AV1_COMMON *const cm,
+                                                    int plane, int edge_dir) {
+  assert(cm != NULL);
+  assert(plane >= AOM_PLANE_Y && plane < MAX_MB_PLANE);
+  if (frame_is_intra_only(cm) && !cm->seg.enabled &&
+      !cm->delta_q_info.delta_lf_present_flag && !cm->features.allow_intrabc) {
+    const uint8_t level = cm->lf_info.lvl[plane][0][edge_dir][INTRA_FRAME][0];
+    return cm->lf_info.lfthr + level;
+  }
+  return NULL;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static const loop_filter_thresh *get_fallback_lpf_limits(
+    const AV1_COMMON *const cm, EDGE_DIR edge_dir, int plane,
+    const MB_MODE_INFO *const mbmi, const MB_MODE_INFO *const mi_prev) {
+  assert(cm != NULL);
+  assert(mbmi != NULL && mi_prev != NULL);
+  assert(plane >= AOM_PLANE_Y && plane < MAX_MB_PLANE);
+  uint8_t level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mbmi);
+  if (!level) {
+    level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mi_prev);
+  }
+  const int32_t pu_edge = mi_prev != mbmi;
+  const bool curr_skipped = !pu_edge && mbmi->skip_txfm && is_inter_block(mbmi);
+  if ((pu_edge || !curr_skipped) && level) {
+    return cm->lf_info.lfthr + level;
+  }
+  return NULL;
+}
+
 static AOM_FORCE_INLINE TX_SIZE
 get_transform_size(const MACROBLOCKD *const xd, const MB_MODE_INFO *const mbmi,
                    const int mi_row, const int mi_col, const int plane,
-                   const int ss_x, const int ss_y) {
+                   const int ss_x, const int ss_y, bool is_intra) {
   assert(mbmi != NULL);
   if (xd && xd->lossless[mbmi->segment_id]) return TX_4X4;
 
@@ -204,7 +241,8 @@ get_transform_size(const MACROBLOCKD *const xd, const MB_MODE_INFO *const mbmi,
                         ? mbmi->tx_size
                         : av1_get_max_uv_txsize(mbmi->bsize, ss_x, ss_y);
   assert(tx_size < TX_SIZES_ALL);
-  if ((plane == AOM_PLANE_Y) && is_inter_block(mbmi) && !mbmi->skip_txfm) {
+  if (!is_intra && (plane == AOM_PLANE_Y) && is_inter_block(mbmi) &&
+      !mbmi->skip_txfm) {
     const BLOCK_SIZE sb_type = mbmi->bsize;
     const int blk_row = mi_row & (mi_size_high[sb_type] - 1);
     const int blk_col = mi_col & (mi_size_wide[sb_type] - 1);
@@ -254,7 +292,7 @@ static TX_SIZE set_lpf_parameters(
   if (mbmi == NULL) return TX_INVALID;
 
   const TX_SIZE ts = get_transform_size(xd, mi[0], mi_row, mi_col, plane,
-                                        scale_horz, scale_vert);
+                                        scale_horz, scale_vert, false);
 
   {
     const uint32_t coord = (VERT_EDGE == edge_dir) ? (x) : (y);
@@ -278,8 +316,9 @@ static TX_SIZE set_lpf_parameters(
               (VERT_EDGE == edge_dir) ? (mi_row) : (mi_row - (1 << scale_vert));
           const int pv_col =
               (VERT_EDGE == edge_dir) ? (mi_col - (1 << scale_horz)) : (mi_col);
-          const TX_SIZE pv_ts = get_transform_size(
-              xd, mi_prev, pv_row, pv_col, plane, scale_horz, scale_vert);
+          const TX_SIZE pv_ts =
+              get_transform_size(xd, mi_prev, pv_row, pv_col, plane, scale_horz,
+                                 scale_vert, false);
 
           const uint32_t pv_lvl =
               get_filter_level(cm, &cm->lf_info, edge_dir, plane, mi_prev);
@@ -649,21 +688,23 @@ static AOM_FORCE_INLINE void set_one_param_for_line_luma(
     const EDGE_DIR edge_dir, uint32_t mi_col, uint32_t mi_row,
     const struct macroblockd_plane *const plane_ptr, int coord,
     bool is_first_block, TX_SIZE prev_tx_size, const ptrdiff_t mode_step,
-    int *min_dim) {
+    int *min_dim, const loop_filter_thresh *const intra_limits) {
   (void)plane_ptr;
   assert(mi_col << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.width &&
          mi_row << MI_SIZE_LOG2 < (uint32_t)plane_ptr->dst.height);
   const int is_vert = edge_dir == VERT_EDGE;
+  const bool is_intra = intra_limits != NULL;
   // reset to initial values
   params->filter_length = 0;
+  params->lfthr = NULL;
 
   MB_MODE_INFO **mi =
       cm->mi_params.mi_grid_base + mi_row * cm->mi_params.mi_stride + mi_col;
   const MB_MODE_INFO *mbmi = mi[0];
   assert(mbmi);
 
-  const TX_SIZE ts =
-      get_transform_size(xd, mi[0], mi_row, mi_col, AOM_PLANE_Y, 0, 0);
+  const TX_SIZE ts = get_transform_size(xd, mi[0], mi_row, mi_col, AOM_PLANE_Y,
+                                        0, 0, is_intra);
 
 #ifndef NDEBUG
   const uint32_t transform_masks =
@@ -675,44 +716,36 @@ static AOM_FORCE_INLINE void set_one_param_for_line_luma(
   // !is_first_block is technically redundant. But we are keeping it here so the
   // compiler can compile away this conditional if we pass in is_first_block :=
   // false
-  bool curr_skipped = false;
   if (!is_first_block || coord) {
     const MB_MODE_INFO *const mi_prev = *(mi - mode_step);
     const int pv_row = is_vert ? mi_row : (mi_row - 1);
     const int pv_col = is_vert ? (mi_col - 1) : mi_col;
-    const TX_SIZE pv_ts =
-        is_first_block
-            ? get_transform_size(xd, mi_prev, pv_row, pv_col, AOM_PLANE_Y, 0, 0)
-            : prev_tx_size;
+    const TX_SIZE pv_ts = is_first_block
+                              ? get_transform_size(xd, mi_prev, pv_row, pv_col,
+                                                   AOM_PLANE_Y, 0, 0, is_intra)
+                              : prev_tx_size;
     if (is_first_block) {
       *min_dim = is_vert ? block_size_high[mi_prev->bsize]
                          : block_size_wide[mi_prev->bsize];
     }
     assert(mi_prev);
-    uint8_t level =
-        get_filter_level(cm, &cm->lf_info, edge_dir, AOM_PLANE_Y, mbmi);
-    if (!level) {
-      level =
-          get_filter_level(cm, &cm->lf_info, edge_dir, AOM_PLANE_Y, mi_prev);
-    }
 
-    const int32_t pu_edge = mi_prev != mbmi;
-
+#ifndef NDEBUG
+    const int32_t dbg_pu_edge = mi_prev != mbmi;
     // The quad loop filter assumes that all the transform blocks within a
     // 8x16/16x8/16x16 prediction block are of the same size.
-    assert(IMPLIES(
-        !pu_edge && (mbmi->bsize >= BLOCK_8X16 && mbmi->bsize <= BLOCK_16X16),
-        pv_ts == ts));
+    assert(IMPLIES(!dbg_pu_edge && (mbmi->bsize >= BLOCK_8X16 &&
+                                    mbmi->bsize <= BLOCK_16X16),
+                   pv_ts == ts));
+#endif  // NDEBUG
 
-    if (!pu_edge) {
-      curr_skipped = mbmi->skip_txfm && is_inter_block(mbmi);
-    }
-    if ((pu_edge || !curr_skipped) && level) {
+    const loop_filter_thresh *const limits =
+        intra_limits
+            ? intra_limits
+            : get_fallback_lpf_limits(cm, edge_dir, AOM_PLANE_Y, mbmi, mi_prev);
+    if (limits) {
       params->filter_length = is_vert ? vert_filter_length_luma[ts][pv_ts]
                                       : horz_filter_length_luma[ts][pv_ts];
-
-      // prepare common parameters
-      const loop_filter_thresh *const limits = cm->lf_info.lfthr + level;
       params->lfthr = limits;
     }
   }
@@ -725,12 +758,13 @@ static AOM_FORCE_INLINE void set_one_param_for_line_luma(
 
 // Similar to set_lpf_parameters, but does so one row/col at a time to reduce
 // calls to \ref get_transform_size and \ref get_filter_level
-static AOM_FORCE_INLINE void set_lpf_parameters_for_line_luma(
+static inline void set_lpf_parameters_for_line_luma(
     AV1_DEBLOCKING_PARAMETERS *const params_buf, TX_SIZE *tx_buf,
     const AV1_COMMON *const cm, const MACROBLOCKD *const xd,
     const EDGE_DIR edge_dir, uint32_t mi_col, uint32_t mi_row,
     const struct macroblockd_plane *const plane_ptr, const uint32_t mi_range,
-    const ptrdiff_t mode_step, int *min_dim) {
+    const ptrdiff_t mode_step, int *min_dim,
+    const loop_filter_thresh *const intra_limits) {
   const int is_vert = edge_dir == VERT_EDGE;
 
   AV1_DEBLOCKING_PARAMETERS *params = params_buf;
@@ -741,7 +775,7 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_luma(
   // Unroll the first iteration of the loop
   set_one_param_for_line_luma(params, tx_size, cm, xd, edge_dir, mi_col, mi_row,
                               plane_ptr, *counter_ptr, true, prev_tx_size,
-                              mode_step, min_dim);
+                              mode_step, min_dim, intra_limits);
 
   // Advance
   int advance_units =
@@ -754,7 +788,7 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_luma(
   while (*counter_ptr < mi_range) {
     set_one_param_for_line_luma(params, tx_size, cm, xd, edge_dir, mi_col,
                                 mi_row, plane_ptr, *counter_ptr, false,
-                                prev_tx_size, mode_step, min_dim);
+                                prev_tx_size, mode_step, min_dim, intra_limits);
 
     // Advance
     advance_units =
@@ -773,8 +807,9 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
     bool is_first_block, TX_SIZE prev_tx_size,
     const struct macroblockd_plane *const plane_ptr, const ptrdiff_t mode_step,
     const int scale_horz, const int scale_vert, int *min_dim, int plane,
-    int joint_filter_chroma) {
+    int joint_filter_chroma, const loop_filter_thresh *const intra_limits) {
   const int is_vert = edge_dir == VERT_EDGE;
+  const bool is_intra = intra_limits != NULL;
   (void)plane_ptr;
   assert((mi_col << MI_SIZE_LOG2) <
              (uint32_t)(plane_ptr->dst.width << scale_horz) &&
@@ -782,6 +817,7 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
              (uint32_t)(plane_ptr->dst.height << scale_vert));
   // reset to initial values
   params->filter_length = 0;
+  params->lfthr = NULL;
 
   // for sub8x8 block, chroma prediction mode is obtained from the
   // bottom/right mi structure of the co-located 8x8 luma block. so for chroma
@@ -795,7 +831,7 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
   assert(mbmi);
 
   const TX_SIZE ts = get_transform_size(xd, mi[0], mi_row, mi_col, plane,
-                                        scale_horz, scale_vert);
+                                        scale_horz, scale_vert, is_intra);
   *tx_size = ts;
 
 #ifndef NDEBUG
@@ -809,7 +845,6 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
   // !is_first_block is technically redundant. But we are keeping it here so the
   // compiler can compile away this conditional if we pass in is_first_block :=
   // false
-  bool curr_skipped = false;
   if (!is_first_block || coord) {
     const MB_MODE_INFO *const mi_prev = *(mi - mode_step);
     assert(mi_prev);
@@ -817,18 +852,22 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
     const int pv_col = is_vert ? (mi_col - (1 << scale_horz)) : (mi_col);
     const TX_SIZE pv_ts =
         is_first_block ? get_transform_size(xd, mi_prev, pv_row, pv_col, plane,
-                                            scale_horz, scale_vert)
+                                            scale_horz, scale_vert, is_intra)
                        : prev_tx_size;
     if (is_first_block) {
       *min_dim = is_vert ? tx_size_high[pv_ts] : tx_size_wide[pv_ts];
     }
 
-    uint8_t level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mbmi);
-    if (!level) {
-      level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mi_prev);
-    }
+    const loop_filter_thresh *const limits =
+        intra_limits
+            ? intra_limits
+            : get_fallback_lpf_limits(cm, edge_dir, plane, mbmi, mi_prev);
 #ifndef NDEBUG
-    if (joint_filter_chroma) {
+    if (!intra_limits && joint_filter_chroma) {
+      uint8_t level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mbmi);
+      if (!level) {
+        level = get_filter_level(cm, &cm->lf_info, edge_dir, plane, mi_prev);
+      }
       uint8_t v_level =
           get_filter_level(cm, &cm->lf_info, edge_dir, AOM_PLANE_V, mbmi);
       if (!v_level) {
@@ -840,18 +879,10 @@ static AOM_FORCE_INLINE void set_one_param_for_line_chroma(
 #else
     (void)joint_filter_chroma;
 #endif  // NDEBUG
-    const int32_t pu_edge = mi_prev != mbmi;
-
-    if (!pu_edge) {
-      curr_skipped = mbmi->skip_txfm && is_inter_block(mbmi);
-    }
-    // For realtime mode, u and v have the same level
-    if ((!curr_skipped || pu_edge) && level) {
+    if (limits) {
       params->filter_length = is_vert ? vert_filter_length_chroma[ts][pv_ts]
                                       : horz_filter_length_chroma[ts][pv_ts];
-
-      const loop_filter_thresh *const limits = cm->lf_info.lfthr;
-      params->lfthr = limits + level;
+      params->lfthr = limits;
     }
   }
   const int tx_dim = is_vert ? tx_size_high[ts] : tx_size_wide[ts];
@@ -864,7 +895,8 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_chroma(
     const EDGE_DIR edge_dir, uint32_t mi_col, uint32_t mi_row,
     const struct macroblockd_plane *const plane_ptr, const uint32_t mi_range,
     const ptrdiff_t mode_step, const int scale_horz, const int scale_vert,
-    int *min_dim, int plane, int joint_filter_chroma) {
+    int *min_dim, int plane, int joint_filter_chroma,
+    const loop_filter_thresh *const intra_limits) {
   const int is_vert = edge_dir == VERT_EDGE;
 
   AV1_DEBLOCKING_PARAMETERS *params = params_buf;
@@ -874,10 +906,10 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_chroma(
   TX_SIZE prev_tx_size = TX_INVALID;
 
   // Unroll the first iteration of the loop
-  set_one_param_for_line_chroma(params, tx_size, cm, xd, edge_dir, mi_col,
-                                mi_row, *counter_ptr, true, prev_tx_size,
-                                plane_ptr, mode_step, scale_horz, scale_vert,
-                                min_dim, plane, joint_filter_chroma);
+  set_one_param_for_line_chroma(
+      params, tx_size, cm, xd, edge_dir, mi_col, mi_row, *counter_ptr, true,
+      prev_tx_size, plane_ptr, mode_step, scale_horz, scale_vert, min_dim,
+      plane, joint_filter_chroma, intra_limits);
 
   // Advance
   int advance_units =
@@ -888,10 +920,10 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_chroma(
   tx_size += advance_units;
 
   while (*counter_ptr < mi_range) {
-    set_one_param_for_line_chroma(params, tx_size, cm, xd, edge_dir, mi_col,
-                                  mi_row, *counter_ptr, false, prev_tx_size,
-                                  plane_ptr, mode_step, scale_horz, scale_vert,
-                                  min_dim, plane, joint_filter_chroma);
+    set_one_param_for_line_chroma(
+        params, tx_size, cm, xd, edge_dir, mi_col, mi_row, *counter_ptr, false,
+        prev_tx_size, plane_ptr, mode_step, scale_horz, scale_vert, min_dim,
+        plane, joint_filter_chroma, intra_limits);
 
     // Advance
     advance_units =
@@ -903,10 +935,10 @@ static AOM_FORCE_INLINE void set_lpf_parameters_for_line_chroma(
   }
 }
 
-static inline void filter_vert(uint8_t *dst, int dst_stride,
-                               const AV1_DEBLOCKING_PARAMETERS *params,
-                               const SequenceHeader *seq_params,
-                               USE_FILTER_TYPE use_filter_type) {
+static void filter_vert(uint8_t *dst, int dst_stride,
+                        const AV1_DEBLOCKING_PARAMETERS *params,
+                        const SequenceHeader *seq_params,
+                        USE_FILTER_TYPE use_filter_type) {
   const loop_filter_thresh *limits = params->lfthr;
 #if CONFIG_AV1_HIGHBITDEPTH
   const int use_highbitdepth = seq_params->use_highbitdepth;
@@ -1356,6 +1388,11 @@ void av1_filter_block_plane_vert_opt(
     const MACROBLOCKD_PLANE *const plane_ptr, const uint32_t mi_row,
     const uint32_t mi_col, AV1_DEBLOCKING_PARAMETERS *params_buf,
     TX_SIZE *tx_buf, int num_mis_in_lpf_unit_height_log2) {
+  const loop_filter_thresh *const intra_limits =
+      get_const_intra_lf(cm, AOM_PLANE_Y, VERT_EDGE);
+  // level == 0 maps to cm->lf_info.lfthr + 0, so no edges are filtered.
+  if (intra_limits == cm->lf_info.lfthr) return;
+
   uint8_t *const dst_ptr = plane_ptr->dst.buf;
   const int dst_stride = plane_ptr->dst.stride;
   // Ensure that mi_cols/mi_rows are calculated based on frame dimension aligned
@@ -1379,9 +1416,9 @@ void av1_filter_block_plane_vert_opt(
     const uint32_t x_start = mi_col;
     const uint32_t x_end = mi_col + x_range;
     int min_block_height = block_size_high[BLOCK_128X128];
-    set_lpf_parameters_for_line_luma(params_buf, tx_buf, cm, xd, VERT_EDGE,
-                                     x_start, curr_y, plane_ptr, x_end,
-                                     mode_step, &min_block_height);
+    set_lpf_parameters_for_line_luma(
+        params_buf, tx_buf, cm, xd, VERT_EDGE, x_start, curr_y, plane_ptr,
+        x_end, mode_step, &min_block_height, intra_limits);
 
     AV1_DEBLOCKING_PARAMETERS *params = params_buf;
     TX_SIZE *tx_size = tx_buf;
@@ -1425,6 +1462,11 @@ void av1_filter_block_plane_vert_opt_chroma(
     const uint32_t mi_col, AV1_DEBLOCKING_PARAMETERS *params_buf,
     TX_SIZE *tx_buf, int plane, bool joint_filter_chroma,
     int num_mis_in_lpf_unit_height_log2) {
+  const loop_filter_thresh *const intra_limits =
+      get_const_intra_lf(cm, plane, VERT_EDGE);
+  // level == 0 maps to cm->lf_info.lfthr + 0, so no edges are filtered.
+  if (intra_limits == cm->lf_info.lfthr) return;
+
   const uint32_t scale_horz = plane_ptr->subsampling_x;
   const uint32_t scale_vert = plane_ptr->subsampling_y;
   const int dst_stride = plane_ptr->dst.stride;
@@ -1448,10 +1490,10 @@ void av1_filter_block_plane_vert_opt_chroma(
     const uint32_t x_start = mi_col + (0 << scale_horz);
     const uint32_t x_end = mi_col + (x_range << scale_horz);
     int min_height = tx_size_high[TX_64X64];
-    set_lpf_parameters_for_line_chroma(params_buf, tx_buf, cm, xd, VERT_EDGE,
-                                       x_start, curr_y, plane_ptr, x_end,
-                                       mode_step, scale_horz, scale_vert,
-                                       &min_height, plane, joint_filter_chroma);
+    set_lpf_parameters_for_line_chroma(
+        params_buf, tx_buf, cm, xd, VERT_EDGE, x_start, curr_y, plane_ptr,
+        x_end, mode_step, scale_horz, scale_vert, &min_height, plane,
+        joint_filter_chroma, intra_limits);
 
     AV1_DEBLOCKING_PARAMETERS *params = params_buf;
     TX_SIZE *tx_size = tx_buf;
@@ -1505,10 +1547,10 @@ void av1_filter_block_plane_vert_opt_chroma(
   }
 }
 
-static inline void filter_horz(uint8_t *dst, int dst_stride,
-                               const AV1_DEBLOCKING_PARAMETERS *params,
-                               const SequenceHeader *seq_params,
-                               USE_FILTER_TYPE use_filter_type) {
+static void filter_horz(uint8_t *dst, int dst_stride,
+                        const AV1_DEBLOCKING_PARAMETERS *params,
+                        const SequenceHeader *seq_params,
+                        USE_FILTER_TYPE use_filter_type) {
   const loop_filter_thresh *limits = params->lfthr;
 #if CONFIG_AV1_HIGHBITDEPTH
   const int use_highbitdepth = seq_params->use_highbitdepth;
@@ -1957,6 +1999,11 @@ void av1_filter_block_plane_horz_opt(
     const MACROBLOCKD_PLANE *const plane_ptr, const uint32_t mi_row,
     const uint32_t mi_col, AV1_DEBLOCKING_PARAMETERS *params_buf,
     TX_SIZE *tx_buf, int num_mis_in_lpf_unit_height_log2) {
+  const loop_filter_thresh *const intra_limits =
+      get_const_intra_lf(cm, AOM_PLANE_Y, HORZ_EDGE);
+  // level == 0 maps to cm->lf_info.lfthr + 0, so no edges are filtered.
+  if (intra_limits == cm->lf_info.lfthr) return;
+
   uint8_t *const dst_ptr = plane_ptr->dst.buf;
   const int dst_stride = plane_ptr->dst.stride;
   // Ensure that mi_cols/mi_rows are calculated based on frame dimension aligned
@@ -1977,7 +2024,7 @@ void av1_filter_block_plane_horz_opt(
     int min_block_width = block_size_high[BLOCK_128X128];
     set_lpf_parameters_for_line_luma(params_buf, tx_buf, cm, xd, HORZ_EDGE,
                                      curr_x, y_start, plane_ptr, y_end,
-                                     mode_step, &min_block_width);
+                                     mode_step, &min_block_width, intra_limits);
 
     AV1_DEBLOCKING_PARAMETERS *params = params_buf;
     TX_SIZE *tx_size = tx_buf;
@@ -2021,6 +2068,11 @@ void av1_filter_block_plane_horz_opt_chroma(
     const uint32_t mi_col, AV1_DEBLOCKING_PARAMETERS *params_buf,
     TX_SIZE *tx_buf, int plane, bool joint_filter_chroma,
     int num_mis_in_lpf_unit_height_log2) {
+  const loop_filter_thresh *const intra_limits =
+      get_const_intra_lf(cm, plane, HORZ_EDGE);
+  // level == 0 maps to cm->lf_info.lfthr + 0, so no edges are filtered.
+  if (intra_limits == cm->lf_info.lfthr) return;
+
   const uint32_t scale_horz = plane_ptr->subsampling_x;
   const uint32_t scale_vert = plane_ptr->subsampling_y;
   const int dst_stride = plane_ptr->dst.stride;
@@ -2043,10 +2095,10 @@ void av1_filter_block_plane_horz_opt_chroma(
     const uint32_t curr_x = mi_col + (x << scale_horz);
     const uint32_t y_end = mi_row + (y_range << scale_vert);
     int min_width = tx_size_wide[TX_64X64];
-    set_lpf_parameters_for_line_chroma(params_buf, tx_buf, cm, xd, HORZ_EDGE,
-                                       curr_x, y_start, plane_ptr, y_end,
-                                       mode_step, scale_horz, scale_vert,
-                                       &min_width, plane, joint_filter_chroma);
+    set_lpf_parameters_for_line_chroma(
+        params_buf, tx_buf, cm, xd, HORZ_EDGE, curr_x, y_start, plane_ptr,
+        y_end, mode_step, scale_horz, scale_vert, &min_width, plane,
+        joint_filter_chroma, intra_limits);
 
     AV1_DEBLOCKING_PARAMETERS *params = params_buf;
     TX_SIZE *tx_size = tx_buf;
