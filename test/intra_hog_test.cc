@@ -371,6 +371,13 @@ INSTANTIATE_TEST_SUITE_P(SSE2, LowbdIntraHogSimdTest,
                              &av1_lowbd_compute_gradient_info_sb_sse2)));
 #endif  // HAVE_SSE2
 
+#if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(NEON, LowbdIntraHogSimdTest,
+                         ::testing::Values(std::make_tuple(
+                             &av1_lowbd_generate_hog_neon,
+                             &av1_lowbd_compute_gradient_info_sb_neon)));
+#endif  // HAVE_NEON
+
 #if CONFIG_AV1_HIGHBITDEPTH
 class HighbdIntraHogSimdTest
     : public ::testing::TestWithParam<
@@ -472,6 +479,15 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::Values(&av1_highbd_compute_gradient_info_sb_sse2),
         ::testing::Values(8, 10, 12)));
 #endif  // HAVE_SSE2
+
+#if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(
+    NEON, HighbdIntraHogSimdTest,
+    ::testing::Combine(
+        ::testing::Values(&av1_highbd_generate_hog_neon),
+        ::testing::Values(&av1_highbd_compute_gradient_info_sb_neon),
+        ::testing::Values(8, 10, 12)));
+#endif  // HAVE_NEON
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 
 }  // namespace
