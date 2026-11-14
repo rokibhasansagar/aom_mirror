@@ -44,6 +44,30 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "658b667b_5686dcf5",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 15
+      },
+      "lineNbr": 7,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T17:47:41Z",
+      "side": 1,
+      "message": "Done. Split this CL into 6 separate single-feature CLs: keeping only the AVX2 5x5 CNN convolve scratch optimization here (PS 16), and splitting out entropy ctx inlining / DC cap early exit (CL 220981), eob \u003d\u003d 1 record_txb_context (CL 220982), sign_s16 \u0026 CDEF (CL 221001), intra-frame inter state reset skip (CL 221021), and direct cul_level computation (CL 221022).",
+      "parentUuid": "61591bd4_feff0dde",
+      "range": {
+        "startLine": 7,
+        "startChar": 0,
+        "endLine": 7,
+        "endChar": 41
+      },
+      "revId": "dcc4cb9b4d50a996765804b8a2c3a78676f3317f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "96d79ae0_1130aa74",
         "filename": "av1/common/cdef_block_simd.h",
         "patchSetId": 15
@@ -113,6 +137,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "e1890d94_f1332251",
+        "filename": "av1/encoder/partition_search.c",
+        "patchSetId": 15
+      },
+      "lineNbr": 701,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T17:47:41Z",
+      "side": 1,
+      "message": "Done. Separated the non-SIMD changes and each distinct feature into separate CLs.",
+      "parentUuid": "6a1acf76_d3534cec",
+      "range": {
+        "startLine": 698,
+        "startChar": 0,
+        "endLine": 701,
+        "endChar": 3
+      },
+      "revId": "dcc4cb9b4d50a996765804b8a2c3a78676f3317f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "84071663_eef0d374",
@@ -133,6 +181,30 @@
         "endChar": 9999
       },
       "isAi": true,
+      "revId": "dcc4cb9b4d50a996765804b8a2c3a78676f3317f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b7c5bfd3_b0e4084a",
+        "filename": "av1/encoder/x86/cnn_avx2.c",
+        "patchSetId": 15
+      },
+      "lineNbr": 426,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T17:47:41Z",
+      "side": 1,
+      "message": "Done in PS 16. Updated line 421 in av1/encoder/x86/cnn_avx2.c to check rem_width \u003e\u003d kMinWidthFor3_5x5BlocksLoad.",
+      "parentUuid": "84071663_eef0d374",
+      "range": {
+        "startLine": 420,
+        "startChar": 0,
+        "endLine": 426,
+        "endChar": 9999
+      },
       "revId": "dcc4cb9b4d50a996765804b8a2c3a78676f3317f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
