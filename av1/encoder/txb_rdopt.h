@@ -24,7 +24,8 @@ extern "C" {
 int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
                            int block, TX_SIZE tx_size, TX_TYPE tx_type,
                            const TXB_CTX *const txb_ctx, int *rate_cost,
-                           int sharpness, int adj_ceil);
+                           int sharpness, int adj_ceil, int64_t pre_rdmult,
+                           int pre_tx_type_cost);
 
 /*!\brief Adjust the magnitude of quantized coefficients to achieve better
  * rate-distortion (RD) trade-off.
@@ -81,9 +82,9 @@ static inline int av1_optimize_b(const struct AV1_COMP *cpi, MACROBLOCK *x,
   }
 
   if (eob > 1) {
-    return av1_optimize_txb_multi(cpi, x, plane, block, tx_size, tx_type,
-                                  txb_ctx, rate_cost,
-                                  cpi->oxcf.algo_cfg.sharpness, INT_MAX);
+    return av1_optimize_txb_multi(
+        cpi, x, plane, block, tx_size, tx_type, txb_ctx, rate_cost,
+        cpi->oxcf.algo_cfg.sharpness, INT_MAX, -1, -1);
   }
   return av1_optimize_txb(cpi, x, plane, block, tx_size, tx_type, txb_ctx,
                           rate_cost, cpi->oxcf.algo_cfg.sharpness);
@@ -153,6 +154,21 @@ int av1_cost_coeffs_txb_laplacian(const MACROBLOCK *x, const int plane,
                                   const TXB_CTX *const txb_ctx,
                                   const int reduced_tx_set_used,
                                   const int adjust_eob);
+
+static inline int64_t av1_get_txb_rdmult_lbd(const struct AV1_COMP *cpi,
+                                             const MACROBLOCK *x, int is_inter,
+                                             PLANE_TYPE plane_type,
+                                             int sharpness) {
+  const int (*trellis_rd_mult)[2] = cpi->sf.tx_sf.use_chroma_trellis_rd_mult
+                                        ? plane_rd_mult_chroma
+                                        : plane_rd_mult;
+  const int base_mult = trellis_rd_mult[is_inter][plane_type];
+  const int is_iq_tune = (cpi->oxcf.tune_cfg.tuning == AOM_TUNE_IQ ||
+                          cpi->oxcf.tune_cfg.tuning == AOM_TUNE_SSIMULACRA2);
+  const int64_t num = (int64_t)x->rdmult * (8 - sharpness) * base_mult;
+  return is_iq_tune ? ROUND_POWER_OF_TWO_64(num, 7)
+                    : ROUND_POWER_OF_TWO_64(num, 5);
+}
 
 #ifdef __cplusplus
 }

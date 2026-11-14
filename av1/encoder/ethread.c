@@ -121,11 +121,23 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
   if (r) {
     const int min_finished = c + row_mt_sync->sync_range +
                              row_mt_sync->intrabc_extra_top_right_sb_delay;
-    const int *const finished_col = &row_mt_sync->num_finished_cols[r - 1];
+    int *const finished_col = &row_mt_sync->num_finished_cols[r - 1];
+#if defined(__GNUC__) || defined(__clang__)
     if (LIKELY(__atomic_load_n(finished_col, __ATOMIC_ACQUIRE) >=
                min_finished)) {
       return;
     }
+    pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r - 1];
+    pthread_cond_t *const cond = &row_mt_sync->cond_[r - 1];
+    int *const waiters = &row_mt_sync->waiters[r - 1];
+    pthread_mutex_lock(mutex);
+    __atomic_add_fetch(waiters, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(finished_col, __ATOMIC_SEQ_CST) < min_finished) {
+      pthread_cond_wait(cond, mutex);
+    }
+    __atomic_sub_fetch(waiters, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(mutex);
+#else
     pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r - 1];
     pthread_cond_t *const cond = &row_mt_sync->cond_[r - 1];
     pthread_mutex_lock(mutex);
@@ -134,6 +146,7 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
       pthread_cond_wait(cond, mutex);
     }
     pthread_mutex_unlock(mutex);
+#endif
   }
 #else
   (void)row_mt_sync;
@@ -158,6 +171,23 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
   }
 
   if (sig) {
+#if defined(__GNUC__) || defined(__clang__)
+    int *const finished_col = &row_mt_sync->num_finished_cols[r];
+    int prev = __atomic_load_n(finished_col, __ATOMIC_SEQ_CST);
+    while (prev < cur) {
+      if (__atomic_compare_exchange_n(finished_col, &prev, cur, false,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        break;
+      }
+    }
+    if (UNLIKELY(__atomic_load_n(&row_mt_sync->waiters[r], __ATOMIC_SEQ_CST) >
+                 0)) {
+      pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r];
+      pthread_mutex_lock(mutex);
+      pthread_cond_broadcast(&row_mt_sync->cond_[r]);
+      pthread_mutex_unlock(mutex);
+    }
+#else
     pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r];
     pthread_mutex_lock(mutex);
 
@@ -166,12 +196,12 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
     // num_finished_cols[r] is not overwritten with a smaller value thus
     // preventing the infinite waiting of threads in the relevant sync_read()
     // function.
-    const int next_cols = AOMMAX(row_mt_sync->num_finished_cols[r], cur);
-    __atomic_store_n(&row_mt_sync->num_finished_cols[r], next_cols,
-                     __ATOMIC_RELEASE);
+    row_mt_sync->num_finished_cols[r] =
+        AOMMAX(row_mt_sync->num_finished_cols[r], cur);
 
     pthread_cond_signal(&row_mt_sync->cond_[r]);
     pthread_mutex_unlock(mutex);
+#endif
   }
 #else
   (void)row_mt_sync;
@@ -180,6 +210,14 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
   (void)cols;
 #endif  // CONFIG_MULTITHREAD
 }
+
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+static inline void enc_sync_zero_waiters(int *waiters, int count) {
+  for (int k = 0; k < count; ++k) {
+    __atomic_store_n(&waiters[k], 0, __ATOMIC_RELAXED);
+  }
+}
+#endif
 
 // Allocate memory for row synchronization
 static void row_mt_sync_mem_alloc(AV1EncRowMultiThreadSync *row_mt_sync,
@@ -204,8 +242,18 @@ static void row_mt_sync_mem_alloc(AV1EncRowMultiThreadSync *row_mt_sync,
   }
 #endif  // CONFIG_MULTITHREAD
 
-  CHECK_MEM_ERROR(cm, row_mt_sync->num_finished_cols,
-                  aom_malloc(sizeof(*row_mt_sync->num_finished_cols) * rows));
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  const size_t cols_count = (size_t)rows * 2;
+#else
+  const size_t cols_count = (size_t)rows;
+#endif
+  CHECK_MEM_ERROR(
+      cm, row_mt_sync->num_finished_cols,
+      aom_malloc(sizeof(*row_mt_sync->num_finished_cols) * cols_count));
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  row_mt_sync->waiters = row_mt_sync->num_finished_cols + rows;
+  enc_sync_zero_waiters(row_mt_sync->waiters, rows);
+#endif
 
   row_mt_sync->rows = rows;
   // Set up nsync.
@@ -332,7 +380,11 @@ static inline int get_next_job(TileDataEnc *const tile_data,
 
   if (row_mt_sync->next_mi_row < mi_row_end) {
     *current_mi_row = row_mt_sync->next_mi_row;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    __atomic_add_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
+#else
     row_mt_sync->num_threads_working++;
+#endif
     row_mt_sync->next_mi_row += mib_size;
     return 1;
   }
@@ -373,7 +425,12 @@ static inline void switch_tile_and_get_next_job(
 #endif
       int theoretical_limit_on_threads =
           AOMMIN((num_b_cols_in_tile + 1) >> 1, num_b_rows_in_tile);
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+      int num_threads_working =
+          __atomic_load_n(&row_mt_sync->num_threads_working, __ATOMIC_ACQUIRE);
+#else
       int num_threads_working = row_mt_sync->num_threads_working;
+#endif
 
       if (num_threads_working < theoretical_limit_on_threads) {
         int num_mis_to_encode =
@@ -514,7 +571,11 @@ static int fp_enc_row_mt_worker_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    __atomic_sub_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
+#else
     row_mt_sync->num_threads_working--;
+#endif
 #if CONFIG_MULTITHREAD
     pthread_mutex_unlock(enc_row_mt_mutex_);
 #endif
@@ -545,12 +606,21 @@ static void launch_loop_filter_rows(AV1_COMMON *cm, EncWorkerData *thread_data,
     const int next_sb_row = AOMMIN(sb_rows - 1, cur_sb_row + 1);
     // Wait for current and next superblock row to finish encoding.
     pthread_mutex_lock(enc_row_mt_mutex_);
+#if defined(__GNUC__) || defined(__clang__)
+    while (!__atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE) &&
+           (enc_row_mt->num_tile_cols_done[cur_sb_row] < cm->tiles.cols ||
+            enc_row_mt->num_tile_cols_done[next_sb_row] < cm->tiles.cols)) {
+      pthread_cond_wait(enc_row_mt->cond_, enc_row_mt_mutex_);
+    }
+    row_mt_exit = __atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE);
+#else
     while (!enc_row_mt->row_mt_exit &&
            (enc_row_mt->num_tile_cols_done[cur_sb_row] < cm->tiles.cols ||
             enc_row_mt->num_tile_cols_done[next_sb_row] < cm->tiles.cols)) {
       pthread_cond_wait(enc_row_mt->cond_, enc_row_mt_mutex_);
     }
     row_mt_exit = enc_row_mt->row_mt_exit;
+#endif
     pthread_mutex_unlock(enc_row_mt_mutex_);
 #endif
     if (row_mt_exit) return;
@@ -622,7 +692,11 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     error_info->setjmp = 0;
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&enc_row_mt->row_mt_exit, true, __ATOMIC_RELEASE);
+#else
     enc_row_mt->row_mt_exit = true;
+#endif
     // Wake up all the workers waiting in launch_loop_filter_rows() to exit in
     // case of an error.
     pthread_cond_broadcast(enc_row_mt->cond_);
@@ -674,7 +748,11 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    row_mt_exit = __atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE);
+#else
     row_mt_exit = enc_row_mt->row_mt_exit;
+#endif
     // row_mt_exit check here can be avoided as it is checked after
     // sync_read_ptr() in encode_sb_row(). However, checking row_mt_exit here,
     // tries to return before calling the function get_next_job().
@@ -732,15 +810,34 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     }
 
     av1_encode_sb_row(cpi, td, tile_row, tile_col, current_mi_row);
+#if AV1_TILE_ABS_SUM_ATOMIC
+    av1_tile_abs_sum_add(this_tile, td->abs_sum_level);
+    __atomic_sub_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELEASE);
+    if (UNLIKELY(do_pipelined_lpf_mt_with_enc)) {
+      pthread_mutex_lock(enc_row_mt_mutex_);
+      enc_row_mt->num_tile_cols_done[sb_row]++;
+      pthread_cond_broadcast(enc_row_mt->cond_);
+      pthread_mutex_unlock(enc_row_mt_mutex_);
+    }
+#else
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
     this_tile->abs_sum_level += td->abs_sum_level;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    __atomic_sub_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELEASE);
+#else
     row_mt_sync->num_threads_working--;
-    enc_row_mt->num_tile_cols_done[sb_row]++;
+#endif
+    if (UNLIKELY(do_pipelined_lpf_mt_with_enc)) {
+      enc_row_mt->num_tile_cols_done[sb_row]++;
 #if CONFIG_MULTITHREAD
-    pthread_cond_broadcast(enc_row_mt->cond_);
+      pthread_cond_broadcast(enc_row_mt->cond_);
+#endif
+    }
+#if CONFIG_MULTITHREAD
     pthread_mutex_unlock(enc_row_mt_mutex_);
+#endif
 #endif
   }
   if (do_pipelined_lpf_mt_with_enc) {
@@ -1994,7 +2091,11 @@ void av1_encode_tiles_row_mt(AV1_COMP *cpi) {
          sizeof(*thread_id_to_tile_id) * MAX_NUM_THREADS);
   memset(enc_row_mt->num_tile_cols_done, 0,
          sizeof(*enc_row_mt->num_tile_cols_done) * sb_rows_in_frame);
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  __atomic_store_n(&enc_row_mt->row_mt_exit, false, __ATOMIC_RELEASE);
+#else
   enc_row_mt->row_mt_exit = false;
+#endif
 
   for (int tile_row = 0; tile_row < tile_rows; tile_row++) {
     for (int tile_col = 0; tile_col < tile_cols; tile_col++) {
@@ -2005,8 +2106,13 @@ void av1_encode_tiles_row_mt(AV1_COMP *cpi) {
       // Initialize num_finished_cols to -1 for all rows.
       memset(row_mt_sync->num_finished_cols, -1,
              sizeof(*row_mt_sync->num_finished_cols) * max_sb_rows_in_tile);
-      row_mt_sync->next_mi_row = this_tile->tile_info.mi_row_start;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+      enc_sync_zero_waiters(row_mt_sync->waiters, max_sb_rows_in_tile);
+      __atomic_store_n(&row_mt_sync->num_threads_working, 0, __ATOMIC_RELAXED);
+#else
       row_mt_sync->num_threads_working = 0;
+#endif
+      row_mt_sync->next_mi_row = this_tile->tile_info.mi_row_start;
       row_mt_sync->intrabc_extra_top_right_sb_delay =
           av1_get_intrabc_extra_top_right_sb_delay(cm);
 
@@ -2085,8 +2191,13 @@ void av1_fp_encode_tiles_row_mt(AV1_COMP *cpi) {
       // Initialize num_finished_cols to -1 for all rows.
       memset(row_mt_sync->num_finished_cols, -1,
              sizeof(*row_mt_sync->num_finished_cols) * max_mb_rows);
-      row_mt_sync->next_mi_row = this_tile->tile_info.mi_row_start;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+      enc_sync_zero_waiters(row_mt_sync->waiters, max_mb_rows);
+      __atomic_store_n(&row_mt_sync->num_threads_working, 0, __ATOMIC_RELAXED);
+#else
       row_mt_sync->num_threads_working = 0;
+#endif
+      row_mt_sync->next_mi_row = this_tile->tile_info.mi_row_start;
 
       // intraBC mode is not evaluated during first-pass encoding. Hence, no
       // additional top-right delay is required.
@@ -2761,7 +2872,11 @@ static inline int get_next_job_allintra(
     int *current_mi_row, int mib_size) {
   if (row_mt_sync->next_mi_row < mi_row_end) {
     *current_mi_row = row_mt_sync->next_mi_row;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    __atomic_add_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
+#else
     row_mt_sync->num_threads_working++;
+#endif
     row_mt_sync->next_mi_row += mib_size;
     return 1;
   }
@@ -2882,7 +2997,12 @@ static int cal_mb_wiener_var_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex);
 #endif
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    __atomic_sub_fetch(&intra_row_mt_sync->num_threads_working, 1,
+                       __ATOMIC_RELAXED);
+#else
     intra_row_mt_sync->num_threads_working--;
+#endif
 #if CONFIG_MULTITHREAD
     pthread_mutex_unlock(enc_row_mt_mutex);
 #endif
@@ -2923,10 +3043,16 @@ void av1_calc_mb_wiener_var_mt(AV1_COMP *cpi, int num_workers,
   row_mt_sync_mem_alloc(intra_row_mt_sync, cm, mi_rows);
 
   intra_row_mt_sync->intrabc_extra_top_right_sb_delay = 0;
-  intra_row_mt_sync->num_threads_working = num_workers;
   intra_row_mt_sync->next_mi_row = 0;
   memset(intra_row_mt_sync->num_finished_cols, -1,
          sizeof(*intra_row_mt_sync->num_finished_cols) * mi_rows);
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  __atomic_store_n(&intra_row_mt_sync->num_threads_working, num_workers,
+                   __ATOMIC_RELAXED);
+  enc_sync_zero_waiters(intra_row_mt_sync->waiters, mi_rows);
+#else
+  intra_row_mt_sync->num_threads_working = num_workers;
+#endif
   mt_info->enc_row_mt.mb_wiener_mt_exit = false;
 
   prepare_wiener_var_workers(cpi, cal_mb_wiener_var_hook, num_workers);
@@ -3191,7 +3317,7 @@ static void prepare_pack_bs_workers(AV1_COMP *const cpi,
   // Populate pack bitstream tile order structure
   for (uint16_t tile_idx = 0; tile_idx < num_tiles; tile_idx++) {
     pack_bs_tile_order[tile_idx].abs_sum_level =
-        cpi->tile_data[tile_idx].abs_sum_level;
+        av1_tile_abs_sum_load(&cpi->tile_data[tile_idx]);
     pack_bs_tile_order[tile_idx].tile_idx = tile_idx;
   }
 
@@ -3325,42 +3451,44 @@ static inline void cdef_reset_job_info(AV1CdefSync *cdef_sync) {
   cdef_sync->cdef_mt_exit = false;
 }
 
-// Checks if a job is available. If job is available,
-// populates next job information and returns 1, else returns 0.
-static inline int cdef_get_next_job(AV1CdefSync *cdef_sync,
-                                    CdefSearchCtx *cdef_search_ctx,
-                                    volatile int *cur_fbr,
-                                    volatile int *cur_fbc,
-                                    volatile int *sb_count) {
+// Checks if up to max_jobs non-skipped blocks are available and populates
+// job arrays under a single mutex acquisition, returning count in
+// [0, max_jobs].
+static inline int cdef_get_next_jobs(AV1CdefSync *cdef_sync,
+                                     CdefSearchCtx *cdef_search_ctx,
+                                     int *cur_fbr, int *cur_fbc, int *sb_count,
+                                     int max_jobs) {
 #if CONFIG_MULTITHREAD
   pthread_mutex_lock(cdef_sync->mutex_);
 #endif  // CONFIG_MULTITHREAD
-  int do_next_block = 0;
+  int n = 0;
   const int nvfb = cdef_search_ctx->nvfb;
   const int nhfb = cdef_search_ctx->nhfb;
 
-  // If a block is skip, do not process the block and
-  // check the skip condition for the next block.
-  while (!cdef_sync->cdef_mt_exit && !cdef_sync->end_of_frame &&
-         cdef_sb_skip(cdef_search_ctx->mi_params, cdef_sync->fbr,
-                      cdef_sync->fbc)) {
-    update_next_job_info(cdef_sync, nvfb, nhfb);
-  }
+  while (n < max_jobs && !cdef_sync->cdef_mt_exit && !cdef_sync->end_of_frame) {
+    // If a block is skip, do not process the block and
+    // check the skip condition for the next block.
+    while (!cdef_sync->cdef_mt_exit && !cdef_sync->end_of_frame &&
+           cdef_sb_skip(cdef_search_ctx->mi_params, cdef_sync->fbr,
+                        cdef_sync->fbc)) {
+      update_next_job_info(cdef_sync, nvfb, nhfb);
+    }
 
-  // Populates information needed for current job and update the row,
-  // column indices of the next block to be processed.
-  if (!cdef_sync->cdef_mt_exit && cdef_sync->end_of_frame == 0) {
-    do_next_block = 1;
-    *cur_fbr = cdef_sync->fbr;
-    *cur_fbc = cdef_sync->fbc;
-    *sb_count = cdef_search_ctx->sb_count;
-    cdef_search_ctx->sb_count++;
-    update_next_job_info(cdef_sync, nvfb, nhfb);
+    // Populates information needed for current job and update the row,
+    // column indices of the next block to be processed.
+    if (!cdef_sync->cdef_mt_exit && cdef_sync->end_of_frame == 0) {
+      cur_fbr[n] = cdef_sync->fbr;
+      cur_fbc[n] = cdef_sync->fbc;
+      sb_count[n] = cdef_search_ctx->sb_count;
+      cdef_search_ctx->sb_count++;
+      n++;
+      update_next_job_info(cdef_sync, nvfb, nhfb);
+    }
   }
 #if CONFIG_MULTITHREAD
   pthread_mutex_unlock(cdef_sync->mutex_);
 #endif  // CONFIG_MULTITHREAD
-  return do_next_block;
+  return n;
 }
 
 // Hook function for each thread in CDEF search multi-threading.
@@ -3388,12 +3516,19 @@ static int cdef_filter_block_worker_hook(void *arg1, void *arg2) {
   }
   error_info->setjmp = 1;
 
-  volatile int cur_fbr, cur_fbc, sb_count;
-  while (cdef_get_next_job(cdef_sync, cdef_search_ctx, &cur_fbr, &cur_fbc,
-                           &sb_count)) {
-    av1_cdef_mse_calc_block(cdef_search_ctx, error_info, cur_fbr, cur_fbc,
-                            sb_count,
-                            thread_data->cpi->sf.lpf_sf.adaptive_cdef_mode);
+  // setjmp() returns early above on longjmp, so non-volatile locals are safe.
+  enum { kCdefBatchSize = 4 };
+  int cur_fbr[kCdefBatchSize];
+  int cur_fbc[kCdefBatchSize];
+  int sb_count[kCdefBatchSize];
+  const int adaptive_cdef_mode = thread_data->cpi->sf.lpf_sf.adaptive_cdef_mode;
+  int n;
+  while ((n = cdef_get_next_jobs(cdef_sync, cdef_search_ctx, cur_fbr, cur_fbc,
+                                 sb_count, kCdefBatchSize)) > 0) {
+    for (int i = 0; i < n; ++i) {
+      av1_cdef_mse_calc_block(cdef_search_ctx, error_info, cur_fbr[i],
+                              cur_fbc[i], sb_count[i], adaptive_cdef_mode);
+    }
   }
   error_info->setjmp = 0;
   return 1;
