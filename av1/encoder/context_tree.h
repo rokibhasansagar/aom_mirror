@@ -84,6 +84,7 @@ typedef struct PC_TREE {
 #endif
   struct PC_TREE *split[4];
   int index;
+  uint8_t is_embedded;
 } PC_TREE;
 
 typedef struct SIMPLE_MOTION_DATA_TREE {
@@ -102,7 +103,14 @@ typedef struct SIMPLE_MOTION_DATA_TREE {
 /*!\cond */
 typedef struct PmcPoolHeader {
   PICK_MODE_CONTEXT *pmc_free[2][11];
-  uintptr_t pad[2];
+  uint8_t *slab_base;
+  size_t slab_used;
+  size_t slab_cap;
+#if UINTPTR_MAX == UINT64_MAX
+  uintptr_t pad[3];
+#else
+  uintptr_t pad[7];
+#endif
 } PmcPoolHeader;
 
 static inline PmcPoolHeader *av1_pmc_pool(
@@ -119,6 +127,14 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
 void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs);
 
 PC_TREE *av1_alloc_pc_tree_node(BLOCK_SIZE bsize);
+static inline PC_TREE *av1_init_pc_tree_root(PC_TREE *pc_tree,
+                                             BLOCK_SIZE bsize) {
+  memset(pc_tree, 0, sizeof(*pc_tree));
+  pc_tree->partitioning = PARTITION_NONE;
+  pc_tree->block_size = bsize;
+  pc_tree->is_embedded = 1;
+  return pc_tree;
+}
 void av1_free_pc_tree_recursive(PC_TREE *tree, int num_planes, int keep_best,
                                 int keep_none,
                                 PARTITION_SEARCH_TYPE partition_search_type);
@@ -126,6 +142,9 @@ void av1_free_pc_tree_recursive(PC_TREE *tree, int num_planes, int keep_best,
 PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
                                  BLOCK_SIZE bsize,
                                  PC_TREE_SHARED_BUFFERS *shared_bufs);
+PICK_MODE_CONTEXT *av1_alloc_pmc_unpooled(const struct AV1_COMP *const cpi,
+                                          BLOCK_SIZE bsize,
+                                          PC_TREE_SHARED_BUFFERS *shared_bufs);
 void av1_reset_pmc(PICK_MODE_CONTEXT *ctx);
 void av1_free_pmc(PICK_MODE_CONTEXT *ctx, int num_planes);
 void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,

@@ -863,10 +863,8 @@ static int sb_qp_sweep(AV1_COMP *const cpi, ThreadData *td,
     av1_restore_sb_state(sb_org_stats, cpi, td, tile_data, mi_row, mi_col);
     cm->mi_params.mi_alloc[alloc_mi_idx].current_qindex = backup_current_qindex;
 
-    td->pc_root = av1_alloc_pc_tree_node(bsize);
-    if (!td->pc_root)
-      aom_internal_error(x->e_mbd.error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+    td->pc_root = &td->pc_root_buf;
     av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, bsize,
                           &cur_rdc, cur_rdc, td->pc_root, sms_tree, NULL,
                           SB_DRY_PASS, NULL);
@@ -895,7 +893,6 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
                                 const int seg_skip) {
   AV1_COMMON *const cm = &cpi->common;
   MACROBLOCK *const x = &td->mb;
-  MACROBLOCKD *const xd = &x->e_mbd;
   const SPEED_FEATURES *const sf = &cpi->sf;
   const TileInfo *const tile_info = &tile_data->tile_info;
   MB_MODE_INFO **mi = cm->mi_params.mi_grid_base +
@@ -923,10 +920,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
 #if CONFIG_COLLECT_COMPONENT_TIMING
     start_timing(cpi, rd_use_partition_time);
 #endif
-    td->pc_root = av1_alloc_pc_tree_node(sb_size);
-    if (!td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+    td->pc_root = &td->pc_root_buf;
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
@@ -943,10 +938,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
     const BLOCK_SIZE bsize =
         seg_skip ? sb_size : sf->part_sf.fixed_partition_size;
     av1_set_fixed_partitioning(cpi, tile_info, mi, mi_row, mi_col, bsize);
-    td->pc_root = av1_alloc_pc_tree_node(sb_size);
-    if (!td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+    td->pc_root = &td->pc_root_buf;
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
@@ -1016,19 +1009,15 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
         av1_rd_partition_search(cpi, td, tile_data, tp, sms_root, mi_row,
                                 mi_col, sb_size, &this_rdc);
       } else {
-        td->pc_root = av1_alloc_pc_tree_node(sb_size);
-        if (!td->pc_root)
-          aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                             "Failed to allocate PC_TREE");
+        av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+        td->pc_root = &td->pc_root_buf;
         av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                               &dummy_rdc, dummy_rdc, td->pc_root, sms_root,
                               NULL, SB_SINGLE_PASS, NULL);
       }
 #else
-      td->pc_root = av1_alloc_pc_tree_node(sb_size);
-      if (!td->pc_root)
-        aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                           "Failed to allocate PC_TREE");
+      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+      td->pc_root = &td->pc_root_buf;
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_SINGLE_PASS, NULL);
@@ -1040,10 +1029,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
           (SB_FIRST_PASS_STATS *)aom_malloc(sizeof(*td->mb.sb_fp_stats)));
       av1_backup_sb_state(td->mb.sb_fp_stats, cpi, td, tile_data, mi_row,
                           mi_col);
-      td->pc_root = av1_alloc_pc_tree_node(sb_size);
-      if (!td->pc_root)
-        aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                           "Failed to allocate PC_TREE");
+      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+      td->pc_root = &td->pc_root_buf;
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_DRY_PASS, NULL);
@@ -1057,10 +1044,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
       av1_restore_sb_state(td->mb.sb_fp_stats, cpi, td, tile_data, mi_row,
                            mi_col);
 
-      td->pc_root = av1_alloc_pc_tree_node(sb_size);
-      if (!td->pc_root)
-        aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                           "Failed to allocate PC_TREE");
+      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
+      td->pc_root = &td->pc_root_buf;
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_WET_PASS, NULL);
@@ -2423,6 +2408,18 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
       features->allow_warped_motion = 0;
   }
 
+  if (av1_use_hash_me(cpi)) {
+    for (int j = 0; j < 2; ++j) {
+      if (cpi->td.mb.intrabc_hash_info.hash_value_buffer[j] == NULL) {
+        CHECK_MEM_ERROR(
+            cm, cpi->td.mb.intrabc_hash_info.hash_value_buffer[j],
+            (uint32_t *)aom_malloc(
+                AOM_BUFFER_SIZE_FOR_BLOCK_HASH *
+                sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[j])));
+      }
+    }
+  }
+
   if (!is_stat_generation_stage(cpi) && av1_use_hash_me(cpi) &&
       (!cpi->sf.rt_sf.use_nonrd_pick_mode || cpi->sf.rt_sf.rt_use_intrabc)) {
     // TODO(any): move this outside of the recoding loop to avoid recalculating
@@ -2657,10 +2654,8 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
       // memory allocation.
       const int use_nonrd_mode = cpi->sf.rt_sf.use_nonrd_pick_mode;
       if (use_nonrd_mode) {
-        td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
-        if (!td->pc_root)
-          aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                             "Failed to allocate PC_TREE");
+        av1_init_pc_tree_root(&td->pc_root_buf, cm->seq_params->sb_size);
+        td->pc_root = &td->pc_root_buf;
       } else {
         td->pc_root = NULL;
       }
