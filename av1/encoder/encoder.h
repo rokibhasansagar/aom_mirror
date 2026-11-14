@@ -1420,6 +1420,13 @@ typedef struct {
    * encoding in the ith superblock row.
    */
   int *num_finished_cols;
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  /*!
+   * Number of worker threads currently waiting on each superblock row's
+   * condvar.
+   */
+  int *waiters;
+#endif
   /*!
    * Denotes the superblock interval at which conditional signalling should
    * happen. Also denotes the minimum number of extra superblocks of the top row
@@ -1461,6 +1468,38 @@ typedef struct TileDataEnc {
   AV1EncRowMultiThreadSync row_mt_sync;
   MV firstpass_top_mv;
 } TileDataEnc;
+
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(_WIN64))
+#define AV1_TILE_ABS_SUM_ATOMIC 1
+#else
+#define AV1_TILE_ABS_SUM_ATOMIC 0
+#endif
+
+static inline void av1_tile_abs_sum_store(TileDataEnc *tile_data,
+                                          uint64_t val) {
+#if AV1_TILE_ABS_SUM_ATOMIC
+  __atomic_store_n(&tile_data->abs_sum_level, val, __ATOMIC_RELAXED);
+#else
+  tile_data->abs_sum_level = val;
+#endif
+}
+
+static inline uint64_t av1_tile_abs_sum_load(const TileDataEnc *tile_data) {
+#if AV1_TILE_ABS_SUM_ATOMIC
+  return __atomic_load_n(&tile_data->abs_sum_level, __ATOMIC_RELAXED);
+#else
+  return tile_data->abs_sum_level;
+#endif
+}
+
+static inline void av1_tile_abs_sum_add(TileDataEnc *tile_data, uint64_t val) {
+#if AV1_TILE_ABS_SUM_ATOMIC
+  __atomic_add_fetch(&tile_data->abs_sum_level, val, __ATOMIC_RELAXED);
+#else
+  tile_data->abs_sum_level += val;
+#endif
+}
 
 typedef struct RD_COUNTS {
   int compound_ref_used_flag;
@@ -3367,6 +3406,11 @@ typedef struct AV1_COMP {
   int keep_comp_ref_frame_mask;
 
   /*!
+   * Per-frame precomputed tx_type pruning bitmasks from tx_type_probs.
+   */
+  uint16_t tx_type_prune_mask[TX_SIZES_ALL];
+
+  /*!
    * Loop Restoration context.
    */
   AV1LrStruct lr_ctxt;
@@ -3871,6 +3915,8 @@ void av1_decrement_ref_counts_fpmt(BufferPool *buffer_pool,
                                    int ref_buffers_used_map);
 
 void av1_init_sc_decisions(AV1_PRIMARY *const ppi);
+
+void av1_init_tx_type_prune_mask(struct AV1_COMP *cpi);
 
 AV1_COMP *av1_get_parallel_frame_enc_data(AV1_PRIMARY *const ppi,
                                           AV1_COMP_DATA *const first_cpi_data);

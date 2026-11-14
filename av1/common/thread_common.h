@@ -40,6 +40,10 @@ typedef struct AV1LfSyncData {
 #endif
   // Allocate memory to store the loop-filtered superblock index in each row.
   int *cur_sb_col[MAX_MB_PLANE];
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+  // Active waiter count per (plane, row) for waiter-gated wakeup.
+  int *waiters[MAX_MB_PLANE];
+#endif
   // The optimal sync_range for different resolution and platform should be
   // determined by testing. Currently, it is chosen to be a power-of-2 number.
   int sync_range;
@@ -262,6 +266,14 @@ static inline void enqueue_lf_jobs(AV1LfSync *lf_sync, int start, int stop,
   }
 }
 
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+static inline void lpf_sync_zero_waiters(int *waiters, int count) {
+  for (int k = 0; k < count; ++k) {
+    __atomic_store_n(&waiters[k], 0, __ATOMIC_RELAXED);
+  }
+}
+#endif
+
 static inline void loop_filter_frame_mt_init(
     AV1_COMMON *cm, int start_mi_row, int end_mi_row,
     const int planes_to_lf[MAX_MB_PLANE], int num_workers, AV1LfSync *lf_sync,
@@ -277,10 +289,13 @@ static inline void loop_filter_frame_mt_init(
   }
   lf_sync->lf_mt_exit = false;
 
-  // Initialize cur_sb_col to -1 for all SB rows.
+  // Initialize cur_sb_col to -1 and waiters to 0 for all SB rows.
   for (int i = 0; i < MAX_MB_PLANE; i++) {
     memset(lf_sync->cur_sb_col[i], -1,
            sizeof(*(lf_sync->cur_sb_col[i])) * sb_rows);
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+    lpf_sync_zero_waiters(lf_sync->waiters[i], sb_rows);
+#endif
   }
 
   enqueue_lf_jobs(lf_sync, start_mi_row, end_mi_row, planes_to_lf,

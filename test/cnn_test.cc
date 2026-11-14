@@ -12,11 +12,18 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
+
+#include <vector>
 
 #include "gtest/gtest.h"
 
+#include "config/aom_config.h"
 #include "config/av1_rtcd.h"
 
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+#include "aom_ports/x86.h"
+#endif  // HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
 #include "aom_ports/aom_timer.h"
 #include "av1/encoder/cnn.h"
 #include "av1/encoder/partition_cnn_weights.h"
@@ -2657,5 +2664,376 @@ INSTANTIATE_TEST_SUITE_P(NEON, CNNConvolveTest,
                              &av1_cnn_convolve_no_maxpool_padding_valid_c,
                              &av1_cnn_convolve_no_maxpool_padding_valid_neon)));
 #endif
+
+using CNNActivateFunc = void (*)(float **input, int channels, int width,
+                                 int height, int stride,
+                                 ACTIVATION layer_activation);
+using CNNActivateTestFuncs = libaom_test::FuncParam<CNNActivateFunc>;
+
+class CNNActivateTest : public ::testing::TestWithParam<CNNActivateTestFuncs> {
+ protected:
+  void SetUp() override { params_ = GetParam(); }
+
+  void RunTest(int channels, int width, int height, int stride, bool contiguous,
+               ACTIVATION act) {
+    ASSERT_LE(width, stride);
+    const float kSentinel = -123.5f;
+    const int ch_size = stride * height;
+    const int extra = contiguous ? 0 : 1;
+    std::vector<float> buf_ref(channels * (ch_size + extra) + 16, kSentinel);
+    std::vector<float> buf_tst(channels * (ch_size + extra) + 16, kSentinel);
+    std::vector<float *> ptr_ref(channels);
+    std::vector<float *> ptr_tst(channels);
+    for (int c = 0; c < channels; ++c) {
+      const int offset = c * (ch_size + extra);
+      ptr_ref[c] = buf_ref.data() + offset;
+      ptr_tst[c] = buf_tst.data() + offset;
+    }
+    for (int c = 0; c < channels; ++c) {
+      for (int i = 0; i < height; ++i) {
+        for (int j = 0; j < width; ++j) {
+          float val = ((float)rng_.Rand31() - (1 << 30)) / (1u << 28);
+          if (i == 0 && j == 0) val = -0.0f;
+          if (i == 0 && j == 1 && width > 1) val = 0.0f;
+          ptr_ref[c][i * stride + j] = val;
+          ptr_tst[c][i * stride + j] = val;
+        }
+      }
+    }
+    params_.ref_func(ptr_ref.data(), channels, width, height, stride, act);
+    params_.tst_func(ptr_tst.data(), channels, width, height, stride, act);
+    for (int c = 0; c < channels; ++c) {
+      for (int i = 0; i < height; ++i) {
+        for (int j = 0; j < width; ++j) {
+          uint32_t b_ref, b_tst;
+          memcpy(&b_ref, &ptr_ref[c][i * stride + j], sizeof(b_ref));
+          memcpy(&b_tst, &ptr_tst[c][i * stride + j], sizeof(b_tst));
+          ASSERT_EQ(b_ref, b_tst) << "c=" << c << " i=" << i << " j=" << j;
+        }
+        for (int j = width; j < stride; ++j) {
+          ASSERT_EQ(ptr_ref[c][i * stride + j], kSentinel);
+          ASSERT_EQ(ptr_tst[c][i * stride + j], kSentinel)
+              << "Padding overwritten at c=" << c << " i=" << i << " j=" << j;
+        }
+      }
+    }
+  }
+
+  CNNActivateTestFuncs params_;
+  libaom_test::ACMRandom rng_;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CNNActivateTest);
+
+TEST_P(CNNActivateTest, CheckBitExactRelu) {
+  RunTest(20, 16, 16, 16, true, RELU);
+  RunTest(20, 8, 8, 12, false, RELU);
+  RunTest(4, 2, 2, 2, true, RELU);
+  RunTest(7, 13, 5, 17, false, RELU);
+}
+
+TEST_P(CNNActivateTest, CheckNonReluFallback) {
+  RunTest(4, 8, 4, 12, false, NONE);
+  RunTest(4, 9, 3, 9, true, SOFTSIGN);
+  RunTest(4, 9, 3, 13, false, SIGMOID);
+}
+
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+INSTANTIATE_TEST_SUITE_P(AVX2, CNNActivateTest,
+                         ::testing::Values(CNNActivateTestFuncs(
+                             &av1_cnn_activate_c, &av1_cnn_activate_avx2)));
+
+void RunConvolveStridedTest(int in_width, int in_height, int in_stride,
+                            int out_stride, int filter_dim, int skip,
+                            int in_channels, int out_channels,
+                            libaom_test::ACMRandom *rng) {
+  CNN_LAYER_CONFIG layer = {};
+  layer.in_channels = in_channels;
+  layer.filter_width = filter_dim;
+  layer.filter_height = filter_dim;
+  layer.out_channels = out_channels;
+  layer.skip_width = skip;
+  layer.skip_height = skip;
+  layer.pad = PADDING_VALID;
+  layer.activation = NONE;
+  int out_width = 0, out_height = 0;
+  av1_find_cnn_layer_output_size(in_width, in_height, &layer, &out_width,
+                                 &out_height);
+  ASSERT_LE(out_width, out_stride);
+
+  std::vector<float> weights(filter_dim * filter_dim * in_channels *
+                             out_channels);
+  std::vector<float> bias(out_channels);
+  for (size_t i = 0; i < weights.size(); ++i) {
+    weights[i] = ((float)rng->Rand31() - (1 << 30)) / (1u << 30);
+  }
+  for (int i = 0; i < out_channels; ++i) {
+    bias[i] = ((float)rng->Rand31() - (1 << 30)) / (1u << 30);
+  }
+  layer.weights = weights.data();
+  layer.bias = bias.data();
+
+  const int in_ch_size = in_stride * in_height;
+  std::vector<float> in_buf(in_channels * in_ch_size, 0.0f);
+  std::vector<const float *> in_ptrs(in_channels);
+  for (int c = 0; c < in_channels; ++c) {
+    in_ptrs[c] = in_buf.data() + c * in_ch_size;
+    for (int r = 0; r < in_height; ++r) {
+      for (int col = 0; col < in_width; ++col) {
+        in_buf[c * in_ch_size + r * in_stride + col] =
+            ((float)rng->Rand31() - (1 << 30)) / (1u << 30);
+      }
+    }
+  }
+
+  const float kSentinel = -999.25f;
+  const int out_ch_size = out_stride * out_height;
+  std::vector<float> out_ref_buf(out_channels * out_ch_size, kSentinel);
+  std::vector<float> out_tst_buf(out_channels * out_ch_size, kSentinel);
+  std::vector<float *> out_ref_ptrs(out_channels);
+  std::vector<float *> out_tst_ptrs(out_channels);
+  for (int c = 0; c < out_channels; ++c) {
+    out_ref_ptrs[c] = out_ref_buf.data() + c * out_ch_size;
+    out_tst_ptrs[c] = out_tst_buf.data() + c * out_ch_size;
+  }
+
+  const int cstep = in_channels * out_channels;
+  av1_cnn_convolve_no_maxpool_padding_valid_c(
+      in_ptrs.data(), in_width, in_height, in_stride, &layer,
+      out_ref_ptrs.data(), out_stride, 0, cstep, 1);
+  av1_cnn_convolve_no_maxpool_padding_valid_avx2(
+      in_ptrs.data(), in_width, in_height, in_stride, &layer,
+      out_tst_ptrs.data(), out_stride, 0, cstep, 1);
+
+  for (int c = 0; c < out_channels; ++c) {
+    for (int r = 0; r < out_height; ++r) {
+      for (int col = 0; col < out_width; ++col) {
+        const float v_ref = out_ref_ptrs[c][r * out_stride + col];
+        const float v_tst = out_tst_ptrs[c][r * out_stride + col];
+        const float tol =
+            CNN_CONVOLVE_PIXELWISE_FLOAT_TOL * AOMMAX(1.0f, fabsf(v_ref));
+        ASSERT_NEAR(v_ref, v_tst, tol)
+            << "c=" << c << " r=" << r << " col=" << col;
+      }
+      for (int col = out_width; col < out_stride; ++col) {
+        ASSERT_EQ(out_ref_ptrs[c][r * out_stride + col], kSentinel);
+        ASSERT_EQ(out_tst_ptrs[c][r * out_stride + col], kSentinel)
+            << "Padding overwritten at c=" << c << " r=" << r << " col=" << col;
+      }
+    }
+  }
+}
+
+TEST(CNNConvolveAVX2Test, CheckStridedOutput) {
+  if (!(x86_simd_caps() & HAS_AVX2)) GTEST_SKIP();
+  libaom_test::ACMRandom rng(libaom_test::ACMRandom::DeterministicSeed());
+  RunConvolveStridedTest(65, 65, 72, 20, 5, 4, 1, 8, &rng);
+  RunConvolveStridedTest(16, 16, 20, 12, 2, 2, 4, 8, &rng);
+  RunConvolveStridedTest(8, 8, 12, 8, 2, 2, 4, 4, &rng);
+  RunConvolveStridedTest(4, 4, 8, 6, 2, 2, 4, 4, &rng);
+  RunConvolveStridedTest(2, 2, 6, 5, 2, 2, 4, 8, &rng);
+}
+#endif  // HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+
+using CNNConvolveReluFunc = void (*)(const float **input, int in_width,
+                                     int in_height, int in_stride,
+                                     const CNN_LAYER_CONFIG *layer_config,
+                                     float **output, int out_stride,
+                                     int start_idx, int cstep,
+                                     int channel_step);
+using CNNConvolveReluTestFuncs = libaom_test::FuncParam<CNNConvolveReluFunc>;
+
+class CNNConvolveReluTest
+    : public ::testing::TestWithParam<CNNConvolveReluTestFuncs> {
+ protected:
+  void SetUp() override { params_ = GetParam(); }
+
+  CNNConvolveReluTestFuncs params_;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CNNConvolveReluTest);
+
+TEST_P(CNNConvolveReluTest, CheckBitExactAndStrided) {
+  libaom_test::ACMRandom rng(libaom_test::ACMRandom::DeterministicSeed());
+  struct Case {
+    int in_w, in_h, in_stride, out_stride, filter_dim, skip, in_ch, out_ch;
+  };
+  const Case kCases[] = {
+    { 65, 65, 72, 20, 5, 4, 1, 8 }, { 65, 65, 69, 19, 5, 4, 1, 5 },
+    { 65, 65, 69, 19, 5, 4, 2, 5 }, { 16, 16, 20, 12, 2, 2, 4, 8 },
+    { 8, 8, 12, 8, 2, 2, 4, 4 },    { 4, 4, 8, 6, 2, 2, 4, 8 },
+    { 2, 2, 6, 5, 2, 2, 4, 10 },    { 6, 6, 10, 7, 2, 2, 3, 3 },
+  };
+  for (const Case &tc : kCases) {
+    CNN_LAYER_CONFIG layer = {};
+    layer.in_channels = tc.in_ch;
+    layer.filter_width = tc.filter_dim;
+    layer.filter_height = tc.filter_dim;
+    layer.out_channels = tc.out_ch;
+    layer.skip_width = tc.skip;
+    layer.skip_height = tc.skip;
+    layer.pad = PADDING_VALID;
+    layer.activation = RELU;
+    int out_w = 0, out_h = 0;
+    av1_find_cnn_layer_output_size(tc.in_w, tc.in_h, &layer, &out_w, &out_h);
+    ASSERT_LE(out_w, tc.out_stride);
+
+    std::vector<float> weights(tc.filter_dim * tc.filter_dim * tc.in_ch *
+                               tc.out_ch);
+    std::vector<float> bias(tc.out_ch);
+    for (size_t i = 0; i < weights.size(); ++i) {
+      weights[i] = ((float)rng.Rand31() - (1 << 30)) / (1u << 30);
+    }
+    for (int i = 0; i < tc.out_ch; ++i) {
+      bias[i] = ((float)rng.Rand31() - (1 << 30)) / (1u << 30);
+    }
+    layer.weights = weights.data();
+    layer.bias = bias.data();
+
+    const int in_ch_size = tc.in_stride * tc.in_h;
+    std::vector<float> in_buf(tc.in_ch * in_ch_size, 0.0f);
+    std::vector<const float *> in_ptrs(tc.in_ch);
+    for (int c = 0; c < tc.in_ch; ++c) {
+      in_ptrs[c] = in_buf.data() + c * in_ch_size;
+      for (int r = 0; r < tc.in_h; ++r) {
+        for (int col = 0; col < tc.in_w; ++col) {
+          in_buf[c * in_ch_size + r * tc.in_stride + col] =
+              ((float)rng.Rand31() - (1 << 30)) / (1u << 30);
+        }
+      }
+    }
+
+    const float kSentinel = -999.25f;
+    const int out_ch_size = tc.out_stride * out_h;
+    std::vector<float> sep_buf(tc.out_ch * out_ch_size, kSentinel);
+    std::vector<float> ref_buf(tc.out_ch * out_ch_size, kSentinel);
+    std::vector<float> tst_buf(tc.out_ch * out_ch_size, kSentinel);
+    std::vector<float *> sep_ptrs(tc.out_ch);
+    std::vector<float *> ref_ptrs(tc.out_ch);
+    std::vector<float *> tst_ptrs(tc.out_ch);
+    for (int c = 0; c < tc.out_ch; ++c) {
+      sep_ptrs[c] = sep_buf.data() + c * out_ch_size;
+      ref_ptrs[c] = ref_buf.data() + c * out_ch_size;
+      tst_ptrs[c] = tst_buf.data() + c * out_ch_size;
+    }
+
+    const int cstep = tc.in_ch * tc.out_ch;
+    av1_cnn_convolve_no_maxpool_padding_valid_c(
+        in_ptrs.data(), tc.in_w, tc.in_h, tc.in_stride, &layer, sep_ptrs.data(),
+        tc.out_stride, 0, cstep, 1);
+    av1_cnn_activate_c(sep_ptrs.data(), tc.out_ch, out_w, out_h, tc.out_stride,
+                       RELU);
+    params_.ref_func(in_ptrs.data(), tc.in_w, tc.in_h, tc.in_stride, &layer,
+                     ref_ptrs.data(), tc.out_stride, 0, cstep, 1);
+    params_.tst_func(in_ptrs.data(), tc.in_w, tc.in_h, tc.in_stride, &layer,
+                     tst_ptrs.data(), tc.out_stride, 0, cstep, 1);
+
+    for (int c = 0; c < tc.out_ch; ++c) {
+      for (int r = 0; r < out_h; ++r) {
+        for (int col = 0; col < out_w; ++col) {
+          const float v_sep = sep_ptrs[c][r * tc.out_stride + col];
+          const float v_ref = ref_ptrs[c][r * tc.out_stride + col];
+          const float v_tst = tst_ptrs[c][r * tc.out_stride + col];
+          ASSERT_EQ(v_sep, v_ref);
+          const float tol =
+              CNN_CONVOLVE_PIXELWISE_FLOAT_TOL * AOMMAX(1.0f, fabsf(v_ref));
+          ASSERT_NEAR(v_ref, v_tst, tol)
+              << "w=" << tc.in_w << " c=" << c << " r=" << r << " col=" << col;
+          ASSERT_GE(v_tst, 0.0f);
+        }
+        for (int col = out_w; col < tc.out_stride; ++col) {
+          ASSERT_EQ(ref_ptrs[c][r * tc.out_stride + col], kSentinel);
+          ASSERT_EQ(tst_ptrs[c][r * tc.out_stride + col], kSentinel);
+        }
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    C, CNNConvolveReluTest,
+    ::testing::Values(CNNConvolveReluTestFuncs(
+        &av1_cnn_convolve_no_maxpool_padding_valid_relu_c,
+        &av1_cnn_convolve_no_maxpool_padding_valid_relu_c)));
+
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, CNNConvolveReluTest,
+    ::testing::Values(CNNConvolveReluTestFuncs(
+        &av1_cnn_convolve_no_maxpool_padding_valid_relu_c,
+        &av1_cnn_convolve_no_maxpool_padding_valid_relu_avx2)));
+#endif  // HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+
+using CNNU8ToF32Func = void (*)(const uint8_t *src, int src_stride, float *dst,
+                                int dst_stride, int width, int height);
+using CNNU8ToF32TestFuncs = libaom_test::FuncParam<CNNU8ToF32Func>;
+
+class CNNU8ToF32Test : public ::testing::TestWithParam<CNNU8ToF32TestFuncs> {
+ protected:
+  void SetUp() override { params_ = GetParam(); }
+
+  CNNU8ToF32TestFuncs params_;
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CNNU8ToF32Test);
+
+TEST_P(CNNU8ToF32Test, CheckBitExact) {
+  libaom_test::ACMRandom rng(libaom_test::ACMRandom::DeterministicSeed());
+  struct Case {
+    int width, height, src_stride, dst_stride, src_offset;
+  };
+  const Case kCases[] = {
+    { 1, 3, 4, 4, 1 },    { 7, 4, 11, 9, 3 },    { 8, 4, 8, 8, 0 },
+    { 13, 5, 19, 17, 5 }, { 16, 16, 23, 20, 7 }, { 65, 8, 72, 68, 1 },
+  };
+  const float kSentinel = -77.5f;
+  for (const Case &tc : kCases) {
+    std::vector<uint8_t> src(tc.src_offset + tc.height * tc.src_stride + 16);
+    for (int i = 0; i < tc.height; ++i) {
+      for (int j = 0; j < tc.width; ++j) {
+        const int idx = tc.src_offset + i * tc.src_stride + j;
+        src[idx] = (uint8_t)((i == 0 && j < 256) ? (j * 17) : rng.Rand8());
+      }
+    }
+    if (tc.width >= 16 && tc.height >= 16) {
+      for (int v = 0; v < 256; ++v) {
+        const int r = v / 16;
+        const int c = v % 16;
+        src[tc.src_offset + r * tc.src_stride + c] = (uint8_t)v;
+      }
+    }
+    std::vector<float> ref(tc.height * tc.dst_stride + 8, kSentinel);
+    std::vector<float> dst(tc.height * tc.dst_stride + 8, kSentinel);
+    params_.ref_func(src.data() + tc.src_offset, tc.src_stride, ref.data(),
+                     tc.dst_stride, tc.width, tc.height);
+    params_.tst_func(src.data() + tc.src_offset, tc.src_stride, dst.data(),
+                     tc.dst_stride, tc.width, tc.height);
+    for (int i = 0; i < tc.height; ++i) {
+      for (int j = 0; j < tc.width; ++j) {
+        const float expected =
+            (float)src[tc.src_offset + i * tc.src_stride + j] / 255.0f;
+        uint32_t b_exp, b_ref, b_tst;
+        memcpy(&b_exp, &expected, sizeof(b_exp));
+        memcpy(&b_ref, &ref[i * tc.dst_stride + j], sizeof(b_ref));
+        memcpy(&b_tst, &dst[i * tc.dst_stride + j], sizeof(b_tst));
+        ASSERT_EQ(b_exp, b_ref) << "w=" << tc.width << " i=" << i << " j=" << j;
+        ASSERT_EQ(b_exp, b_tst) << "w=" << tc.width << " i=" << i << " j=" << j;
+      }
+      for (int j = tc.width; j < tc.dst_stride; ++j) {
+        ASSERT_EQ(ref[i * tc.dst_stride + j], kSentinel);
+        ASSERT_EQ(dst[i * tc.dst_stride + j], kSentinel);
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    C, CNNU8ToF32Test,
+    ::testing::Values(CNNU8ToF32TestFuncs(&av1_cnn_u8_to_f32_255_c,
+                                          &av1_cnn_u8_to_f32_255_c)));
+
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, CNNU8ToF32Test,
+    ::testing::Values(CNNU8ToF32TestFuncs(&av1_cnn_u8_to_f32_255_c,
+                                          &av1_cnn_u8_to_f32_255_avx2)));
+#endif  // HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
 
 }  // namespace

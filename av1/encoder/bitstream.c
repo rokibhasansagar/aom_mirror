@@ -4444,7 +4444,7 @@ static int calc_pack_bs_mt_workers(const TileDataEnc *tile_data, int num_tiles,
   uint64_t frame_abs_sum_level = 0;
 
   for (int idx = 0; idx < num_tiles; idx++)
-    frame_abs_sum_level += tile_data[idx].abs_sum_level;
+    frame_abs_sum_level += av1_tile_abs_sum_load(&tile_data[idx]);
 
   int ideal_num_workers = 1;
   const float job_disp_time_const = (float)num_tiles * JOB_DISP_TIME_OH_CONST;

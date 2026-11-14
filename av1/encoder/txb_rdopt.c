@@ -1304,14 +1304,14 @@ static inline int64_t get_txb_rdmult_mbmi(
     const struct AV1_COMP *cpi, const MACROBLOCK *x, const MACROBLOCKD *xd,
     const MB_MODE_INFO *mbmi, int is_inter, int plane, PLANE_TYPE plane_type,
     int sharpness, int *is_noise_pattern_out) {
-  const int (*trellis_rd_mult)[2] = cpi->sf.tx_sf.use_chroma_trellis_rd_mult
-                                        ? plane_rd_mult_chroma
-                                        : plane_rd_mult;
-  const int base_mult = trellis_rd_mult[is_inter][plane_type];
-  const int is_iq_tune = (cpi->oxcf.tune_cfg.tuning == AOM_TUNE_IQ ||
-                          cpi->oxcf.tune_cfg.tuning == AOM_TUNE_SSIMULACRA2);
 #if CONFIG_AV1_HIGHBITDEPTH
   if (UNLIKELY(xd->bd > 8)) {
+    const int (*trellis_rd_mult)[2] = cpi->sf.tx_sf.use_chroma_trellis_rd_mult
+                                          ? plane_rd_mult_chroma
+                                          : plane_rd_mult;
+    const int base_mult = trellis_rd_mult[is_inter][plane_type];
+    const int is_iq_tune = (cpi->oxcf.tune_cfg.tuning == AOM_TUNE_IQ ||
+                            cpi->oxcf.tune_cfg.tuning == AOM_TUNE_SSIMULACRA2);
     return get_txb_rdmult_hbd(x, xd, mbmi, plane, sharpness, base_mult,
                               is_iq_tune, is_noise_pattern_out);
   }
@@ -1321,8 +1321,7 @@ static inline int64_t get_txb_rdmult_mbmi(
   (void)plane;
 #endif
   if (is_noise_pattern_out != NULL) *is_noise_pattern_out = 0;
-  const int64_t num = (int64_t)x->rdmult * (8 - sharpness) * base_mult;
-  return is_iq_tune ? ROUND_POWER_OF_TWO(num, 7) : ROUND_POWER_OF_TWO(num, 5);
+  return av1_get_txb_rdmult_lbd(cpi, x, is_inter, plane_type, sharpness);
 }
 
 static AOM_FORCE_INLINE int get_init_levels_width_2d(int width, int bhl,
@@ -1338,7 +1337,8 @@ __attribute__((noinline))
 int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
                            int block, TX_SIZE tx_size, TX_TYPE tx_type,
                            const TXB_CTX *const txb_ctx, int *rate_cost,
-                           int sharpness, int adj_ceil) {
+                           int sharpness, int adj_ceil, int64_t pre_rdmult,
+                           int pre_tx_type_cost) {
   MACROBLOCKD *const xd = &x->e_mbd;
   const struct macroblock_plane *p = &x->plane[plane];
   int eob = p->eobs[block];
@@ -1359,8 +1359,10 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   }
   int is_noise_pattern = 0;
   const int64_t rdmult =
-      get_txb_rdmult_mbmi(cpi, x, xd, mbmi, is_inter, plane, plane_type,
-                          sharpness, &is_noise_pattern);
+      LIKELY(pre_rdmult >= 0)
+          ? pre_rdmult
+          : get_txb_rdmult_mbmi(cpi, x, xd, mbmi, is_inter, plane, plane_type,
+                                sharpness, &is_noise_pattern);
   const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
   const int shift = av1_get_tx_scale(tx_size);
   const int16_t *const dequant = p->dequant_QTX;
@@ -1618,10 +1620,16 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
     p->txb_entropy_ctx[block] =
         (uint8_t)(AOMMIN(cul_level, COEFF_CONTEXT_MASK) | dc_sign);
   add_non_skip_total_cost:
-    accu_rate +=
-        txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0] +
-        get_tx_type_cost_mbmi(x, xd, mbmi, is_inter, plane, tx_size, tx_type,
-                              cpi->common.features.reduced_tx_set_used);
+    {
+      const int tx_type_cost =
+          LIKELY(pre_tx_type_cost >= 0)
+              ? pre_tx_type_cost
+              : get_tx_type_cost_mbmi(x, xd, mbmi, is_inter, plane, tx_size,
+                                      tx_type,
+                                      cpi->common.features.reduced_tx_set_used);
+      accu_rate +=
+          txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][0] + tx_type_cost;
+    }
   }
 
   *rate_cost = accu_rate;
@@ -1637,7 +1645,8 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   assert(eob > 0);
   if (eob > 1) {
     return av1_optimize_txb_multi(cpi, x, plane, block, tx_size, tx_type,
-                                  txb_ctx, rate_cost, sharpness, INT_MAX);
+                                  txb_ctx, rate_cost, sharpness, INT_MAX, -1,
+                                  -1);
   }
 
   MACROBLOCKD *const xd = &x->e_mbd;
