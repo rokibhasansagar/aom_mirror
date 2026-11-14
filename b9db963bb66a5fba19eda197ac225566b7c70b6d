@@ -16,6 +16,41 @@
       "message": "Should this be 578206319?",
       "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e30e7f99_53471648",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 4
+      },
+      "lineNbr": 20,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-14T03:32:47Z",
+      "side": 1,
+      "message": "\u003e Should this be 578206319?\n\nOr maybe include that if the other bug is relevant.",
+      "parentUuid": "d66b51e8_a7a1337d",
+      "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "98955d0f_708f0eb8",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 4
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-14T03:32:47Z",
+      "side": 1,
+      "message": "What will be the process for maintaining and updating these? I suppose we expect them to be relatively stable with only minor hand edits if needed?",
+      "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
