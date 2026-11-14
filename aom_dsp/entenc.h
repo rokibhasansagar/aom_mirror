@@ -19,10 +19,6 @@
 extern "C" {
 #endif
 
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility push(hidden)
-#endif
-
 typedef uint64_t od_ec_enc_window;
 
 typedef struct od_ec_enc od_ec_enc;
@@ -36,6 +32,10 @@ typedef struct od_ec_enc od_ec_enc;
 #endif
 #define OD_LOG2(x) (M_LOG2E * log(x))
 #endif  // OD_MEASURE_EC_OVERHEAD
+
+#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
+#pragma GCC visibility push(hidden)
+#endif
 
 /*The entropy encoder context.*/
 struct od_ec_enc {
