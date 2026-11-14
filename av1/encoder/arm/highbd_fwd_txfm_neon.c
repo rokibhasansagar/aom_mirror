@@ -12,6 +12,7 @@
 #include <arm_neon.h>
 #include <assert.h>
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/arm/transpose_neon.h"
 #include "aom_dsp/txfm_common.h"
 #include "aom_ports/mem.h"
@@ -2188,9 +2189,13 @@ static const fwd_transform_1d_row_many_neon
       NULL                                    // H_FLIPADST
     };
 
-void av1_fwd_txfm2d_16x8_neon(const int16_t *input, int32_t *coeff, int stride,
-                              TX_TYPE tx_type, int bd) {
-  (void)bd;
+// Keep the non-DCT indirect-call table dispatch and flip/transpose stack
+// buffers out of the inlined DCT_DCT fast path.
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_16x8_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm8_xn_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2219,9 +2224,35 @@ void av1_fwd_txfm2d_16x8_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf1, coeff, bit, /*howmany=*/2, /*hm_stride=*/16, /*stride=*/8);
 }
 
-void av1_fwd_txfm2d_8x16_neon(const int16_t *input, int32_t *coeff, int stride,
+void av1_fwd_txfm2d_16x8_neon(const int16_t *input, int32_t *coeff, int stride,
                               TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bit = av1_fwd_cos_bit_col[2][1];
+    int32x4_t buf1[32];
+    for (int j = 0; j < 4; ++j) {
+      int32x4_t col[8];
+      load_buffer_4x8(input + 4 * j, col, stride, 0);
+      highbd_fdct8_x4_neon(col, col, bit);
+      shift_right_2_round_s32_x4(col, col, 8);
+      transpose_arrays_s32_4x4(col, buf1 + 4 * j);
+      transpose_arrays_s32_4x4(col + 4, buf1 + 16 + 4 * j);
+    }
+    for (int i = 0; i < 2; ++i) {
+      highbd_fdct16_x4_neon(buf1 + 16 * i, buf1 + 16 * i, bit);
+      round_rect_array_s32_neon(buf1 + 16 * i, buf1 + 16 * i, 16);
+      store_buffer_16x4(buf1 + 16 * i, coeff + 4 * i, /*stride=*/8);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_16x8_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_8x16_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm16_xn_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2250,10 +2281,38 @@ void av1_fwd_txfm2d_8x16_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf1, coeff, bit, /*howmany=*/4, /*hm_stride=*/8, /*stride=*/16);
 }
 
-#if !CONFIG_REALTIME_ONLY
-void av1_fwd_txfm2d_4x16_neon(const int16_t *input, int32_t *coeff, int stride,
+void av1_fwd_txfm2d_8x16_neon(const int16_t *input, int32_t *coeff, int stride,
                               TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bit = av1_fwd_cos_bit_col[1][2];
+    int32x4_t col[16];
+    int32x4_t buf1[32];
+    for (int j = 0; j < 2; ++j) {
+      load_buffer_4x16(input + 4 * j, col, stride, 0);
+      highbd_fdct16_x4_neon(col, col, bit);
+      shift_right_2_round_s32_x4(col, col, 16);
+      for (int i = 0; i < 4; ++i) {
+        transpose_arrays_s32_4x4(col + 4 * i, buf1 + 8 * i + 4 * j);
+      }
+    }
+    for (int i = 0; i < 4; ++i) {
+      int32x4_t row[8];
+      highbd_fdct8_x4_neon(buf1 + 8 * i, row, bit);
+      round_rect_array_s32_neon(row, row, 8);
+      store_buffer_8x4(row, coeff + 4 * i, /*stride=*/16);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_8x16_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+#if !CONFIG_REALTIME_ONLY
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_4x16_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   int bitcol = av1_fwd_cos_bit_col[0][2];
   int bitrow = av1_fwd_cos_bit_row[0][2];
   const fwd_transform_1d_col_many_neon col_txfm =
@@ -2282,11 +2341,36 @@ void av1_fwd_txfm2d_4x16_neon(const int16_t *input, int32_t *coeff, int stride,
   // Row-wise transform.
   row_txfm(buf1, coeff, bitrow, /*howmany=*/4, /*hm_stride=*/4, /*stride=*/16);
 }
-#endif
 
-void av1_fwd_txfm2d_16x4_neon(const int16_t *input, int32_t *coeff, int stride,
+void av1_fwd_txfm2d_4x16_neon(const int16_t *input, int32_t *coeff, int stride,
                               TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[0][2];
+    const int bitrow = av1_fwd_cos_bit_row[0][2];
+    int32x4_t col[16];
+    load_buffer_4x16(input, col, stride, 0);
+    highbd_fdct16_x4_neon(col, col, bitcol);
+    shift_right_1_round_s32_x4(col, col, 16);
+
+    int32x4_t buf1[16];
+    transpose_arrays_s32_4x16(col, buf1);
+    for (int i = 0; i < 4; ++i) {
+      int32x4_t row[4];
+      highbd_fdct4_x4_neon(buf1 + 4 * i, row, bitrow);
+      store_buffer_4x4(row, coeff + 4 * i, /*stride=*/16);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_4x16_non_dct_neon(input, coeff, stride, tx_type);
+}
+#endif
+
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_16x4_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   int bitcol = av1_fwd_cos_bit_col[2][0];
   int bitrow = av1_fwd_cos_bit_row[2][0];
   const fwd_transform_1d_col_many_neon col_txfm =
@@ -2314,9 +2398,32 @@ void av1_fwd_txfm2d_16x4_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf0, coeff, bitrow, /*stride=*/4);
 }
 
-void av1_fwd_txfm2d_16x32_neon(const int16_t *input, int32_t *coeff, int stride,
-                               TX_TYPE tx_type, int bd) {
+void av1_fwd_txfm2d_16x4_neon(const int16_t *input, int32_t *coeff, int stride,
+                              TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[2][0];
+    const int bitrow = av1_fwd_cos_bit_row[2][0];
+    int32x4_t buf[16];
+    for (int j = 0; j < 4; ++j) {
+      int32x4_t col[4];
+      load_buffer_4x4(input + 4 * j, col, stride, 0);
+      highbd_fdct4_x4_neon(col, col, bitcol);
+      shift_right_1_round_s32_x4(col, col, 4);
+      transpose_arrays_s32_4x4(col, buf + 4 * j);
+    }
+    highbd_fdct16_x4_neon(buf, buf, bitrow);
+    store_buffer_16x4(buf, coeff, /*stride=*/4);
+    return;
+  }
+  av1_fwd_txfm2d_16x4_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_16x32_non_dct_neon(const int16_t *input,
+                                                           int32_t *coeff,
+                                                           int stride,
+                                                           TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm32_x4_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2335,6 +2442,32 @@ void av1_fwd_txfm2d_16x32_neon(const int16_t *input, int32_t *coeff, int stride,
 
   // Row-wise transform.
   row_txfm(buf1, coeff, bitrow, /*howmany=*/8, /*hm_stride=*/16, /*stride=*/32);
+}
+
+void av1_fwd_txfm2d_16x32_neon(const int16_t *input, int32_t *coeff, int stride,
+                               TX_TYPE tx_type, int bd) {
+  (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[2][3];
+    const int bitrow = av1_fwd_cos_bit_row[2][3];
+    int32x4_t col[32];
+    int32x4_t buf1[128];
+    for (int j = 0; j < 4; ++j) {
+      load_buffer_4x32(input + 4 * j, col, stride, 0);
+      highbd_fdct32_x4_neon(col, col, bitcol);
+      shift_right_4_round_s32_x4(col, col, 32);
+      for (int i = 0; i < 8; ++i) {
+        transpose_arrays_s32_4x4(col + 4 * i, buf1 + 16 * i + 4 * j);
+      }
+    }
+    for (int i = 0; i < 8; ++i) {
+      highbd_fdct16_x4_neon(buf1 + 16 * i, buf1 + 16 * i, bitrow);
+      round_rect_array_s32_neon(buf1 + 16 * i, buf1 + 16 * i, 16);
+      store_buffer_16x4(buf1 + 16 * i, coeff + 4 * i, /*stride=*/32);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_16x32_non_dct_neon(input, coeff, stride, tx_type);
 }
 
 void av1_fwd_txfm2d_32x64_neon(const int16_t *input, int32_t *coeff, int stride,
@@ -2389,9 +2522,11 @@ void av1_fwd_txfm2d_64x32_neon(const int16_t *input, int32_t *coeff, int stride,
   store_buffer_64x32(buf1, coeff, /*stride=*/32);
 }
 
-void av1_fwd_txfm2d_32x16_neon(const int16_t *input, int32_t *coeff, int stride,
-                               TX_TYPE tx_type, int bd) {
-  (void)bd;
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_32x16_non_dct_neon(const int16_t *input,
+                                                           int32_t *coeff,
+                                                           int stride,
+                                                           TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm16_xn_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2412,10 +2547,38 @@ void av1_fwd_txfm2d_32x16_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf1, coeff, bitrow, /*howmany=*/4, /*hm_stride=*/32, /*stride=*/16);
 }
 
-#if !CONFIG_REALTIME_ONLY
-void av1_fwd_txfm2d_8x32_neon(const int16_t *input, int32_t *coeff, int stride,
-                              TX_TYPE tx_type, int bd) {
+void av1_fwd_txfm2d_32x16_neon(const int16_t *input, int32_t *coeff, int stride,
+                               TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[3][2];
+    const int bitrow = av1_fwd_cos_bit_row[3][2];
+    int32x4_t col[16];
+    int32x4_t buf1[128];
+    for (int j = 0; j < 8; ++j) {
+      load_buffer_4x16(input + 4 * j, col, stride, 0);
+      highbd_fdct16_x4_neon(col, col, bitcol);
+      shift_right_4_round_s32_x4(col, col, 16);
+      for (int i = 0; i < 4; ++i) {
+        transpose_arrays_s32_4x4(col + 4 * i, buf1 + 32 * i + 4 * j);
+      }
+    }
+    for (int i = 0; i < 4; ++i) {
+      highbd_fdct32_x4_neon(buf1 + 32 * i, buf1 + 32 * i, bitrow);
+      round_rect_array_s32_neon(buf1 + 32 * i, buf1 + 32 * i, 32);
+      store_buffer_32x4(buf1 + 32 * i, coeff + 4 * i, /*stride=*/16);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_32x16_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+#if !CONFIG_REALTIME_ONLY
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_8x32_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm32_x4_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2436,9 +2599,37 @@ void av1_fwd_txfm2d_8x32_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf1, coeff, bitrow, /*howmany=*/8, /*hm_stride=*/8, /*stride=*/32);
 }
 
-void av1_fwd_txfm2d_32x8_neon(const int16_t *input, int32_t *coeff, int stride,
+void av1_fwd_txfm2d_8x32_neon(const int16_t *input, int32_t *coeff, int stride,
                               TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[1][3];
+    const int bitrow = av1_fwd_cos_bit_row[1][3];
+    int32x4_t col[32];
+    int32x4_t buf1[64];
+    for (int j = 0; j < 2; ++j) {
+      load_buffer_4x32(input + 4 * j, col, stride, 0);
+      highbd_fdct32_x4_neon(col, col, bitcol);
+      shift_right_2_round_s32_x4(col, col, 32);
+      for (int i = 0; i < 8; ++i) {
+        transpose_arrays_s32_4x4(col + 4 * i, buf1 + 8 * i + 4 * j);
+      }
+    }
+    for (int i = 0; i < 8; ++i) {
+      int32x4_t row[8];
+      highbd_fdct8_x4_neon(buf1 + 8 * i, row, bitrow);
+      store_buffer_8x4(row, coeff + 4 * i, /*stride=*/32);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_8x32_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_32x8_non_dct_neon(const int16_t *input,
+                                                          int32_t *coeff,
+                                                          int stride,
+                                                          TX_TYPE tx_type) {
   const fwd_transform_1d_col_many_neon col_txfm =
       col_highbd_txfm8_xn_arr[tx_type];
   const fwd_transform_1d_row_many_neon row_txfm =
@@ -2458,11 +2649,37 @@ void av1_fwd_txfm2d_32x8_neon(const int16_t *input, int32_t *coeff, int stride,
   // Row-wise transform.
   row_txfm(buf1, coeff, bitrow, /*howmany=*/2, /*hm_stride=*/32, /*stride=*/8);
 }
+
+void av1_fwd_txfm2d_32x8_neon(const int16_t *input, int32_t *coeff, int stride,
+                              TX_TYPE tx_type, int bd) {
+  (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[3][1];
+    const int bitrow = av1_fwd_cos_bit_row[3][1];
+    int32x4_t buf1[64];
+    for (int j = 0; j < 8; ++j) {
+      int32x4_t col[8];
+      load_buffer_4x8(input + 4 * j, col, stride, 0);
+      highbd_fdct8_x4_neon(col, col, bitcol);
+      shift_right_2_round_s32_x4(col, col, 8);
+      transpose_arrays_s32_4x4(col, buf1 + 4 * j);
+      transpose_arrays_s32_4x4(col + 4, buf1 + 32 + 4 * j);
+    }
+    for (int i = 0; i < 2; ++i) {
+      highbd_fdct32_x4_neon(buf1 + 32 * i, buf1 + 32 * i, bitrow);
+      store_buffer_32x4(buf1 + 32 * i, coeff + 4 * i, /*stride=*/8);
+    }
+    return;
+  }
+  av1_fwd_txfm2d_32x8_non_dct_neon(input, coeff, stride, tx_type);
+}
 #endif
 
-void av1_fwd_txfm2d_4x8_neon(const int16_t *input, int32_t *coeff, int stride,
-                             TX_TYPE tx_type, int bd) {
-  (void)bd;
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_4x8_non_dct_neon(const int16_t *input,
+                                                         int32_t *coeff,
+                                                         int stride,
+                                                         TX_TYPE tx_type) {
   int bitcol = av1_fwd_cos_bit_col[0][1];
   int bitrow = av1_fwd_cos_bit_row[0][1];
   const fwd_transform_1d_col_neon col_txfm = col_highbd_txfm8_x4_arr[tx_type];
@@ -2485,9 +2702,31 @@ void av1_fwd_txfm2d_4x8_neon(const int16_t *input, int32_t *coeff, int stride,
   row_txfm(buf1, coeff, bitrow, /*howmany=*/2, /*hm_stride=*/4, /*stride=*/8);
 }
 
-void av1_fwd_txfm2d_8x4_neon(const int16_t *input, int32_t *coeff, int stride,
+void av1_fwd_txfm2d_4x8_neon(const int16_t *input, int32_t *coeff, int stride,
                              TX_TYPE tx_type, int bd) {
   (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[0][1];
+    const int bitrow = av1_fwd_cos_bit_row[0][1];
+    int32x4_t buf0[8];
+    highbd_fdct8_col_neon(input, buf0, stride, bitcol, /*lr_flip=*/0);
+    shift_right_1_round_s32_x4(buf0, buf0, 8);
+
+    int32x4_t buf1[8];
+    transpose_arrays_s32_4x8(buf0, buf1);
+
+    highbd_fdct4_row_rect_many_neon(buf1, coeff, bitrow, /*howmany=*/2,
+                                    /*hm_stride=*/4, /*stride=*/8);
+    return;
+  }
+  av1_fwd_txfm2d_4x8_non_dct_neon(input, coeff, stride, tx_type);
+}
+
+// Avoid inlining the cold non-DCT_DCT switch into the hot DCT_DCT caller.
+static AOM_NOINLINE void av1_fwd_txfm2d_8x4_non_dct_neon(const int16_t *input,
+                                                         int32_t *coeff,
+                                                         int stride,
+                                                         TX_TYPE tx_type) {
   const int bitcol = av1_fwd_cos_bit_col[1][0];
   const int bitrow = av1_fwd_cos_bit_row[1][0];
   const fwd_transform_1d_col_many_neon col_txfm =
@@ -2515,6 +2754,26 @@ void av1_fwd_txfm2d_8x4_neon(const int16_t *input, int32_t *coeff, int stride,
 
   // Row-wise transform.
   row_txfm(buf1, coeff, bitrow, /*stride=*/4);
+}
+
+void av1_fwd_txfm2d_8x4_neon(const int16_t *input, int32_t *coeff, int stride,
+                             TX_TYPE tx_type, int bd) {
+  (void)bd;
+  if (LIKELY(tx_type == DCT_DCT)) {
+    const int bitcol = av1_fwd_cos_bit_col[1][0];
+    const int bitrow = av1_fwd_cos_bit_row[1][0];
+    int32x4_t buf0[8];
+    highbd_fdct4_col_many_neon(input, buf0, stride, bitcol, /*lr_flip=*/0,
+                               /*howmany=*/2, /*hm_stride=*/4);
+    shift_right_1_round_s32_x4(buf0, buf0, 8);
+
+    int32x4_t buf1[8];
+    transpose_arrays_s32_8x4(buf0, buf1);
+
+    highbd_fdct8_row_rect_neon(buf1, coeff, bitrow, /*stride=*/4);
+    return;
+  }
+  av1_fwd_txfm2d_8x4_non_dct_neon(input, coeff, stride, tx_type);
 }
 
 #if !CONFIG_REALTIME_ONLY
