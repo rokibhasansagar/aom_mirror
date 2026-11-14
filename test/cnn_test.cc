@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -22,6 +23,7 @@
 #include "av1/encoder/partition_cnn_weights.h"
 #include "test/acm_random.h"
 #include "test/function_equivalence_test.h"
+#include "test/register_state_check.h"
 #include "test/util.h"
 
 #define SQR(x) ((x) * (x))
@@ -2656,6 +2658,67 @@ INSTANTIATE_TEST_SUITE_P(NEON, CNNConvolveTest,
                          ::testing::Values(CNNConvolveTestFuncs(
                              &av1_cnn_convolve_no_maxpool_padding_valid_c,
                              &av1_cnn_convolve_no_maxpool_padding_valid_neon)));
+
+TEST(CNNElemwiseTest, CNNAddNEON) {
+  libaom_test::ACMRandom rnd(libaom_test::ACMRandom::DeterministicSeed());
+  const int dims[][3] = { { 1, 1, 1 },    { 3, 5, 5 },   { 8, 8, 8 },
+                          { 16, 16, 16 }, { 17, 5, 24 }, { 65, 65, 68 } };
+  for (const auto &d : dims) {
+    const int w = d[0], h = d[1], stride = d[2];
+    const int ch = 4;
+    std::vector<float> buf_ref(ch * h * stride);
+    std::vector<float> buf_mod(ch * h * stride);
+    std::vector<float> buf_add(ch * h * stride);
+    for (size_t i = 0; i < buf_ref.size(); ++i) {
+      buf_ref[i] = ((float)rnd.Rand31() - (1 << 30)) / (1u << 28);
+      buf_mod[i] = buf_ref[i];
+      buf_add[i] = ((float)rnd.Rand31() - (1 << 30)) / (1u << 28);
+    }
+    float *out_ref[4], *out_mod[4];
+    const float *add_ptrs[4];
+    for (int c = 0; c < ch; ++c) {
+      out_ref[c] = buf_ref.data() + c * h * stride;
+      out_mod[c] = buf_mod.data() + c * h * stride;
+      add_ptrs[c] = buf_add.data() + c * h * stride;
+    }
+    av1_cnn_add_c(out_ref, ch, w, h, stride, add_ptrs);
+    API_REGISTER_STATE_CHECK(
+        av1_cnn_add_neon(out_mod, ch, w, h, stride, add_ptrs));
+    for (size_t i = 0; i < buf_ref.size(); ++i) {
+      EXPECT_EQ(buf_ref[i], buf_mod[i]);
+    }
+  }
+}
+
+TEST(CNNElemwiseTest, CNNActivateNEON) {
+  libaom_test::ACMRandom rnd(libaom_test::ACMRandom::DeterministicSeed());
+  const int dims[][3] = { { 1, 1, 1 },    { 3, 5, 5 },   { 8, 8, 8 },
+                          { 16, 16, 16 }, { 17, 5, 24 }, { 65, 65, 68 } };
+  const ACTIVATION acts[] = { NONE, RELU, SOFTSIGN };
+  for (const auto act : acts) {
+    for (const auto &d : dims) {
+      const int w = d[0], h = d[1], stride = d[2];
+      const int ch = 4;
+      std::vector<float> buf_ref(ch * h * stride);
+      std::vector<float> buf_mod(ch * h * stride);
+      for (size_t i = 0; i < buf_ref.size(); ++i) {
+        buf_ref[i] = ((float)rnd.Rand31() - (1 << 30)) / (1u << 28);
+        buf_mod[i] = buf_ref[i];
+      }
+      float *out_ref[4], *out_mod[4];
+      for (int c = 0; c < ch; ++c) {
+        out_ref[c] = buf_ref.data() + c * h * stride;
+        out_mod[c] = buf_mod.data() + c * h * stride;
+      }
+      av1_cnn_activate_c(out_ref, ch, w, h, stride, act);
+      API_REGISTER_STATE_CHECK(
+          av1_cnn_activate_neon(out_mod, ch, w, h, stride, act));
+      for (size_t i = 0; i < buf_ref.size(); ++i) {
+        EXPECT_EQ(buf_ref[i], buf_mod[i]);
+      }
+    }
+  }
+}
 #endif
 
 }  // namespace
