@@ -9,12 +9,18 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include "config/aom_config.h"
+
 #include "av1/encoder/txb_rdopt.h"
 #include "av1/encoder/txb_rdopt_utils.h"
 #include "av1/encoder/rdopt_utils.h"
 
 #include "aom_ports/mem.h"
 #include "av1/common/idct.h"
+
+#if HAVE_SSE2 && (defined(__GNUC__) || defined(__clang__)) && defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 static AOM_FORCE_INLINE int get_br_cost_fast(tran_low_t level,
                                              const int *coeff_lps) {
@@ -342,6 +348,31 @@ static AOM_FORCE_INLINE int get_br_ctx_simple_fast(const uint8_t *const levels,
   return mag + ((c < stride - TX_PAD_HOR) ? 7 : 14);
 }
 
+// Split form of get_br_ctx_simple_fast(): returns mag and sets *off so that
+// mag + *off == get_br_ctx_simple_fast().
+static AOM_FORCE_INLINE intptr_t
+get_br_mag_simple_fast(const uint8_t *const levels, intptr_t c, int bhl,
+                       intptr_t stride, TX_CLASS tx_class, int *off) {
+  const intptr_t col = c >> bhl;
+  const uint8_t *lv = levels + c + (col << TX_PAD_HOR_LOG2);
+  if (LIKELY(tx_class == TX_CLASS_2D)) {
+    *off = ((c & ~(stride - (TX_PAD_HOR - 1))) == 0) ? 7 : 14;
+    return AOMMIN(((intptr_t)lv[1] + lv[stride] + lv[stride + 1] + 1) >> 1, 6);
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  __asm__ volatile("" : "+r"(lv));
+#endif
+  if (tx_class == TX_CLASS_VERT) {
+    *off = ((c & (stride - (TX_PAD_HOR + 1))) == 0) ? 7 : 14;
+    return AOMMIN(((intptr_t)lv[1] + lv[2] + lv[stride] + 1) >> 1, 6);
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  __asm__ volatile("" : "+r"(lv));
+#endif
+  *off = (c < stride - TX_PAD_HOR) ? 7 : 14;
+  return AOMMIN(((intptr_t)lv[1] + lv[stride] + lv[stride * 2] + 1) >> 1, 6);
+}
+
 static AOM_FORCE_INLINE uint64_t pack_rate_cul(int rate, tran_low_t abs_val) {
   const unsigned int capped = (unsigned int)AOMMIN(abs_val, COEFF_CONTEXT_MASK);
   return (uint64_t)(uint32_t)rate | ((uint64_t)capped << 32);
@@ -483,12 +514,21 @@ static uint64_t update_coeff_simple_gt1_try_lower(
   assert(abs_qc < 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE);
   const int c3 = bc4[3];
   const int c2_rel = bc4[2] - c3;
-  const int br_ctx = get_br_ctx_simple_fast(
-      ctx->levels, ci, ctx->bhl, ctx->stride, (TX_CLASS)ctx->tx_class);
-  const int *const lps_flat = ctx->txb_costs->lps_cost[br_ctx];
+  // br_ctx = mag + off. Fold off and the lps index into the row pointers
+  // off the critical path so that only mag -> load remains serial.
+  int off;
+  const intptr_t mag = get_br_mag_simple_fast(
+      ctx->levels, ci, ctx->bhl, ctx->stride, (TX_CLASS)ctx->tx_class, &off);
   const unsigned int idx = abs_qc - (1 + NUM_BASE_LEVELS);
-  const int lps_cur = lps_flat[idx];
-  const int lps_prev = lps_flat[idx - (idx != 0)];
+  const int *const lps_base = (const int *)ctx->txb_costs->lps_cost;
+  const intptr_t row_len = (intptr_t)(sizeof(ctx->txb_costs->lps_cost[0]) /
+                                      sizeof(ctx->txb_costs->lps_cost[0][0]));
+  const intptr_t row_off = (intptr_t)off * row_len;
+  const int *const p_cur = lps_base + row_off + idx;
+  const int *const p_prev = lps_base + row_off + (idx - (idx != 0));
+  const intptr_t mag_off = mag * row_len;
+  const int lps_cur = p_cur[mag_off];
+  const int lps_prev = p_prev[mag_off];
   const int prev_rel = (abs_qc == 3) ? c2_rel : lps_prev;
   const int rate_diff = lps_cur - prev_rel;
   const int rate = c3 + lps_cur;
@@ -1036,23 +1076,19 @@ static AOM_FORCE_INLINE void update_coeff_eob_facade(
     const int16_t *scan_p = scan + s;
     const int16_t *const p1_end = scan + min_s_phase1;
     if (scan_p >= p1_end) {
-      int64_t local_dist = 0;
-      int need_last_dist = 1;
-      do {
-        intptr_t ci;
-        tran_low_t qc;
-        for (;;) {
-          ci = *scan_p;
-          qc = local_qcoeff[ci];
-          if (qc != 0) break;
-          local_rate += local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
-          if (--scan_p < p1_end) goto phase1_done;
-        }
-        if (need_last_dist) {
-          need_last_dist = 0;
-          local_dist = calc_coeff_dist0(ctx->nz_ci[0], ctx->tcoeff,
-                                        ctx->dqcoeff, ctx->qmatrix, ctx->shift);
-        }
+      int64_t local_dist;
+      intptr_t ci;
+      tran_low_t qc;
+      for (;;) {
+        ci = *scan_p;
+        qc = local_qcoeff[ci];
+        if (qc != 0) break;
+        local_rate += local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
+        if (--scan_p < p1_end) goto phase1_done;
+      }
+      local_dist = calc_coeff_dist0(ctx->nz_ci[0], ctx->tcoeff, ctx->dqcoeff,
+                                    ctx->qmatrix, ctx->shift);
+      for (;;) {
         const int cur_s = (int)(scan_p - scan);
         const int coeff_ctx = (uint8_t)cc[ci];
         if (LIKELY((unsigned int)(qc + 1) <= 2)) {
@@ -1082,8 +1118,7 @@ static AOM_FORCE_INLINE void update_coeff_eob_facade(
             ctx->nz_ci[nz_num] = (int)ci;
             ++nz_num;
             local_rate = rate_keep;
-            --scan_p;
-            continue;
+            goto next_phase1;
           }
         }
         ctx->accu_rate = local_rate;
@@ -1092,8 +1127,16 @@ static AOM_FORCE_INLINE void update_coeff_eob_facade(
         local_rate = update_coeff_eob_nz(cur_s, (int)ci, qc, coeff_ctx, ctx);
         local_dist = ctx->accu_dist;
         nz_num = ctx->nz_num;
-        --scan_p;
-      } while (scan_p >= p1_end && nz_num <= max_nz_num);
+      next_phase1:
+        if (--scan_p < p1_end || nz_num > max_nz_num) break;
+        for (;;) {
+          ci = *scan_p;
+          qc = local_qcoeff[ci];
+          if (qc != 0) break;
+          local_rate += local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
+          if (--scan_p < p1_end) goto phase1_done;
+        }
+      }
     }
   phase1_done:;
     const int16_t *const p2_end = scan + 1;
@@ -1204,11 +1247,11 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
           if (--scan_p < scan_end) goto simple_done;
         }
         const int *const bc4 = &local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
-        const unsigned int abs_qc = (unsigned int)abs(qc);
-        if (LIKELY(abs_qc == 2)) {
+        if (LIKELY((unsigned int)(qc + 2) <= 4u)) {
           update_coeff_simple_eq2_qm_acc(ci, bc4, ctx, &local_rate,
                                          &simple_cul);
         } else {
+          const unsigned int abs_qc = (unsigned int)abs(qc);
           const uint64_t packed =
               update_coeff_simple_gt1_try_lower(ci, abs_qc, bc4, ctx);
           local_rate += (int)(uint32_t)packed;
@@ -1232,11 +1275,11 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
           if (--scan_p < scan_end) goto simple_done;
         }
         const int *const bc4 = &local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
-        const unsigned int abs_qc = (unsigned int)abs(qc);
-        if (LIKELY(abs_qc == 2)) {
+        if (LIKELY((unsigned int)(qc + 2) <= 4u)) {
           update_coeff_simple_eq2_noqm_acc(ci, bc4, ctx, &local_rate,
                                            &simple_cul);
         } else {
+          const unsigned int abs_qc = (unsigned int)abs(qc);
           const uint64_t packed =
               update_coeff_simple_gt1_try_lower(ci, abs_qc, bc4, ctx);
           local_rate += (int)(uint32_t)packed;
@@ -1787,6 +1830,129 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   return 1;
 }
 
+#if HAVE_SSE2 && (defined(__GNUC__) || defined(__clang__)) && defined(__SSE2__)
+#define WH_AC_COST_SSE2 1
+__attribute__((noinline)) static int warehouse_br_cost_small(
+    const tran_low_t *const qcoeff, const int16_t *const scan,
+    const uint8_t *const levels, const LV_MAP_COEFF_COST *const coeff_costs,
+    const uint32_t packed, uint16_t br_mask) {
+  const int bhl = (int)((packed >> 22) & 7);
+  const TX_CLASS tx_class = (TX_CLASS)(packed >> 25);
+  const intptr_t stride = (1 << bhl) + TX_PAD_HOR;
+  const int (*lps_cost)[16] = coeff_costs->lps_cost;
+  unsigned int bm = br_mask;
+  int cost = 0;
+  assert(bm != 0);
+  do {
+    const int idx = __builtin_ctz(bm);
+    bm &= bm - 1;
+    const int pos = scan[idx];
+    const tran_low_t level = abs(qcoeff[pos]);
+    const int ctx = get_br_ctx_simple_fast(levels, pos, bhl, stride, tx_class);
+    cost += get_br_cost_fast(level, lps_cost[ctx]);
+  } while (bm);
+  return cost;
+}
+
+// Cost of the AC coefficients at scan indices 1 .. eob - 2 for
+// warehouse_efficients_txb_multi(). Integer sums are order independent, so
+// this builds a per-position (context << 3 | min(level, 3)) index in linear
+// order with SSE2, sums base_cost[ctx][4 + min(level, 3)] branch-free in
+// scan order, and adds the base-range cost for the (rare) positions with
+// level >= 3 from a bitmask. Positions outside 1 .. eob - 2 are masked out
+// via iscan. packed = eob | (n << 11) | (bhl << 22) | (tx_class << 25),
+// where n = init_w * height is the number of linear positions to index.
+__attribute__((noinline)) static int warehouse_ac_cost_sse2(
+    const tran_low_t *const qcoeff, const SCAN_ORDER *const scan_order,
+    const int8_t *const cc, const uint8_t *const levels,
+    const LV_MAP_COEFF_COST *const coeff_costs, const uint32_t packed) {
+  const int eob = (int)(packed & 0x7ff);
+  if (eob <= 10) {
+    const int *const base_cost4 = &coeff_costs->base_cost[0][4];
+    const int16_t *const scan = scan_order->scan;
+    int cost = 0;
+    uint16_t br_mask = 0;
+    for (int i = 1; i <= eob - 2; ++i) {
+      const int pos = scan[i];
+      const unsigned int qc = (unsigned int)abs(qcoeff[pos]);
+      const unsigned int l = qc < 3u ? qc : 3u;
+      cost += base_cost4[((size_t)(uint8_t)cc[pos] << 3) + l];
+      if (UNLIKELY(qc >= 3u)) br_mask |= (uint16_t)(1u << i);
+    }
+    if (UNLIKELY(br_mask != 0)) {
+      cost += warehouse_br_cost_small(qcoeff, scan, levels, coeff_costs, packed,
+                                      br_mask);
+    }
+    return cost;
+  }
+  const TX_CLASS tx_class = (TX_CLASS)(packed >> 25);
+  const int ctx_off = (tx_class == TX_CLASS_2D) ? 0 : SIG_COEF_CONTEXTS_2D;
+  DECLARE_ALIGNED(16, uint8_t, idx[1024]);
+  uint16_t m[64];
+  const int n = (int)((packed >> 11) & 0x7ff);
+  const int bhl = (int)((packed >> 22) & 7);
+  const __m128i three = _mm_set1_epi8(3);
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i hi5 = _mm_set1_epi8((char)0xf8);
+  const __m128i off = _mm_set1_epi8((char)ctx_off);
+  uint64_t summary = 0;
+  for (int i = 0; i < n; i += 16) {
+    const __m128i q0 = _mm_loadu_si128((const __m128i *)(qcoeff + i));
+    const __m128i q1 = _mm_loadu_si128((const __m128i *)(qcoeff + i + 4));
+    const __m128i q2 = _mm_loadu_si128((const __m128i *)(qcoeff + i + 8));
+    const __m128i q3 = _mm_loadu_si128((const __m128i *)(qcoeff + i + 12));
+    __m128i a = _mm_packs_epi32(q0, q1);
+    __m128i b = _mm_packs_epi32(q2, q3);
+    // |x| for x != -32768; -32768 saturates to 0x80 below and still clips
+    // to 3, like av1_txb_init_levels().
+    a = _mm_max_epi16(a, _mm_sub_epi16(zero, a));
+    b = _mm_max_epi16(b, _mm_sub_epi16(zero, b));
+    const __m128i l = _mm_min_epu8(_mm_packs_epi16(a, b), three);
+    const __m128i c =
+        _mm_sub_epi8(_mm_loadu_si128((const __m128i *)(cc + i)), off);
+    const __m128i x = _mm_add_epi8(_mm_and_si128(_mm_slli_epi16(c, 3), hi5), l);
+    _mm_store_si128((__m128i *)(idx + i), x);
+    const int mm = _mm_movemask_epi8(_mm_cmpeq_epi8(l, three));
+    m[i >> 4] = (uint16_t)mm;
+    summary |= (uint64_t)(mm != 0) << (i >> 4);
+  }
+  const int *const base_cost4 = &coeff_costs->base_cost[ctx_off][4];
+  const int16_t *const scan = scan_order->scan;
+  int cost = 0, cost2 = 0;
+  const int16_t *sp = scan + eob - 2;
+  const int16_t *const scan_end = scan + 1;
+  for (; sp >= scan_end + 1; sp -= 2) {
+    cost += base_cost4[idx[sp[0]]];
+    cost2 += base_cost4[idx[sp[-1]]];
+  }
+  if (sp == scan_end) cost += base_cost4[idx[sp[0]]];
+  cost += cost2;
+  m[0] &= ~1u;
+  summary = (summary & ~1ULL) | (m[0] != 0);
+  if (summary) {
+    const int16_t *const iscan = scan_order->iscan;
+    const intptr_t stride = (1 << bhl) + TX_PAD_HOR;
+    const int (*lps_cost)[16] = coeff_costs->lps_cost;
+    const unsigned int lim = (unsigned int)(eob - 2);
+    do {
+      const int k = __builtin_ctzll(summary);
+      summary &= summary - 1;
+      unsigned int mm = m[k];
+      do {
+        const int pos = (k << 4) + __builtin_ctz(mm);
+        mm &= mm - 1;
+        const int ok = (unsigned int)(iscan[pos] - 1) < lim;
+        const tran_low_t level = abs(qcoeff[pos]);
+        const int ctx =
+            get_br_ctx_simple_fast(levels, pos, bhl, stride, tx_class);
+        cost += get_br_cost_fast(level, lps_cost[ctx]) & -ok;
+      } while (mm);
+    } while (summary);
+  }
+  return cost;
+}
+#endif  // HAVE_SSE2 && (__GNUC__ || __clang__) && __SSE2__
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -1896,6 +2062,12 @@ static int warehouse_efficients_txb_multi(
       }
     }
   }
+#ifdef WH_AC_COST_SSE2
+  cost += warehouse_ac_cost_sse2(
+      qcoeff, scan_order, coeff_contexts, levels, coeff_costs,
+      (uint32_t)eob | ((uint32_t)(init_w * height) << 11) |
+          ((uint32_t)bhl << 22) | ((uint32_t)tx_class << 25));
+#else
   const int *const base_cost4 = &coeff_costs->base_cost[0][4];
   const uint8_t *local_levels = levels;
   const int16_t *scan_p = scan + eob - 2;
@@ -1939,6 +2111,7 @@ static int warehouse_efficients_txb_multi(
     }
   }
   cost += cost2;
+#endif  // WH_AC_COST_SSE2
   {
     const int (*base_cost)[8] = coeff_costs->base_cost;
     const tran_low_t v = qcoeff[0];
