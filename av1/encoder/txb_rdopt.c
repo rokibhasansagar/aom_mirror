@@ -146,6 +146,7 @@ typedef struct {
   uint8_t tx_class;
   uint8_t eob_shift;
   int min_eob_cutoff;
+  int adj_ceil;
 } TxbOptCtx;
 
 static AOM_FORCE_INLINE int eval_better_qm_exact(tran_low_t tqc, tran_low_t dqc,
@@ -1213,6 +1214,7 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
           local_rate += (int)(uint32_t)packed;
           simple_cul += (unsigned int)(packed >> 32);
         }
+        if (UNLIKELY(local_rate >= ctx->adj_ceil)) goto simple_done;
         if (--scan_p < scan_end) break;
       }
     } else if (LIKELY(ctx->iqmatrix == NULL && ctx->qmatrix == NULL)) {
@@ -1240,6 +1242,7 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
           local_rate += (int)(uint32_t)packed;
           simple_cul += (unsigned int)(packed >> 32);
         }
+        if (UNLIKELY(local_rate >= ctx->adj_ceil)) goto simple_done;
         if (--scan_p < scan_end) break;
       }
     } else {
@@ -1335,7 +1338,7 @@ __attribute__((noinline))
 int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
                            int block, TX_SIZE tx_size, TX_TYPE tx_type,
                            const TXB_CTX *const txb_ctx, int *rate_cost,
-                           int sharpness) {
+                           int sharpness, int adj_ceil) {
   MACROBLOCKD *const xd = &x->e_mbd;
   const struct macroblock_plane *p = &x->plane[plane];
   int eob = p->eobs[block];
@@ -1487,8 +1490,10 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   if (UNLIKELY(si == 0 &&
                (qcoeff[0] == 0 ||
                 (sharpness != 0 && (unsigned int)(qcoeff[0] + 2) <= 4)))) {
-    av1_txb_init_levels(qcoeff, width, height, levels);
-    const int coeff_ctx = get_lower_levels_ctx_dc(levels, stride, tx_class);
+    const int coeff_ctx =
+        (tx_class == TX_CLASS_2D)
+            ? 0
+            : (NZ_MAP_CTX_0 + ((AOMMIN(last_abs_qc, 3) + 1) >> 1));
     const tran_low_t qc_dc = qcoeff[0];
     if (qc_dc == 0) {
       accu_rate += txb_costs->base_cost[coeff_ctx][0];
@@ -1532,7 +1537,8 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
                       (int16_t)sharpness,
                       (uint8_t)tx_class,
                       (uint8_t)eob_shift,
-                      min_eob_cutoff };
+                      min_eob_cutoff,
+                      adj_ceil };
     TxbOptCtx *ctx_ptr = &ctx;
     const int init_w = LIKELY(tx_class == TX_CLASS_2D)
                            ? get_init_levels_width_2d(width, bhl, eob)
@@ -1545,10 +1551,19 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
       update_coeff_eob_facade(&si, scan, txb_costs, qcoeff, max_nz_num,
                               sharpness, coeff_ctx_buf, ctx_ptr);
       if (si >= 1) {
+        const tran_low_t qc0 = ctx_ptr->qcoeff[0];
+        if (LIKELY(sharpness != 0) && (unsigned int)(qc0 + 1) > 2) {
+          ctx_ptr->adj_ceil -=
+              ctx_ptr->txb_costs->dc_sign_cost[ctx_ptr->dc_sign_ctx][qc0 < 0];
+        }
         simple_cul = update_coeff_simple_facade(
             si, scan, txb_costs, qcoeff, sharpness, coeff_ctx_buf, ctx_ptr);
       }
       ac_nz_num = ctx_ptr->nz_num;
+      if (UNLIKELY(ctx_ptr->accu_rate >= ctx_ptr->adj_ceil) &&
+          (ac_nz_num > max_nz_num || sharpness != 0)) {
+        return -1;
+      }
     }
 
     if (ac_nz_num <= max_nz_num) {
@@ -1622,7 +1637,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   assert(eob > 0);
   if (eob > 1) {
     return av1_optimize_txb_multi(cpi, x, plane, block, tx_size, tx_type,
-                                  txb_ctx, rate_cost, sharpness);
+                                  txb_ctx, rate_cost, sharpness, INT_MAX);
   }
 
   MACROBLOCKD *const xd = &x->e_mbd;

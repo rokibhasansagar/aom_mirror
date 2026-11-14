@@ -1499,11 +1499,9 @@ AV1_PRIMARY *av1_create_primary_compressor(
 AV1_COMP *av1_create_compressor(AV1_PRIMARY *ppi, const AV1EncoderConfig *oxcf,
                                 BufferPool *const pool, COMPRESSOR_STAGE stage,
                                 int lap_lag_in_frames) {
-  AV1_COMP *volatile const cpi = aom_memalign(32, sizeof(AV1_COMP));
+  AV1_COMP *volatile const cpi = aom_memalign_zero(32, sizeof(AV1_COMP));
 
   if (!cpi) return NULL;
-
-  av1_zero(*cpi);
 
   cpi->ppi = ppi;
 
@@ -1626,6 +1624,7 @@ AV1_COMP *av1_create_compressor(AV1_PRIMARY *ppi, const AV1EncoderConfig *oxcf,
   }
 
   cpi->td.mb.intrabc_hash_info.crc_initialized = 0;
+  cpi->td.mb.intrabc_hash_info.allocated_tables = 0;
 
   av1_set_speed_features_framesize_independent(cpi, oxcf->speed);
   av1_set_speed_features_framesize_dependent(cpi, oxcf->speed);
@@ -2955,7 +2954,7 @@ void av1_set_frame_size(AV1_COMP *cpi, int width, int height) {
       cm->seq_params->sb_size);
 
   // Reset the frame pointers to the current frame size.
-  if (aom_realloc_frame_buffer(
+  if (aom_realloc_frame_buffer_huge(
           &cm->cur_frame->buf, cm->width, cm->height, seq_params->subsampling_x,
           seq_params->subsampling_y, seq_params->use_highbitdepth,
           cpi->oxcf.border_in_pixels, cm->features.byte_alignment, NULL, NULL,

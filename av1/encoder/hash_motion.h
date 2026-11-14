@@ -38,8 +38,8 @@ typedef struct _block_hash {
 // table in their own MACROBLOCK, so it must not change while they run.
 typedef struct _hash_table {
   // The number of entries in each bucket, and the index of its first entry in
-  // the entries of its block size. Both arrays have kMaxAddr (6 << 16)
-  // elements, one for each bucket of every block size.
+  // the entries of its block size. Each array allocates `allocated_tables <<
+  // kSrcBits` buckets (up to 6 tables, sizes 4x4..128x128).
   uint16_t *bucket_count;
   uint32_t *bucket_start;
   // The entries of each block size from 4x4 to 128x128, stored bucket after
@@ -60,11 +60,13 @@ typedef struct intrabc_hash_info {
 
   CRC32C crc_calculator;
   int crc_initialized;
+  int allocated_tables;
 } IntraBCHashInfo;
 
 void av1_hash_table_init(IntraBCHashInfo *intra_bc_hash_info);
 void av1_hash_table_destroy(hash_table *p_hash_table);
-bool av1_hash_table_create(hash_table *p_hash_table);
+bool av1_hash_table_create_sized(IntraBCHashInfo *intrabc_hash_info,
+                                 int max_block_size);
 int32_t av1_hash_table_count(const hash_table *p_hash_table,
                              uint32_t hash_value);
 // Returns the first of the av1_hash_table_count() entries for hash_value.

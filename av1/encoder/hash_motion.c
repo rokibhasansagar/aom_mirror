@@ -110,20 +110,39 @@ void av1_hash_table_destroy(hash_table *p_hash_table) {
   memset(p_hash_table, 0, sizeof(*p_hash_table));
 }
 
-// Empties the table. The buffers are kept for the next frame.
-bool av1_hash_table_create(hash_table *p_hash_table) {
+// Allocates (if needed) and clears buckets for block sizes up to
+// `max_block_size`, keeping existing buffers across frames when sufficient.
+bool av1_hash_table_create_sized(IntraBCHashInfo *intrabc_hash_info,
+                                 int max_block_size) {
+  hash_table *const p_hash_table = &intrabc_hash_info->intrabc_hash_table;
+  const int need_tables = (max_block_size <= 4)    ? 1
+                          : (max_block_size <= 8)  ? 2
+                          : (max_block_size <= 16) ? 3
+                          : (max_block_size <= 32) ? 4
+                          : (max_block_size <= 64) ? 5
+                                                   : 6;
+  const size_t n_buckets = (size_t)need_tables << kSrcBits;
+  const int prev_tables = intrabc_hash_info->allocated_tables;
+  if (p_hash_table->bucket_count != NULL && need_tables > prev_tables) {
+    av1_hash_table_destroy(p_hash_table);
+    intrabc_hash_info->allocated_tables = 0;
+  }
   if (p_hash_table->bucket_count == NULL) {
     p_hash_table->bucket_count =
-        aom_malloc(kMaxAddr * sizeof(*p_hash_table->bucket_count));
+        aom_calloc(n_buckets, sizeof(*p_hash_table->bucket_count));
     p_hash_table->bucket_start =
-        aom_malloc(kMaxAddr * sizeof(*p_hash_table->bucket_start));
+        aom_malloc(n_buckets * sizeof(*p_hash_table->bucket_start));
     if (!p_hash_table->bucket_count || !p_hash_table->bucket_start) {
       av1_hash_table_destroy(p_hash_table);
+      intrabc_hash_info->allocated_tables = 0;
       return false;
     }
+    intrabc_hash_info->allocated_tables = need_tables;
+  } else {
+    const size_t clear_buckets = (size_t)prev_tables << kSrcBits;
+    memset(p_hash_table->bucket_count, 0,
+           clear_buckets * sizeof(*p_hash_table->bucket_count));
   }
-  memset(p_hash_table->bucket_count, 0,
-         kMaxAddr * sizeof(*p_hash_table->bucket_count));
   return true;
 }
 
@@ -276,8 +295,8 @@ void av1_generate_block_hash_value(IntraBCHashInfo *intrabc_hash_info,
 }
 
 // Adds the blocks of one block size to the table. The counts of that block
-// size must be zero on entry, as av1_hash_table_create() leaves them. On
-// return they hold the number of entries in each bucket.
+// size must be zero on entry, as av1_hash_table_create_sized() leaves them.
+// On return they hold the number of entries in each bucket.
 bool av1_add_to_hash_map_by_row_with_precal_data(hash_table *p_hash_table,
                                                  const uint32_t *pic_hash,
                                                  int pic_width, int pic_height,

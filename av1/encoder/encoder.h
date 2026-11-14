@@ -1474,6 +1474,9 @@ typedef struct RD_COUNTS {
 
 typedef struct ThreadData {
   MACROBLOCK mb;
+  // av1_init_tile_thread_data() zeroes from mv_costs_alloc to the end of
+  // ThreadData and explicitly initializes pointer fields inside mb; keep
+  // mv_costs_alloc immediately after mb (see av1_dealloc_mb_data()).
   MvCosts *mv_costs_alloc;
   IntraBCMVCosts *dv_costs_alloc;
   RD_COUNTS rd_counts;

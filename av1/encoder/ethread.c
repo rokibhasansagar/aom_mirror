@@ -980,7 +980,20 @@ void av1_init_tile_thread_data(AV1_PRIMARY *ppi, int is_first_pass) {
       // Allocate thread data.
       ThreadData *td;
       AOM_CHECK_MEM_ERROR(&ppi->error, td, aom_memalign(32, sizeof(*td)));
-      av1_zero(*td);
+      const size_t mb_end = offsetof(ThreadData, mv_costs_alloc);
+      assert(mb_end >= offsetof(ThreadData, mb) + sizeof(td->mb));
+      td->mb.txfm_search_info.mb_rd_record = NULL;
+      td->mb.inter_modes_info = NULL;
+      for (int p = 0; p < MAX_MB_PLANE; ++p) td->mb.plane[p].src_diff = NULL;
+      td->mb.e_mbd.seg_mask = NULL;
+      td->mb.winner_mode_stats = NULL;
+      td->mb.dqcoeff_buf = NULL;
+      td->mb.sb_stats_cache = NULL;
+      td->mb.sb_fp_stats = NULL;
+#if CONFIG_PARTITION_SEARCH_ORDER
+      td->mb.rdcost = NULL;
+#endif
+      memset((uint8_t *)td + mb_end, 0, sizeof(*td) - mb_end);
       thread_data->original_td = thread_data->td = td;
 
       // Set up shared coeff buffers.

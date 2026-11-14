@@ -2952,7 +2952,7 @@ static AOM_FORCE_INLINE int optimize_txb_rate(const AV1_COMP *cpi,
   x->plane[plane].txb_entropy_ctx[block] = 0;
   if (pre_opt_eob > 1) {
     av1_optimize_txb_multi(cpi, x, plane, block, tx_size, tx_type, txb_ctx,
-                           &rate_cost, sharpness);
+                           &rate_cost, sharpness, INT_MAX);
   } else {
     av1_optimize_txb(cpi, x, plane, block, tx_size, tx_type, txb_ctx,
                      &rate_cost, sharpness);
@@ -3636,10 +3636,39 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
 #endif
 
   int64_t best_rd = INT64_MAX;
+  int best_rate_ceil = INT_MAX;
   int best_rate = INT_MAX;
   int64_t best_dist = INT64_MAX;
   int64_t best_sse = INT64_MAX;
   uint32_t best_meta = 0;  // b0..7: tx_type, b8..15: txb_ctx, b16..31: eob
+  const int fixed_txb_skip_cost =
+      x->coeff_costs.coeff_costs[get_txsize_entropy_ctx(tx_size)][PLANE_TYPE_Y]
+          .txb_skip_cost[txb_ctx->txb_skip_ctx][0];
+  const int *fixed_tx_type_cost_tab = NULL;
+  {
+    const int is_inter = is_inter_block(mbmi);
+    const TX_SIZE square_tx_size = txsize_sqr_map[tx_size];
+    const TxSetType set_type = av1_get_ext_tx_set_type(
+        tx_size, is_inter, (int)((lcfg & LCFG_REDUCED_TX_SET) != 0));
+    if (av1_num_ext_tx_set[set_type] > 1 && !xd->lossless[seg_id]) {
+      const int ext_tx_set = ext_tx_set_index[is_inter][set_type];
+      if (ext_tx_set > 0) {
+        if (is_inter) {
+          fixed_tx_type_cost_tab =
+              x->mode_costs.inter_tx_type_costs[ext_tx_set][square_tx_size];
+        } else {
+          const PREDICTION_MODE intra_dir =
+              mbmi->filter_intra_mode_info.use_filter_intra
+                  ? fimode_to_intradir[mbmi->filter_intra_mode_info
+                                           .filter_intra_mode]
+                  : mbmi->mode;
+          fixed_tx_type_cost_tab =
+              x->mode_costs
+                  .intra_tx_type_costs[ext_tx_set][square_tx_size][intra_dir];
+        }
+      }
+    }
+  }
 #if TX_SEARCH_FWD_AVX2
   int16_t col_raw[2 * 256 + 16];
   int16_t *const col_cache =
@@ -3709,8 +3738,28 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
       rate_cost = av1_cost_skip_txb(&x->coeff_costs, txb_ctx, 0, cur_txs);
       p->txb_entropy_ctx[block] = 0;
     } else if (!this_skip_trellis) {
-      rate_cost = optimize_txb_rate(cpi, x, 0, block, cur_txs, tx_type, txb_ctx,
-                                    pre_opt_eob, cpi->oxcf.algo_cfg.sharpness);
+      if (pre_opt_eob > 1) {
+        int adj_ceil = INT_MAX;
+        if (best_rate_ceil < INT_MAX) {
+          const int tx_type_cost =
+              fixed_tx_type_cost_tab ? fixed_tx_type_cost_tab[tx_type] : 0;
+          const int fixed_tail = fixed_txb_skip_cost + tx_type_cost;
+          adj_ceil = (best_rate_ceil <= fixed_tail)
+                         ? 0
+                         : (best_rate_ceil - fixed_tail);
+        }
+        p->txb_entropy_ctx[block] = 0;
+        if (av1_optimize_txb_multi(cpi, x, 0, block, cur_txs, tx_type, txb_ctx,
+                                   &rate_cost, cpi->oxcf.algo_cfg.sharpness,
+                                   adj_ceil) < 0) {
+          txk_order >>= 4;
+          continue;
+        }
+      } else {
+        rate_cost =
+            optimize_txb_rate(cpi, x, 0, block, cur_txs, tx_type, txb_ctx,
+                              pre_opt_eob, cpi->oxcf.algo_cfg.sharpness);
+      }
     } else {
       rate_cost = cost_coeffs(x, 0, block, cur_txs, tx_type, txb_ctx,
                               (lcfg & LCFG_REDUCED_TX_SET) != 0);
@@ -3781,6 +3830,18 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
       best_qcoeff = p->qcoeff;
       p->qcoeff = tmp_qcoeff;
       if (rem_candidates > 1) {
+        if (best_rd <= 0) {
+          best_rate_ceil = 0;
+        } else if (rdmult > 0 &&
+                   (uint64_t)best_rd <
+                       ((uint64_t)1 << (62 - AV1_PROB_COST_SHIFT))) {
+          const int64_t num = ((int64_t)best_rd << AV1_PROB_COST_SHIFT) -
+                              (1LL << (AV1_PROB_COST_SHIFT - 1)) + rdmult - 1;
+          const int64_t rc64 = (num <= 0) ? 0 : (num / rdmult);
+          best_rate_ceil = (rc64 > INT_MAX) ? INT_MAX : (int)rc64;
+        } else {
+          best_rate_ceil = INT_MAX;
+        }
         const int adapt_lvl = cpi->sf.tx_sf.adaptive_txb_search_level;
         if (adapt_lvl && (best_rd - (best_rd >> adapt_lvl)) > ref_best_rd) {
           break;

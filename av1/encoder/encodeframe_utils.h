@@ -427,6 +427,9 @@ void av1_set_cost_upd_freq(AV1_COMP *cpi, ThreadData *td,
 
 void av1_dealloc_src_diff_buf(struct macroblock *mb, int num_planes);
 
+// av1_init_tile_thread_data() in ethread.c relies on resetting all dynamically
+// allocated pointers in MACROBLOCK instead of zeroing *td; keep those resets
+// in sync with allocations freed here.
 static inline void av1_dealloc_mb_data(struct macroblock *mb, int num_planes) {
   aom_free(mb->txfm_search_info.mb_rd_record);
   mb->txfm_search_info.mb_rd_record = NULL;

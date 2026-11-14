@@ -2433,21 +2433,21 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
       }
     }
 
-    av1_hash_table_init(intrabc_hash_info);
-    if (error ||
-        !av1_hash_table_create(&intrabc_hash_info->intrabc_hash_table)) {
-      free_block_hash_buffers(block_hash_values);
-      aom_internal_error(cm->error, AOM_CODEC_MEM_ERROR,
-                         "Error allocating intrabc_hash_table and buffers");
-    }
-    av1_generate_block_2x2_hash_value(cpi->source, block_hash_values[0]);
-    // Hash data generated for screen contents is used for intraBC ME
     const int min_alloc_size = block_size_wide[mi_params->mi_alloc_bsize];
     int max_sb_size = (1 << (cm->seq_params->mib_size_log2 + MI_SIZE_LOG2));
 
     if (cpi->sf.mv_sf.hash_max_8x8_intrabc_blocks) {
       max_sb_size = AOMMIN(8, max_sb_size);
     }
+
+    av1_hash_table_init(intrabc_hash_info);
+    if (error || !av1_hash_table_create_sized(intrabc_hash_info, max_sb_size)) {
+      free_block_hash_buffers(block_hash_values);
+      aom_internal_error(cm->error, AOM_CODEC_MEM_ERROR,
+                         "Error allocating intrabc_hash_table and buffers");
+    }
+    av1_generate_block_2x2_hash_value(cpi->source, block_hash_values[0]);
+    // Hash data generated for screen contents is used for intraBC ME
 
     int src_idx = 0;
     for (int size = 4; size <= max_sb_size; size *= 2, src_idx = !src_idx) {

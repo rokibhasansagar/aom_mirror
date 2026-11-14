@@ -466,18 +466,30 @@ static int alloc_mi(CommonModeInfoParams *mi_params) {
       mi_params->mi_grid_size < mi_grid_size) {
     mi_params->free_mi(mi_params);
 
-    mi_params->mi_alloc =
-        aom_calloc(alloc_mi_size, sizeof(*mi_params->mi_alloc));
-    if (!mi_params->mi_alloc) return 1;
+    if (alloc_mi_size < 0 || mi_grid_size < 0) return 1;
+    const size_t mask = 63;
+    const size_t mi_elem = sizeof(*mi_params->mi_alloc);
+    const size_t grid_elem = sizeof(*mi_params->mi_grid_base);
+    const size_t tx_elem = sizeof(*mi_params->tx_type_map);
+    const size_t mi_cnt = (size_t)alloc_mi_size;
+    const size_t grid_cnt = (size_t)mi_grid_size;
+    if (mi_cnt > (SIZE_MAX - mask) / mi_elem) return 1;
+    if (grid_cnt > (SIZE_MAX - mask) / grid_elem) return 1;
+    if (grid_cnt > SIZE_MAX / tx_elem) return 1;
+    const size_t mi_sz = (mi_cnt * mi_elem + mask) & ~mask;
+    const size_t grid_sz = (grid_cnt * grid_elem + mask) & ~mask;
+    const size_t tx_sz = grid_cnt * tx_elem;
+    if (mi_sz > SIZE_MAX - grid_sz) return 1;
+    const size_t mi_grid_sz = mi_sz + grid_sz;
+    if (mi_grid_sz > SIZE_MAX - tx_sz) return 1;
+    const size_t total_sz = mi_grid_sz + tx_sz;
+    uint8_t *const buf = (uint8_t *)aom_memalign_zero_huge(total_sz);
+    if (!buf) return 1;
+
+    mi_params->mi_alloc = (MB_MODE_INFO *)buf;
     mi_params->mi_alloc_size = alloc_mi_size;
-
-    mi_params->mi_grid_base = (MB_MODE_INFO **)aom_calloc(
-        mi_grid_size, sizeof(*mi_params->mi_grid_base));
-    if (!mi_params->mi_grid_base) return 1;
-
-    mi_params->tx_type_map =
-        aom_calloc(mi_grid_size, sizeof(*mi_params->tx_type_map));
-    if (!mi_params->tx_type_map) return 1;
+    mi_params->mi_grid_base = (MB_MODE_INFO **)(buf + mi_sz);
+    mi_params->tx_type_map = (TX_TYPE *)(buf + mi_sz + grid_sz);
     mi_params->mi_grid_size = mi_grid_size;
   }
 
