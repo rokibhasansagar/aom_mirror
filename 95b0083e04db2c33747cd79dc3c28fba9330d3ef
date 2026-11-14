@@ -1,0 +1,94 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f4986cef_9510809d",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 43,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T07:44:50Z",
+      "side": 1,
+      "message": "nit: `UVec16`, `IVec32`, and `IVec64` (lines 41-43) are unused and can be removed.",
+      "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "82c3f839_76381ecc",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 321,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T07:44:50Z",
+      "side": 1,
+      "message": "nit: Consider adding `assert(n_coeffs \u003e\u003d kStep \u0026\u0026 n_coeffs % kStep \u003d\u003d 0)` after the `n_coeffs \u003c kStep` fallback here (and similarly in `QuantizeLp` at line 226, `QuantizeBTemplate` at line 455, and `assert(block_size \u003e\u003d kStep \u0026\u0026 block_size % kStep \u003d\u003d 0)` in `BlockError` at line 519). In particular, when `log_scale \u003e 0`, the `if (log_scale \u003d\u003d 0 \u0026\u0026 n_coeffs \u003c kStep)` branch is not taken, so `n_coeffs \u003e\u003d kStep` (`32` on AVX-512) is an unasserted precondition.",
+      "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "650ebb73_8ee587e2",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 340,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T07:44:50Z",
+      "side": 1,
+      "message": "optional: Consider guarding `UpdateQpFp` (and `UpdateQpB` at line 468) with `if (n_coeffs \u003e kStep)`, matching `QuantizeLp` at line 236, to avoid redundant AC-lane broadcast shuffles when `n_coeffs \u003d\u003d kStep` (`32`, e.g., `TX_4X8` / `TX_8X4`).",
+      "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "5b466f06_85f7ade0",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 420,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T07:44:50Z",
+      "side": 1,
+      "message": "nit: Because `if (log_scale \u003d\u003d 0)` at line 413 is a runtime branch, instantiating `QuantizeBStep\u003c0\u003e` still instantiates `hn::ShiftRight\u003c16 - log_scale\u003e` (`ShiftRight\u003c16\u003e`) and `hn::ShiftLeft\u003c16 - log_scale\u003e` (`ShiftLeft\u003c16\u003e`) on 16-bit vectors in this `else` branch. Highway\u0027s `ShiftLeft\u003ckBits\u003e` / `ShiftRight\u003ckBits\u003e` contract requires `0 \u003c\u003d kBits \u003c 16` for 16-bit lanes (and fails `static_assert` / intrinsic range checks on non-x86 or `emu128` targets). Consider splitting into `else if (log_scale \u003d\u003d 1)` / `else` (matching `QuantizeFpStep` at lines 269-298) or clamping the shift count.",
+      "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c7e4774f_c33ea7b7",
+        "filename": "test/quantize_func_test.cc",
+        "patchSetId": 9
+      },
+      "lineNbr": 776,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T07:44:50Z",
+      "side": 1,
+      "message": "IMPORTANT: Could you add `TX_4X4` (`n_coeffs \u003d\u003d 16 \u003c kStep`), `TX_4X8` or `TX_8X4` (`n_coeffs \u003d\u003d 32 \u003d\u003d kStep`), and `TX_8X8` (`n_coeffs \u003d\u003d 64`) test entries here for `av1_quantize_fp_avx512` and `aom_quantize_b_avx512`? Currently `kQParamArrayAvx512` only tests `n_coeffs \u003e\u003d 64` for `av1_quantize_fp_avx512` and `TX_16X16` (`n_coeffs \u003d\u003d 256`) for `aom_quantize_b_avx512`, leaving the `n_coeffs \u003c kStep` fallback to AVX2 (lines 321 and 449 of `av1_quantize_hwy.h`) and the single-step `n_coeffs \u003d\u003d kStep` path untested.",
+      "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
