@@ -29,6 +29,7 @@ struct macroblockd;
 
 /* Encoder forward decls */
 struct macroblock;
+struct frame_contexts;
 struct txfm_param;
 struct aom_variance_vtable;
 struct search_site_config;
@@ -545,6 +546,10 @@ if (aom_config("CONFIG_AV1_ENCODER") eq "yes") {
     add_proto qw/int av1_denoiser_filter/, "const uint8_t *sig, int sig_stride, const uint8_t *mc_avg, int mc_avg_stride, uint8_t *avg, int avg_stride, int increase_denoising, BLOCK_SIZE bs, int motion_magnitude";
     specialize qw/av1_denoiser_filter neon sse2/;
   }
+
+  # Frame context CDF averaging
+  add_proto qw/void av1_avg_cdf_symbols_frame/, "struct frame_contexts *ctx_left, struct frame_contexts *ctx_tr, int wt_left, int wt_tr, int is_intra_only, int allow_intrabc";
+  specialize qw/av1_avg_cdf_symbols_frame avx2/;
 }
 # end encoder functions
 
