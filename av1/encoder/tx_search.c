@@ -2493,7 +2493,9 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
 #endif
     }
 
-    if (UNLIKELY(cpi->sf.tx_sf.tx_type_search.prune_tx_type_est_rd)) {
+    if (UNLIKELY(
+            cpi->sf.tx_sf.tx_type_search.prune_tx_type_est_rd ||
+            (txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 && is_inter))) {
 #if defined(__GNUC__) || defined(__clang__)
       num_allowed = __builtin_popcount(allowed_tx_mask);
 #else
@@ -2502,7 +2504,8 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
       }
 #endif
       assert(num_allowed > 0);
-      if (num_allowed > 2) {
+      if (num_allowed > 2 &&
+          cpi->sf.tx_sf.tx_type_search.prune_tx_type_est_rd) {
         const int block = (uint16_t)blk_pack;
         const int blk_row = (uint8_t)(blk_pack >> 16);
         const int blk_col = (uint8_t)(blk_pack >> 24);
@@ -2525,27 +2528,19 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
           allowed_tx_mask &= (~prune);
         }
         is_txk_map_populated = 1;
-      }
-    } else if (UNLIKELY(txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 &&
-                        is_inter)) {
-#if defined(__GNUC__) || defined(__clang__)
-      num_allowed = __builtin_popcount(allowed_tx_mask);
-#else
-      for (i = 0; i < TX_TYPES; i++) {
-        if (allowed_tx_mask & (1 << i)) num_allowed++;
-      }
-#endif
-      assert(num_allowed > 0);
-      int allowed_tx_count =
-          (txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_4) ? 1 : 5;
-      // !fast_tx_search && txk_end != txk_start && plane == 0
-      if (num_allowed > allowed_tx_count) {
-        const int blk_row = (uint8_t)(blk_pack >> 16);
-        const int blk_col = (uint8_t)(blk_pack >> 24);
-        const BLOCK_SIZE plane_bsize = (BLOCK_SIZE)(uint8_t)(blk_pack >> 40);
-        prune_tx_2D(x, plane_bsize, tx_size, blk_row, blk_col, tx_set_type,
-                    txfm_params->prune_2d_txfm_mode, txk_map, &allowed_tx_mask,
-                    &is_txk_map_populated);
+      } else if (txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 &&
+                 is_inter) {
+        int allowed_tx_count =
+            (txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_4) ? 1 : 5;
+        // !fast_tx_search && txk_end != txk_start && plane == 0
+        if (num_allowed > allowed_tx_count) {
+          const int blk_row = (uint8_t)(blk_pack >> 16);
+          const int blk_col = (uint8_t)(blk_pack >> 24);
+          const BLOCK_SIZE plane_bsize = (BLOCK_SIZE)(uint8_t)(blk_pack >> 40);
+          prune_tx_2D(x, plane_bsize, tx_size, blk_row, blk_col, tx_set_type,
+                      txfm_params->prune_2d_txfm_mode, txk_map,
+                      &allowed_tx_mask, &is_txk_map_populated);
+        }
       }
     }
   }
