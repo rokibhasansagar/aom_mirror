@@ -155,7 +155,11 @@ typedef struct {
    * to Y-plane, i=1 corresponds to U and V planes), jth block and kth strength
    * index
    */
-  uint64_t (*mse[2])[TOTAL_STRENGTHS];
+  uint64_t *mse[2];
+  /*!
+   * Stride (number of uint64_t entries per SB) in mse[0] and mse[1].
+   */
+  int mse_stride;
   /*!
    * Holds the position (in units of mi's) of the cdef filtered
    * block in raster scan order

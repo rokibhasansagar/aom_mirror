@@ -1443,11 +1443,16 @@ static inline void encode_sb_row(AV1_COMP *cpi, ThreadData *td,
 
 #if CONFIG_MULTITHREAD
     if (row_mt_enabled) {
+#if defined(__GNUC__) || defined(__clang__)
+      const bool row_mt_exit =
+          __atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE);
+#else
       pthread_mutex_lock(enc_row_mt->mutex_);
       const bool row_mt_exit = enc_row_mt->row_mt_exit;
       pthread_mutex_unlock(enc_row_mt->mutex_);
+#endif
       // Exit in case any worker has encountered an error.
-      if (row_mt_exit) return;
+      if (UNLIKELY(row_mt_exit)) return;
     }
 #endif
 
@@ -1623,7 +1628,7 @@ void av1_init_tile_data(AV1_COMP *cpi) {
       TileInfo *const tile_info = &tile_data->tile_info;
       av1_tile_init(tile_info, cm, tile_row, tile_col);
       tile_data->firstpass_top_mv = kZeroMv;
-      tile_data->abs_sum_level = 0;
+      av1_tile_abs_sum_store(tile_data, 0);
 
       if (is_token_info_allocated(token_info)) {
         token_info->tile_tok[tile_row][tile_col] = pre_tok + tile_tok;
@@ -1744,7 +1749,7 @@ void av1_encode_tile(AV1_COMP *cpi, ThreadData *td, int tile_row,
        mi_row += cm->seq_params->mib_size) {
     av1_encode_sb_row(cpi, td, tile_row, tile_col, mi_row);
   }
-  this_tile->abs_sum_level = td->abs_sum_level;
+  av1_tile_abs_sum_store(this_tile, td->abs_sum_level);
 }
 
 /*!\brief Break one frame into tiles and encode the tiles
@@ -2625,6 +2630,7 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
   av1_initialize_rd_consts(cpi);
   av1_set_sad_per_bit(cpi, &x->sadperbit, quant_params->base_qindex);
   populate_thresh_to_force_zeromv_skip(cpi);
+  av1_init_tx_type_prune_mask(cpi);
 
   enc_row_mt->sync_read_ptr = av1_row_mt_sync_read_dummy;
   enc_row_mt->sync_write_ptr = av1_row_mt_sync_write_dummy;
