@@ -2312,6 +2312,29 @@ static inline const int *get_tx_type_probs_ppi(const AV1_PRIMARY *ppi,
   return ppi->frame_probs.tx_type_probs[update_type][tx_size];
 }
 
+void av1_init_tx_type_prune_mask(AV1_COMP *cpi) {
+  const int prune_stats =
+      cpi->sf.tx_sf.tx_type_search.prune_tx_type_using_stats;
+  if (!prune_stats) return;
+  const AV1_PRIMARY *const ppi = cpi->ppi;
+  const FRAME_UPDATE_TYPE update_type =
+      get_frame_update_type(&ppi->gf_group, cpi->gf_frame_index);
+  assert((unsigned)update_type < 7u && (prune_stats == 1 || prune_stats == 2));
+  const int thresh =
+      (((1u << KF_UPDATE) | (1u << ARF_UPDATE)) >> (unsigned)update_type) & 1u
+          ? 10
+          : (13 + 2 * prune_stats);
+  for (int tx_size = 0; tx_size < TX_SIZES_ALL; ++tx_size) {
+    const int *const tx_type_probs =
+        get_tx_type_probs_ppi(ppi, update_type, (TX_SIZE)tx_size);
+    uint16_t prune = 0;
+    for (int i = 0; i < TX_TYPES; ++i) {
+      if (tx_type_probs[i] < thresh) prune |= (uint16_t)(1u << i);
+    }
+    cpi->tx_type_prune_mask[tx_size] = prune;
+  }
+}
+
 typedef struct {
   uint64_t txk_order;
   int num_candidates;
@@ -2443,30 +2466,17 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
     int i;
 
     if (cpi->sf.tx_sf.tx_type_search.prune_tx_type_using_stats) {
-      const AV1_PRIMARY *const ppi = cpi->ppi;
-      const FRAME_UPDATE_TYPE update_type =
-          get_frame_update_type(&ppi->gf_group, cpi->gf_frame_index);
-      const int *const tx_type_probs =
-          get_tx_type_probs_ppi(ppi, update_type, tx_size);
-      static const int thresh_arr[2][7] = { { 10, 15, 15, 10, 15, 15, 15 },
-                                            { 10, 17, 17, 10, 17, 17, 17 } };
-      const int thresh =
-          thresh_arr[cpi->sf.tx_sf.tx_type_search.prune_tx_type_using_stats - 1]
-                    [update_type];
-#if TX_SEARCH_SSE2
-      const __m128i p0 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 0));
-      const __m128i p1 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 4));
-      const __m128i p2 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 8));
-      const __m128i p3 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 12));
-      const __m128i v_thresh = _mm_set1_epi16((int16_t)thresh);
-      const __m128i cmp01 = _mm_cmplt_epi16(_mm_packs_epi32(p0, p1), v_thresh);
-      const __m128i cmp23 = _mm_cmplt_epi16(_mm_packs_epi32(p2, p3), v_thresh);
-      const uint16_t prune =
-          (uint16_t)_mm_movemask_epi8(_mm_packs_epi16(cmp01, cmp23));
+      assert((unsigned)tx_size < TX_SIZES_ALL);
+      const uint16_t prune = cpi->tx_type_prune_mask[tx_size];
       const uint16_t unpruned = allowed_tx_mask & (uint16_t)(~prune);
       if (LIKELY(unpruned != 0)) {
         allowed_tx_mask = unpruned;
       } else {
+        const AV1_PRIMARY *const ppi = cpi->ppi;
+        const FRAME_UPDATE_TYPE update_type =
+            get_frame_update_type(&ppi->gf_group, cpi->gf_frame_index);
+        const int *const tx_type_probs =
+            get_tx_type_probs_ppi(ppi, update_type, tx_size);
         int max_prob = -1;
         int max_idx = 0;
         for (i = 0; i < TX_TYPES; i++) {
@@ -2477,20 +2487,6 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
         }
         allowed_tx_mask = (uint16_t)(1 << max_idx);
       }
-#else
-      uint16_t prune = 0;
-      int max_prob = -1;
-      int max_idx = 0;
-      for (i = 0; i < TX_TYPES; i++) {
-        if (tx_type_probs[i] > max_prob && (allowed_tx_mask & (1 << i))) {
-          max_prob = tx_type_probs[i];
-          max_idx = i;
-        }
-        if (tx_type_probs[i] < thresh) prune |= (1 << i);
-      }
-      if ((prune >> max_idx) & 0x01) prune &= ~(1 << max_idx);
-      allowed_tx_mask &= (~prune);
-#endif
     }
 
     if (UNLIKELY(
@@ -2952,7 +2948,7 @@ static AOM_FORCE_INLINE int optimize_txb_rate(const AV1_COMP *cpi,
   x->plane[plane].txb_entropy_ctx[block] = 0;
   if (pre_opt_eob > 1) {
     av1_optimize_txb_multi(cpi, x, plane, block, tx_size, tx_type, txb_ctx,
-                           &rate_cost, sharpness, INT_MAX);
+                           &rate_cost, sharpness, INT_MAX, -1, -1);
   } else {
     av1_optimize_txb(cpi, x, plane, block, tx_size, tx_type, txb_ctx,
                      &rate_cost, sharpness);
@@ -3645,8 +3641,8 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
       x->coeff_costs.coeff_costs[get_txsize_entropy_ctx(tx_size)][PLANE_TYPE_Y]
           .txb_skip_cost[txb_ctx->txb_skip_ctx][0];
   const int *fixed_tx_type_cost_tab = NULL;
+  const int is_inter = is_inter_block(mbmi);
   {
-    const int is_inter = is_inter_block(mbmi);
     const TX_SIZE square_tx_size = txsize_sqr_map[tx_size];
     const TxSetType set_type = av1_get_ext_tx_set_type(
         tx_size, is_inter, (int)((lcfg & LCFG_REDUCED_TX_SET) != 0));
@@ -3669,6 +3665,9 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
       }
     }
   }
+  const int sharpness = cpi->oxcf.algo_cfg.sharpness;
+  const int64_t txb_rdmult =
+      av1_get_txb_rdmult_lbd(cpi, x, is_inter, PLANE_TYPE_Y, sharpness);
 #if TX_SEARCH_FWD_AVX2
   int16_t col_raw[2 * 256 + 16];
   int16_t *const col_cache =
@@ -3739,10 +3738,10 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
       p->txb_entropy_ctx[block] = 0;
     } else if (!this_skip_trellis) {
       if (pre_opt_eob > 1) {
+        const int tx_type_cost =
+            fixed_tx_type_cost_tab ? fixed_tx_type_cost_tab[tx_type] : 0;
         int adj_ceil = INT_MAX;
         if (best_rate_ceil < INT_MAX) {
-          const int tx_type_cost =
-              fixed_tx_type_cost_tab ? fixed_tx_type_cost_tab[tx_type] : 0;
           const int fixed_tail = fixed_txb_skip_cost + tx_type_cost;
           adj_ceil = (best_rate_ceil <= fixed_tail)
                          ? 0
@@ -3750,15 +3749,14 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
         }
         p->txb_entropy_ctx[block] = 0;
         if (av1_optimize_txb_multi(cpi, x, 0, block, cur_txs, tx_type, txb_ctx,
-                                   &rate_cost, cpi->oxcf.algo_cfg.sharpness,
-                                   adj_ceil) < 0) {
+                                   &rate_cost, sharpness, adj_ceil, txb_rdmult,
+                                   tx_type_cost) < 0) {
           txk_order >>= 4;
           continue;
         }
       } else {
-        rate_cost =
-            optimize_txb_rate(cpi, x, 0, block, cur_txs, tx_type, txb_ctx,
-                              pre_opt_eob, cpi->oxcf.algo_cfg.sharpness);
+        rate_cost = optimize_txb_rate(cpi, x, 0, block, cur_txs, tx_type,
+                                      txb_ctx, pre_opt_eob, sharpness);
       }
     } else {
       rate_cost = cost_coeffs(x, 0, block, cur_txs, tx_type, txb_ctx,
@@ -3951,32 +3949,18 @@ static AOM_FORCE_INLINE uint32_t intra_luma_tx_mask_fast(
     allowed_tx_mask = ext_flag & av1_derived_intra_tx_used_flag[intra_dir];
   } else {
     allowed_tx_mask = ext_flag;
-    const int prune_stats =
-        cpi->sf.tx_sf.tx_type_search.prune_tx_type_using_stats;
-    if (prune_stats) {
-      const AV1_PRIMARY *const ppi = cpi->ppi;
-      const FRAME_UPDATE_TYPE update_type =
-          get_frame_update_type(&ppi->gf_group, cpi->gf_frame_index);
-      const int *const tx_type_probs =
-          get_tx_type_probs_ppi(ppi, update_type, tx_size);
-      assert((unsigned)update_type < 7u &&
-             (prune_stats == 1 || prune_stats == 2));
-      const int thresh =
-          ((0x9u >> (unsigned)update_type) & 1u) ? 10 : (13 + 2 * prune_stats);
-#if TX_SEARCH_SSE2
-      const __m128i p0 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 0));
-      const __m128i p1 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 4));
-      const __m128i p2 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 8));
-      const __m128i p3 = _mm_loadu_si128((const __m128i *)(tx_type_probs + 12));
-      const __m128i v_thresh = _mm_set1_epi16((int16_t)thresh);
-      const __m128i cmp01 = _mm_cmplt_epi16(_mm_packs_epi32(p0, p1), v_thresh);
-      const __m128i cmp23 = _mm_cmplt_epi16(_mm_packs_epi32(p2, p3), v_thresh);
-      const uint16_t prune =
-          (uint16_t)_mm_movemask_epi8(_mm_packs_epi16(cmp01, cmp23));
+    if (cpi->sf.tx_sf.tx_type_search.prune_tx_type_using_stats) {
+      assert((unsigned)tx_size < TX_SIZES_ALL);
+      const uint16_t prune = cpi->tx_type_prune_mask[tx_size];
       const uint16_t unpruned = allowed_tx_mask & (uint16_t)(~prune);
       if (LIKELY(unpruned != 0)) {
         allowed_tx_mask = unpruned;
       } else {
+        const AV1_PRIMARY *const ppi = cpi->ppi;
+        const FRAME_UPDATE_TYPE update_type =
+            get_frame_update_type(&ppi->gf_group, cpi->gf_frame_index);
+        const int *const tx_type_probs =
+            get_tx_type_probs_ppi(ppi, update_type, tx_size);
         int max_prob = -1;
         int max_idx = 0;
         for (int i = 0; i < TX_TYPES; i++) {
@@ -3987,20 +3971,6 @@ static AOM_FORCE_INLINE uint32_t intra_luma_tx_mask_fast(
         }
         allowed_tx_mask = (uint16_t)(1u << max_idx);
       }
-#else
-      uint16_t prune = 0;
-      int max_prob = -1;
-      int max_idx = 0;
-      for (int i = 0; i < TX_TYPES; i++) {
-        if (tx_type_probs[i] > max_prob && (allowed_tx_mask & (1 << i))) {
-          max_prob = tx_type_probs[i];
-          max_idx = i;
-        }
-        if (tx_type_probs[i] < thresh) prune |= (uint16_t)(1u << i);
-      }
-      if ((prune >> max_idx) & 0x01) prune &= (uint16_t)~(1u << max_idx);
-      allowed_tx_mask &= (uint16_t)(~prune);
-#endif
     }
   }
   if (UNLIKELY(allowed_tx_mask == 0)) {

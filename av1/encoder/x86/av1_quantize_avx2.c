@@ -642,7 +642,7 @@ void av1_quantize_fp_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
       const __m256i v_abs_wt = _mm256_madd_epi16(
           _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
       const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_thresh_ac);
-      if (!_mm256_movemask_ps(_mm256_castsi256_ps(v_cond))) {
+      if (_mm256_testz_si256(v_cond, v_cond)) {
         _mm256_storeu_si256((__m256i *)(qcoeff_ptr + rc), v_zero);
         _mm256_storeu_si256((__m256i *)(dqcoeff_ptr + rc), v_zero);
       } else {
@@ -689,7 +689,7 @@ void av1_quantize_fp_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
       const __m256i v_abs_wt = _mm256_madd_epi16(
           _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
       const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_thresh_ac);
-      if (!_mm256_movemask_ps(_mm256_castsi256_ps(v_cond))) {
+      if (_mm256_testz_si256(v_cond, v_cond)) {
         _mm256_storeu_si256((__m256i *)(qcoeff_ptr + rc), v_zero);
         _mm256_storeu_si256((__m256i *)(dqcoeff_ptr + rc), v_zero);
       } else {
@@ -977,7 +977,7 @@ void av1_quantize_b_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
       const __m256i v_abs_wt = _mm256_madd_epi16(
           _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
       const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_zbin_ac);
-      if (!_mm256_movemask_ps(_mm256_castsi256_ps(v_cond))) {
+      if (_mm256_testz_si256(v_cond, v_cond)) {
         _mm256_storeu_si256((__m256i *)(qcoeff_ptr + rc), v_zero);
         _mm256_storeu_si256((__m256i *)(dqcoeff_ptr + rc), v_zero);
       } else {
@@ -1028,7 +1028,7 @@ void av1_quantize_b_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
       const __m256i v_abs_wt = _mm256_madd_epi16(
           _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
       const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_zbin_ac);
-      if (!_mm256_movemask_ps(_mm256_castsi256_ps(v_cond))) {
+      if (_mm256_testz_si256(v_cond, v_cond)) {
         _mm256_storeu_si256((__m256i *)(qcoeff_ptr + rc), v_zero);
         _mm256_storeu_si256((__m256i *)(dqcoeff_ptr + rc), v_zero);
       } else {

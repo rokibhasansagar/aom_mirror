@@ -12,11 +12,9 @@
 #include <assert.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "config/aom_config.h"
-#if HAVE_SSE2 && defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 
 #include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
@@ -683,12 +681,10 @@ static void convolve_no_maxpool_padding_replicate(
   }
 }
 
-// CNNConvolve specific to maxpool set as 0 and padding equal to
-// PADDING_VALID.
-void av1_cnn_convolve_no_maxpool_padding_valid_c(
+static inline void convolve_no_maxpool_padding_valid_impl(
     const float **input, int in_width, int in_height, int in_stride,
     const CNN_LAYER_CONFIG *layer_config, float **output, int out_stride,
-    int start_idx, int cstep, int channel_step) {
+    int start_idx, int cstep, int channel_step, bool apply_relu) {
   assert((layer_config->skip_height == 1 && layer_config->skip_width == 1) ||
          !layer_config->maxpool);
   assert(layer_config->filter_height > 1 || layer_config->filter_width > 1);
@@ -713,10 +709,57 @@ void av1_cnn_convolve_no_maxpool_padding_valid_c(
             }
           }
         }
-        output[i][out_index] = sum;
+        output[i][out_index] = apply_relu ? relu(sum) : sum;
       }
     }
   }
+}
+
+// CNNConvolve specific to maxpool set as 0 and padding equal to
+// PADDING_VALID.
+void av1_cnn_convolve_no_maxpool_padding_valid_c(
+    const float **input, int in_width, int in_height, int in_stride,
+    const CNN_LAYER_CONFIG *layer_config, float **output, int out_stride,
+    int start_idx, int cstep, int channel_step) {
+  convolve_no_maxpool_padding_valid_impl(input, in_width, in_height, in_stride,
+                                         layer_config, output, out_stride,
+                                         start_idx, cstep, channel_step, false);
+}
+
+void av1_cnn_convolve_no_maxpool_padding_valid_relu_c(
+    const float **input, int in_width, int in_height, int in_stride,
+    const CNN_LAYER_CONFIG *layer_config, float **output, int out_stride,
+    int start_idx, int cstep, int channel_step) {
+  assert(layer_config->activation == RELU);
+  convolve_no_maxpool_padding_valid_impl(input, in_width, in_height, in_stride,
+                                         layer_config, output, out_stride,
+                                         start_idx, cstep, channel_step, true);
+}
+
+static inline bool can_fuse_relu(const CNN_LAYER_CONFIG *layer_config) {
+  if (layer_config->deconvolve || layer_config->maxpool ||
+      layer_config->pad != PADDING_VALID || layer_config->activation != RELU ||
+      layer_config->branch_copy_type != BRANCH_NO_COPY ||
+      layer_config->branch_combine_type == BRANCH_ADD ||
+      layer_config->bn_params.bn_gamma != NULL) {
+    return false;
+  }
+  if (!((layer_config->filter_width == 5 && layer_config->filter_height == 5 &&
+         layer_config->skip_width == 4 && layer_config->skip_height == 4) ||
+        (layer_config->filter_width == 2 && layer_config->filter_height == 2 &&
+         layer_config->skip_width == 2 && layer_config->skip_height == 2))) {
+    return false;
+  }
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
+#if CONFIG_RUNTIME_CPU_DETECT
+  return av1_cnn_convolve_no_maxpool_padding_valid_relu !=
+         av1_cnn_convolve_no_maxpool_padding_valid_relu_c;
+#else
+  return true;
+#endif
+#else
+  return false;
+#endif
 }
 
 static void av1_cnn_convolve(const float **input, int in_width, int in_height,
@@ -773,6 +816,12 @@ static void av1_cnn_convolve(const float **input, int in_width, int in_height,
             out_stride, start_idx, cstep, ii_shift, jj_shift, channel_step);
         break;
       case PADDING_VALID:
+        if (can_fuse_relu(layer_config)) {
+          av1_cnn_convolve_no_maxpool_padding_valid_relu(
+              input, in_width, in_height, in_stride, layer_config, output,
+              out_stride, start_idx, cstep, channel_step);
+          break;
+        }
         av1_cnn_convolve_no_maxpool_padding_valid(
             input, in_width, in_height, in_stride, layer_config, output,
             out_stride, start_idx, cstep, channel_step);
@@ -1046,7 +1095,9 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
     assert(tensor2[branch].channels == layer_config->out_channels);
 
     // Convolve/Deconvolve
+    bool relu_fused = false;
     if (!cnn_config->layer_config[layer].deconvolve) {
+      relu_fused = can_fuse_relu(layer_config);
       if (thread_data->num_workers > 1) {
         convolve_layer_mt((const float **)tensor1[branch].buf,
                           tensor1[branch].width, tensor1[branch].height,
@@ -1085,7 +1136,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
     }
 
     // Non-linearity
-    if (layer_config->activation != NONE) {
+    if (layer_config->activation != NONE && !relu_fused) {
       av1_cnn_activate(tensor2[branch].buf, tensor2[branch].channels,
                        tensor2[branch].width, tensor2[branch].height,
                        tensor2[branch].stride, layer_config->activation);
@@ -1153,12 +1204,6 @@ Error:
   return success;
 }
 
-// Assume output already has proper allocation
-// Assume input image buffers all have same resolution and strides
-bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
-                                   int stride, const CNN_CONFIG *cnn_config,
-                                   const CNN_THREAD_DATA *thread_data,
-                                   CNN_MULTI_OUT *output) {
 #define INV255_ROW(b)                                                \
   ((b) + 0) / 255.0f, ((b) + 1) / 255.0f, ((b) + 2) / 255.0f,        \
       ((b) + 3) / 255.0f, ((b) + 4) / 255.0f, ((b) + 5) / 255.0f,    \
@@ -1166,14 +1211,31 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
       ((b) + 9) / 255.0f, ((b) + 10) / 255.0f, ((b) + 11) / 255.0f,  \
       ((b) + 12) / 255.0f, ((b) + 13) / 255.0f, ((b) + 14) / 255.0f, \
       ((b) + 15) / 255.0f
-  static const float kInv255Lut[256] = {
-    INV255_ROW(0),   INV255_ROW(16),  INV255_ROW(32),  INV255_ROW(48),
-    INV255_ROW(64),  INV255_ROW(80),  INV255_ROW(96),  INV255_ROW(112),
-    INV255_ROW(128), INV255_ROW(144), INV255_ROW(160), INV255_ROW(176),
-    INV255_ROW(192), INV255_ROW(208), INV255_ROW(224), INV255_ROW(240),
-  };
+static const float kInv255Lut[256] = {
+  INV255_ROW(0),   INV255_ROW(16),  INV255_ROW(32),  INV255_ROW(48),
+  INV255_ROW(64),  INV255_ROW(80),  INV255_ROW(96),  INV255_ROW(112),
+  INV255_ROW(128), INV255_ROW(144), INV255_ROW(160), INV255_ROW(176),
+  INV255_ROW(192), INV255_ROW(208), INV255_ROW(224), INV255_ROW(240),
+};
 #undef INV255_ROW
 
+void av1_cnn_u8_to_f32_255_c(const uint8_t *src, int src_stride, float *dst,
+                             int dst_stride, int width, int height) {
+  for (int i = 0; i < height; ++i) {
+    const uint8_t *const src_row = &src[(ptrdiff_t)i * src_stride];
+    float *const dst_row = &dst[(ptrdiff_t)i * dst_stride];
+    for (int j = 0; j < width; ++j) {
+      dst_row[j] = kInv255Lut[src_row[j]];
+    }
+  }
+}
+
+// Assume output already has proper allocation
+// Assume input image buffers all have same resolution and strides
+bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
+                                   int stride, const CNN_CONFIG *cnn_config,
+                                   const CNN_THREAD_DATA *thread_data,
+                                   CNN_MULTI_OUT *output) {
   const int in_width = width + 2 * cnn_config->ext_width;
   const int in_height = height + 2 * cnn_config->ext_height;
   const int in_channels = cnn_config->layer_config[0].in_channels;
@@ -1211,31 +1273,11 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
                &input[(height - 1) * in_stride - cnn_config->ext_width],
                in_width * sizeof(*input));
     } else {
-      const uint8_t *const dgd_c = dgd[c];
-      const int row_end = width + cnn_config->ext_width;
-#if HAVE_SSE2 && defined(__SSE2__)
-      const __m128i zero = _mm_setzero_si128();
-      const __m128 denom = _mm_set1_ps(255.0f);
-#endif
-      for (int i = -cnn_config->ext_height; i < height + cnn_config->ext_height;
-           ++i) {
-        const uint8_t *const src_row = &dgd_c[i * stride];
-        float *const restrict dst_row = &input[i * in_stride];
-        int j = -cnn_config->ext_width;
-#if HAVE_SSE2 && defined(__SSE2__)
-        for (; j + 8 <= row_end; j += 8) {
-          const __m128i bytes = _mm_loadl_epi64((const __m128i *)(src_row + j));
-          const __m128i words = _mm_unpacklo_epi8(bytes, zero);
-          const __m128 f0 = _mm_div_ps(
-              _mm_cvtepi32_ps(_mm_unpacklo_epi16(words, zero)), denom);
-          const __m128 f1 = _mm_div_ps(
-              _mm_cvtepi32_ps(_mm_unpackhi_epi16(words, zero)), denom);
-          _mm_storeu_ps(&dst_row[j], f0);
-          _mm_storeu_ps(&dst_row[j + 4], f1);
-        }
-#endif
-        for (; j < row_end; ++j) dst_row[j] = kInv255Lut[src_row[j]];
-      }
+      const uint8_t *const src_start =
+          &dgd[c][-(ptrdiff_t)cnn_config->ext_height * stride -
+                  cnn_config->ext_width];
+      av1_cnn_u8_to_f32_255(src_start, stride, inputs[c], in_stride, in_width,
+                            in_height);
     }
   }
   bool success = av1_cnn_predict((const float **)inputs, in_width, in_height,

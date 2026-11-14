@@ -5541,10 +5541,12 @@ int64_t av1_sse_dc_add_8bit_avx2(const uint8_t *src, int src_stride,
   return 16 * (int64_t)(uint32_t)_mm_cvtsi128_si32(acc128);
 }
 
-int64_t av1_dist_block_px_lbd_recon_avx2(const uint8_t *src, int src_stride,
-                                         const uint8_t *dst, int dst_stride,
-                                         const tran_low_t *dqcoeff,
-                                         uint32_t tx_info) {
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int64_t av1_dist_block_px_lbd_recon_generic_avx2(
+    const uint8_t *src, int src_stride, const uint8_t *dst, int dst_stride,
+    const tran_low_t *dqcoeff, uint32_t tx_info) {
   const TX_SIZE tx_size = (TX_SIZE)(tx_info & 0x1fu);
   const TX_TYPE tx_type = (TX_TYPE)((tx_info >> 5) & 0xfu);
   const int eob = (int)((tx_info >> 9) & 0x7ffu);
@@ -5735,6 +5737,113 @@ int64_t av1_dist_block_px_lbd_recon_avx2(const uint8_t *src, int src_stride,
   }
   __m128i s128 = _mm_add_epi32(_mm256_castsi256_si128(v_sse),
                                _mm256_extracti128_si256(v_sse, 1));
+  s128 = _mm_add_epi32(s128, _mm_srli_si128(s128, 8));
+  s128 = _mm_add_epi32(s128, _mm_srli_si128(s128, 4));
+  return 16 * (int64_t)(uint32_t)_mm_cvtsi128_si32(s128);
+}
+
+int64_t av1_dist_block_px_lbd_recon_avx2(const uint8_t *src, int src_stride,
+                                         const uint8_t *dst, int dst_stride,
+                                         const tran_low_t *dqcoeff,
+                                         uint32_t tx_info) {
+  if (UNLIKELY((tx_info & 0x1ffu) != 0)) {
+    return av1_dist_block_px_lbd_recon_generic_avx2(
+        src, src_stride, dst, dst_stride, dqcoeff, tx_info);
+  }
+  const int eob = (int)((tx_info >> 9) & 0x7ffu);
+  assert(eob > 0 && eob <= 16);
+  const intptr_t ds = dst_stride;
+  const intptr_t ss = src_stride;
+  const int kInvCosBit = 12;
+  const int32_t *cospi = cospi_arr(kInvCosBit);
+  const __m128i zero = _mm_setzero_si128();
+  const __m128i s1 = _mm_set1_epi16(1 << (15 - 4));
+  const __m128i p01 =
+      _mm_unpacklo_epi32(loadu32_sse2(dst), loadu32_sse2(dst + ds));
+  const __m128i p32 = _mm_unpacklo_epi32(loadu32_sse2(dst + 3 * ds),
+                                         loadu32_sse2(dst + 2 * ds));
+  const __m128i s01 =
+      _mm_unpacklo_epi32(loadu32_sse2(src), loadu32_sse2(src + ss));
+  const __m128i s32 = _mm_unpacklo_epi32(loadu32_sse2(src + 3 * ss),
+                                         loadu32_sse2(src + 2 * ss));
+  const __m128i v_src = _mm_unpacklo_epi64(s01, s32);
+  __m128i r01, r32;
+  if (eob == 1) {
+    const __m128i w = _mm_set1_epi16(cospi[32] * 8);
+    __m128i dc = _mm_cvtsi32_si128(dqcoeff[0]);
+    dc = _mm_packs_epi32(dc, dc);
+    dc = _mm_mulhrs_epi16(dc, w);
+    dc = _mm_mulhrs_epi16(dc, w);
+    dc = _mm_mulhrs_epi16(dc, s1);
+    dc = _mm_shuffle_epi32(_mm_unpacklo_epi16(dc, dc), 0);
+    r01 = dc;
+    r32 = dc;
+  } else {
+    // Keep 4x4 DCT_DCT butterfly in sync with av1_inv_txfm_avx2.c.
+    const __m128i __rounding = _mm_set1_epi32(1 << (kInvCosBit - 1));
+    const __m128i cospi_p32_p32 = pair_set_epi16(cospi[32], cospi[32]);
+    const __m128i cospi_p32_m32 = pair_set_epi16(cospi[32], -cospi[32]);
+    const __m128i cospi_p48_m16 = pair_set_epi16(cospi[48], -cospi[16]);
+    const __m128i cospi_p16_p48 = pair_set_epi16(cospi[16], cospi[48]);
+
+    const __m128i in01 =
+        _mm_packs_epi32(_mm_loadu_si128((const __m128i *)(dqcoeff + 0)),
+                        _mm_loadu_si128((const __m128i *)(dqcoeff + 4)));
+    const __m128i in23 =
+        _mm_packs_epi32(_mm_loadu_si128((const __m128i *)(dqcoeff + 8)),
+                        _mm_loadu_si128((const __m128i *)(dqcoeff + 12)));
+    const __m128i t0 = _mm_unpacklo_epi16(in01, in23);
+    const __m128i t1 = _mm_unpackhi_epi16(in01, in23);
+    const __m128i c0 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(t0, cospi_p32_p32), __rounding),
+        kInvCosBit);
+    const __m128i d0 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(t0, cospi_p32_m32), __rounding),
+        kInvCosBit);
+    const __m128i c1 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(t1, cospi_p48_m16), __rounding),
+        kInvCosBit);
+    const __m128i d1 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(t1, cospi_p16_p48), __rounding),
+        kInvCosBit);
+    const __m128i x01 = _mm_packs_epi32(c0, d0);
+    const __m128i x32 = _mm_packs_epi32(d1, c1);
+    const __m128i y01 = _mm_adds_epi16(x01, x32);
+    const __m128i y32 = _mm_subs_epi16(x01, x32);
+
+    const __m128i tr0_0 = _mm_unpacklo_epi16(y01, _mm_srli_si128(y01, 8));
+    const __m128i tr0_1 = _mm_unpacklo_epi16(_mm_srli_si128(y32, 8), y32);
+    const __m128i tr1_0 = _mm_unpacklo_epi32(tr0_0, tr0_1);
+    const __m128i tr1_1 = _mm_unpackhi_epi32(tr0_0, tr0_1);
+
+    const __m128i tc0 = _mm_unpacklo_epi16(tr1_0, tr1_1);
+    const __m128i tc1 = _mm_unpackhi_epi16(tr1_0, tr1_1);
+    const __m128i cc0 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(tc0, cospi_p32_p32), __rounding),
+        kInvCosBit);
+    const __m128i dc0 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(tc0, cospi_p32_m32), __rounding),
+        kInvCosBit);
+    const __m128i cc1 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(tc1, cospi_p48_m16), __rounding),
+        kInvCosBit);
+    const __m128i dc1 = _mm_srai_epi32(
+        _mm_add_epi32(_mm_madd_epi16(tc1, cospi_p16_p48), __rounding),
+        kInvCosBit);
+    const __m128i xc01 = _mm_packs_epi32(cc0, dc0);
+    const __m128i xc32 = _mm_packs_epi32(dc1, cc1);
+    r01 = _mm_mulhrs_epi16(_mm_adds_epi16(xc01, xc32), s1);
+    r32 = _mm_mulhrs_epi16(_mm_subs_epi16(xc01, xc32), s1);
+  }
+  const __m128i u01 = _mm_adds_epi16(r01, _mm_unpacklo_epi8(p01, zero));
+  const __m128i u32 = _mm_adds_epi16(r32, _mm_unpacklo_epi8(p32, zero));
+  const __m128i recon = _mm_packus_epi16(u01, u32);
+  const __m128i va =
+      _mm_or_si128(_mm_subs_epu8(v_src, recon), _mm_subs_epu8(recon, v_src));
+  const __m128i vlo = _mm_unpacklo_epi8(va, zero);
+  const __m128i vhi = _mm_unpackhi_epi8(va, zero);
+  __m128i s128 =
+      _mm_add_epi32(_mm_madd_epi16(vlo, vlo), _mm_madd_epi16(vhi, vhi));
   s128 = _mm_add_epi32(s128, _mm_srli_si128(s128, 8));
   s128 = _mm_add_epi32(s128, _mm_srli_si128(s128, 4));
   return 16 * (int64_t)(uint32_t)_mm_cvtsi128_si32(s128);
