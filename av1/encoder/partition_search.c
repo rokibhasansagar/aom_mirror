@@ -4365,8 +4365,10 @@ static void free_pc_subtree_arena(PcTreeArena *arena, PmcPoolHeader *pool,
       node->split[0] = arena->free_head;
       arena->free_head = node;
     }
-  } else {
+  } else if (!node->is_embedded) {
     aom_free(node);
+  } else {
+    av1_init_pc_tree_root(node, node->block_size);
   }
 }
 
@@ -6805,10 +6807,8 @@ static bool ml_partition_search_whole_tree(AV1_COMP *const cpi, ThreadData *td,
     // First, let's take the easy approach.
     // We require that the ml model has to provide partition decisions for the
     // whole superblock.
-    td->pc_root = av1_alloc_pc_tree_node(bsize);
-    if (!td->pc_root)
-      aom_internal_error(error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+    td->pc_root = &td->pc_root_buf;
     build_pc_tree_from_part_decision(&partition_decision, bsize, td->pc_root,
                                      error_info);
 
@@ -7136,10 +7136,8 @@ static bool ml_partition_search_partial(AV1_COMP *const cpi, ThreadData *td,
   features.frame_height = cpi->frame_info.frame_height;
   features.block_size = bsize;
   av1_ext_part_send_features(ext_part_controller, &features);
-  td->pc_root = av1_alloc_pc_tree_node(bsize);
-  if (!td->pc_root)
-    aom_internal_error(x->e_mbd.error_info, AOM_CODEC_MEM_ERROR,
-                       "Failed to allocate PC_TREE");
+  av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+  td->pc_root = &td->pc_root_buf;
 
   RD_STATS rdcost;
   const bool valid_partition =
@@ -7195,10 +7193,8 @@ bool av1_rd_partition_search(AV1_COMP *const cpi, ThreadData *td,
   int num_configs;
   int i = 0;
   do {
-    td->pc_root = av1_alloc_pc_tree_node(bsize);
-    if (!td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+    td->pc_root = &td->pc_root_buf;
     num_configs = read_partition_tree(cpi, td->pc_root, xd->error_info, i);
     if (num_configs <= 0) {
       av1_free_pc_tree_recursive(td->pc_root, av1_num_planes(cm), 0, 0,
@@ -7230,10 +7226,8 @@ bool av1_rd_partition_search(AV1_COMP *const cpi, ThreadData *td,
   aom_free(x->rdcost);
   x->rdcost = NULL;
   // Encode with the partition configuration with the smallest rdcost.
-  td->pc_root = av1_alloc_pc_tree_node(bsize);
-  if (!td->pc_root)
-    aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                       "Failed to allocate PC_TREE");
+  av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+  td->pc_root = &td->pc_root_buf;
   read_partition_tree(cpi, td->pc_root, xd->error_info, best_idx);
   rd_search_for_fixed_partition(cpi, td, tile_data, tp, sms_root, mi_row,
                                 mi_col, bsize, td->pc_root);

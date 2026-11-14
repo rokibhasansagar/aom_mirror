@@ -84,7 +84,7 @@ static inline void alloc_compressor_data(AV1_COMP *cpi) {
   }
   if (is_stat_generation_stage(cpi) || cpi->ppi->lap_enabled) {
     cpi->td.firstpass_ctx =
-        av1_alloc_pmc(cpi, BLOCK_16X16, &cpi->td.shared_coeff_buf);
+        av1_alloc_pmc_unpooled(cpi, BLOCK_16X16, &cpi->td.shared_coeff_buf);
     if (!cpi->td.firstpass_ctx)
       aom_internal_error(cm->error, AOM_CODEC_MEM_ERROR,
                          "Failed to allocate PICK_MODE_CONTEXT");

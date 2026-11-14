@@ -713,6 +713,11 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
       av1_set_vert_loop_filter_done(&cpi->common, lf_sync,
                                     cpi->common.seq_params->mib_size_log2);
     }
+    if (thread_data->td != NULL && thread_data->td->pc_root != NULL) {
+      av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm),
+                                 0, 0, cpi->sf.part_sf.partition_search_type);
+      thread_data->td->pc_root = NULL;
+    }
     return 0;
   }
   error_info->setjmp = 1;
@@ -723,10 +728,8 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
   // Preallocate the pc_tree for realtime coding to reduce the cost of memory
   // allocation.
   if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
-    thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
-    if (!thread_data->td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    thread_data->td->pc_root = av1_init_pc_tree_root(
+        &thread_data->td->pc_root_buf, cm->seq_params->sb_size);
   } else {
     thread_data->td->pc_root = NULL;
   }
@@ -879,10 +882,8 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   // Preallocate the pc_tree for realtime coding to reduce the cost of memory
   // allocation.
   if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
-    thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
-    if (!thread_data->td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
+    thread_data->td->pc_root = av1_init_pc_tree_root(
+        &thread_data->td->pc_root_buf, cm->seq_params->sb_size);
   } else {
     thread_data->td->pc_root = NULL;
   }
@@ -1105,8 +1106,8 @@ void av1_init_tile_thread_data(AV1_PRIMARY *ppi, int is_first_pass) {
       if ((is_first_pass || ppi->lap_enabled) &&
           i < p_mt_info->num_mod_workers[MOD_FP]) {
         // Set up firstpass PICK_MODE_CONTEXT.
-        td->firstpass_ctx =
-            av1_alloc_pmc(ppi->cpi, BLOCK_16X16, &td->shared_coeff_buf);
+        td->firstpass_ctx = av1_alloc_pmc_unpooled(ppi->cpi, BLOCK_16X16,
+                                                   &td->shared_coeff_buf);
         if (!td->firstpass_ctx)
           aom_internal_error(&ppi->error, AOM_CODEC_MEM_ERROR,
                              "Failed to allocate PICK_MODE_CONTEXT");
@@ -1125,13 +1126,6 @@ void av1_init_tile_thread_data(AV1_PRIMARY *ppi, int is_first_pass) {
         if (av1_setup_sms_tree(ppi->cpi, td)) {
           aom_internal_error(&ppi->error, AOM_CODEC_MEM_ERROR,
                              "Failed to allocate SMS tree");
-        }
-
-        for (int x = 0; x < 2; x++) {
-          AOM_CHECK_MEM_ERROR(
-              &ppi->error, td->hash_value_buffer[x],
-              (uint32_t *)aom_malloc(AOM_BUFFER_SIZE_FOR_BLOCK_HASH *
-                                     sizeof(*td->hash_value_buffer[x])));
         }
 
         // Allocate frame counters in thread data.
@@ -1698,7 +1692,14 @@ static inline void prepare_enc_workers(AV1_COMP *cpi, AVxWorkerHook hook,
   for (int i = num_workers - 1; i >= 0; i--) {
     EncWorkerData *const thread_data = &mt_info->tile_thr_data[i];
     ThreadData *const td = (i == 0) ? &cpi->td : thread_data->original_td;
-    if (td) av1_dealloc_mb_data(&td->mb, av1_num_planes(cm));
+    if (td) {
+      av1_dealloc_mb_data(&td->mb, av1_num_planes(cm));
+      if (td->pc_root != NULL) {
+        av1_free_pc_tree_recursive(td->pc_root, av1_num_planes(cm), 0, 0,
+                                   cpi->sf.part_sf.partition_search_type);
+        td->pc_root = NULL;
+      }
+    }
   }
 
   for (int i = num_workers - 1; i >= 0; i--) {
@@ -1732,6 +1733,17 @@ static inline void prepare_enc_workers(AV1_COMP *cpi, AVxWorkerHook hook,
       thread_data->td->rd_counts = cpi->td.rd_counts;
       thread_data->td->mb.obmc_buffer = thread_data->td->obmc_buffer;
 
+      if (av1_use_hash_me(cpi)) {
+        for (int x = 0; x < 2; x++) {
+          if (thread_data->td->hash_value_buffer[x] == NULL) {
+            CHECK_MEM_ERROR(
+                cm, thread_data->td->hash_value_buffer[x],
+                (uint32_t *)aom_malloc(
+                    AOM_BUFFER_SIZE_FOR_BLOCK_HASH *
+                    sizeof(*thread_data->td->hash_value_buffer[x])));
+          }
+        }
+      }
       for (int x = 0; x < 2; x++) {
         thread_data->td->mb.intrabc_hash_info.hash_value_buffer[x] =
             thread_data->td->hash_value_buffer[x];
