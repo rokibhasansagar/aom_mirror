@@ -3668,6 +3668,12 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
   const int sharpness = cpi->oxcf.algo_cfg.sharpness;
   const int64_t txb_rdmult =
       av1_get_txb_rdmult_lbd(cpi, x, is_inter, PLANE_TYPE_Y, sharpness);
+  const int multi_rdmult = x->rdmult;
+#if defined(__SIZEOF_INT128__)
+  const uint64_t multi_rdmult_u =
+      (multi_rdmult > 0) ? (uint64_t)(uint32_t)multi_rdmult : 1u;
+  const uint64_t multi_rdmult_inv = UINT64_MAX / multi_rdmult_u;
+#endif
 #if TX_SEARCH_FWD_AVX2
   int16_t col_raw[2 * 256 + 16];
   int16_t *const col_cache =
@@ -3765,7 +3771,7 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
 
     // If rd cost based on coeff rate alone cannot beat best_rd, terminate
     // early (this_dist is always non-negative).
-    const int rdmult = x->rdmult;
+    const int rdmult = multi_rdmult;
     if (RDCOST(rdmult, rate_cost, 0) >= best_rd) {
       txk_order >>= 4;
       continue;
@@ -3785,11 +3791,10 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
     } else {
       int64_t tx_domain_dist = 0;
       if (UNLIKELY((lcfg & LCFG_HIGH_ENERGY) != 0)) {
-        int64_t tx_domain_sse;
-        dist_block_tx_domain_fast(
-            x, p->coeff + block_offset, p->dqcoeff + block_offset, n_coeffs,
-            tx_domain_shift, /*is_hbd=*/0, cur_txs, tx_type, qm_ptr, NULL,
-            &tx_domain_dist, &tx_domain_sse);
+        dist_block_tx_domain_fast(x, p->coeff + block_offset,
+                                  p->dqcoeff + block_offset, n_coeffs,
+                                  tx_domain_shift, /*is_hbd=*/0, cur_txs,
+                                  tx_type, qm_ptr, NULL, &tx_domain_dist, NULL);
       }
       const int blk_r = (uint8_t)(multi_pack >> 16);
       const int blk_c = (uint8_t)(multi_pack >> 24);
@@ -3835,8 +3840,24 @@ static void search_tx_type_multi_lbd(const AV1_COMP *cpi, MACROBLOCK *x,
                        ((uint64_t)1 << (62 - AV1_PROB_COST_SHIFT))) {
           const int64_t num = ((int64_t)best_rd << AV1_PROB_COST_SHIFT) -
                               (1LL << (AV1_PROB_COST_SHIFT - 1)) + rdmult - 1;
-          const int64_t rc64 = (num <= 0) ? 0 : (num / rdmult);
-          best_rate_ceil = (rc64 > INT_MAX) ? INT_MAX : (int)rc64;
+          if (num <= 0) {
+            best_rate_ceil = 0;
+          } else {
+#if defined(__SIZEOF_INT128__)
+            // With inv = floor((2^64 - 1) / d) and 0 < unum < 2^63,
+            // d * inv > 2^64 - 1 - d gives floor(unum / d) - 1 <= q <=
+            // floor(unum / d), so a single remainder step is exact for d > 0.
+            assert(multi_rdmult > 0);
+            const uint64_t unum = (uint64_t)num;
+            uint64_t q =
+                (uint64_t)(((__uint128_t)unum * multi_rdmult_inv) >> 64);
+            q += (unum - q * multi_rdmult_u >= multi_rdmult_u);
+            best_rate_ceil = (q > (uint64_t)INT_MAX) ? INT_MAX : (int)q;
+#else
+            const int64_t rc64 = num / rdmult;
+            best_rate_ceil = (rc64 > INT_MAX) ? INT_MAX : (int)rc64;
+#endif
+          }
         } else {
           best_rate_ceil = INT_MAX;
         }
@@ -4130,10 +4151,9 @@ static AOM_FORCE_INLINE void finish_single_cand_lbd(
       int64_t tx_domain_dist = 0;
       const bool use_max_dist = is_high_energy && !calc_px_final;
       if (UNLIKELY(use_max_dist)) {
-        int64_t tx_domain_sse;
-        dist_block_tx_domain_fast(
-            x, coeff_ptr, dqcoeff_ptr, n_coeffs, tx_domain_shift, /*is_hbd=*/0,
-            tx_size, tx_type, qm_ptr, NULL, &tx_domain_dist, &tx_domain_sse);
+        dist_block_tx_domain_fast(x, coeff_ptr, dqcoeff_ptr, n_coeffs,
+                                  tx_domain_shift, /*is_hbd=*/0, tx_size,
+                                  tx_type, qm_ptr, NULL, &tx_domain_dist, NULL);
       }
       if (need_recon_intra) {
         inv_txfm_add_lbd_nonlossless(dqcoeff_ptr, dst, dst_stride,

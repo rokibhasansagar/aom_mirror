@@ -5541,6 +5541,17 @@ int64_t av1_sse_dc_add_8bit_avx2(const uint8_t *src, int src_stride,
   return 16 * (int64_t)(uint32_t)_mm_cvtsi128_si32(acc128);
 }
 
+static AOM_FORCE_INLINE __m128i load_2x64_no_stlf(const uint8_t *p0,
+                                                  const uint8_t *p1) {
+#if defined(__GNUC__) || defined(__clang__)
+  const __m128d d0 = _mm_castsi128_pd(_mm_loadl_epi64((const __m128i *)p0));
+  return _mm_castpd_si128(_mm_loadh_pd(d0, (const double *)p1));
+#else
+  return _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)p0),
+                            _mm_loadl_epi64((const __m128i *)p1));
+#endif
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
@@ -5565,13 +5576,9 @@ static int64_t av1_dist_block_px_lbd_recon_generic_avx2(
   if (bsw == 8) {
     AOM_FDCT_NO_UNROLL
     do {
-      const __m128i r01 =
-          _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)dst),
-                             _mm_loadl_epi64((const __m128i *)(dst + ds)));
+      const __m128i r01 = load_2x64_no_stlf(dst, dst + ds);
       dst += 2 * ds;
-      const __m128i r23 =
-          _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)dst),
-                             _mm_loadl_epi64((const __m128i *)(dst + ds)));
+      const __m128i r23 = load_2x64_no_stlf(dst, dst + ds);
       dst += 2 * ds;
       _mm256_store_si256(
           (__m256i *)rp,
@@ -5676,20 +5683,16 @@ static int64_t av1_dist_block_px_lbd_recon_generic_avx2(
   if (bsw == 8) {
     AOM_FDCT_NO_UNROLL
     do {
-      const __m128i s01 =
-          _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)src),
-                             _mm_loadl_epi64((const __m128i *)(src + ss)));
+      const __m128i s01 = load_2x64_no_stlf(src, src + ss);
+      const __m128i r01 = load_2x64_no_stlf(rc, rc + 8);
       src += 2 * ss;
-      const __m256i d01 = _mm256_sub_epi16(
-          _mm256_cvtepu8_epi16(s01),
-          _mm256_cvtepu8_epi16(_mm_load_si128((const __m128i *)rc)));
-      const __m128i s23 =
-          _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)src),
-                             _mm_loadl_epi64((const __m128i *)(src + ss)));
+      const __m256i d01 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(s01),
+                                           _mm256_cvtepu8_epi16(r01));
+      const __m128i s23 = load_2x64_no_stlf(src, src + ss);
+      const __m128i r23 = load_2x64_no_stlf(rc + 16, rc + 24);
       src += 2 * ss;
-      const __m256i d23 = _mm256_sub_epi16(
-          _mm256_cvtepu8_epi16(s23),
-          _mm256_cvtepu8_epi16(_mm_load_si128((const __m128i *)(rc + 16))));
+      const __m256i d23 = _mm256_sub_epi16(_mm256_cvtepu8_epi16(s23),
+                                           _mm256_cvtepu8_epi16(r23));
       rc += 32;
       v_sse = _mm256_add_epi32(v_sse,
                                _mm256_add_epi32(_mm256_madd_epi16(d01, d01),
