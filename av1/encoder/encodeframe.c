@@ -1465,12 +1465,16 @@ static inline void encode_sb_row(AV1_COMP *cpi, ThreadData *td,
         // update context
         int wt_left = AVG_CDF_WEIGHT_LEFT;
         int wt_tr = AVG_CDF_WEIGHT_TOP_RIGHT;
+        const int is_intra_only = frame_is_intra_only(&cpi->common);
+        const int allow_intrabc = av1_allow_intrabc(&cpi->common);
         if (tile_info->mi_col_end > (mi_col + mib_size))
-          av1_avg_cdf_symbols(xd->tile_ctx, x->row_ctx + sb_col_in_tile,
-                              wt_left, wt_tr);
+          av1_avg_cdf_symbols_frame(xd->tile_ctx, x->row_ctx + sb_col_in_tile,
+                                    wt_left, wt_tr, is_intra_only,
+                                    allow_intrabc);
         else
-          av1_avg_cdf_symbols(xd->tile_ctx, x->row_ctx + sb_col_in_tile - 1,
-                              wt_left, wt_tr);
+          av1_avg_cdf_symbols_frame(xd->tile_ctx,
+                                    x->row_ctx + sb_col_in_tile - 1, wt_left,
+                                    wt_tr, is_intra_only, allow_intrabc);
       }
     }
 

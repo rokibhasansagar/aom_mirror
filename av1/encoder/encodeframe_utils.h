@@ -404,8 +404,66 @@ void av1_update_picked_ref_frames_mask(MACROBLOCK *const x, int ref_type,
                                        BLOCK_SIZE bsize, int mib_size,
                                        int mi_row, int mi_col);
 
-void av1_avg_cdf_symbols(FRAME_CONTEXT *ctx_left, FRAME_CONTEXT *ctx_tr,
-                         int wt_left, int wt_tr);
+static inline void av1_avg_cdf_strided(aom_cdf_prob *dst,
+                                       const aom_cdf_prob *src, int num_cdfs,
+                                       int cdf_stride, int nsymbs) {
+  for (int i = 0; i < num_cdfs; ++i) {
+    for (int j = 0; j <= nsymbs; ++j) {
+      const uint16_t a = dst[i * cdf_stride + j];
+      const uint16_t b = src[i * cdf_stride + j];
+      dst[i * cdf_stride + j] =
+          (aom_cdf_prob)((a + ((uint16_t)(a + b) >> 1) + 1) >> 1);
+    }
+  }
+}
+
+static inline void av1_avg_cdf_strided_tables(FRAME_CONTEXT *ctx_left,
+                                              const FRAME_CONTEXT *ctx_tr,
+                                              int include_intrabc) {
+#define AVG_STRIDE_FAST(cname_left, cname_tr, nsymbs, cdf_stride)            \
+  do {                                                                       \
+    aom_cdf_prob *const cdf_ptr_left = (aom_cdf_prob *)(cname_left);         \
+    const aom_cdf_prob *const cdf_ptr_tr = (const aom_cdf_prob *)(cname_tr); \
+    const int array_size = (int)(sizeof(cname_left) / sizeof(aom_cdf_prob)); \
+    const int num_cdfs = array_size / (cdf_stride);                          \
+    av1_avg_cdf_strided(cdf_ptr_left, cdf_ptr_tr, num_cdfs, (cdf_stride),    \
+                        (nsymbs));                                           \
+  } while (0)
+  for (int j = 0; j < PALETTE_SIZES; ++j) {
+    const int nsymbs = j + PALETTE_MIN_SIZE;
+    AVG_STRIDE_FAST(ctx_left->palette_y_color_index_cdf[j],
+                    ctx_tr->palette_y_color_index_cdf[j], nsymbs,
+                    CDF_SIZE(PALETTE_COLORS));
+    AVG_STRIDE_FAST(ctx_left->palette_uv_color_index_cdf[j],
+                    ctx_tr->palette_uv_color_index_cdf[j], nsymbs,
+                    CDF_SIZE(PALETTE_COLORS));
+  }
+  AVG_STRIDE_FAST(ctx_left->uv_mode_cdf[0], ctx_tr->uv_mode_cdf[0],
+                  UV_INTRA_MODES - 1, CDF_SIZE(UV_INTRA_MODES));
+  for (int i = 0; i < 4; ++i) {
+    AVG_STRIDE_FAST(ctx_left->partition_cdf[i], ctx_tr->partition_cdf[i], 4,
+                    CDF_SIZE(10));
+  }
+  for (int i = 16; i < PARTITION_CONTEXTS; ++i) {
+    AVG_STRIDE_FAST(ctx_left->partition_cdf[i], ctx_tr->partition_cdf[i], 8,
+                    CDF_SIZE(10));
+  }
+  AVG_STRIDE_FAST(ctx_left->tx_size_cdf[0], ctx_tr->tx_size_cdf[0],
+                  MAX_TX_DEPTH, CDF_SIZE(MAX_TX_DEPTH + 1));
+  AVG_STRIDE_FAST(ctx_left->intra_ext_tx_cdf[1], ctx_tr->intra_ext_tx_cdf[1], 7,
+                  CDF_SIZE(TX_TYPES));
+  AVG_STRIDE_FAST(ctx_left->intra_ext_tx_cdf[2], ctx_tr->intra_ext_tx_cdf[2], 5,
+                  CDF_SIZE(TX_TYPES));
+  if (include_intrabc) {
+    AVG_STRIDE_FAST(ctx_left->inter_ext_tx_cdf[1], ctx_tr->inter_ext_tx_cdf[1],
+                    16, CDF_SIZE(TX_TYPES));
+    AVG_STRIDE_FAST(ctx_left->inter_ext_tx_cdf[2], ctx_tr->inter_ext_tx_cdf[2],
+                    12, CDF_SIZE(TX_TYPES));
+    AVG_STRIDE_FAST(ctx_left->inter_ext_tx_cdf[3], ctx_tr->inter_ext_tx_cdf[3],
+                    2, CDF_SIZE(TX_TYPES));
+  }
+#undef AVG_STRIDE_FAST
+}
 
 void av1_source_content_sb(AV1_COMP *cpi, MACROBLOCK *x, TileDataEnc *tile_data,
                            int mi_row, int mi_col);
