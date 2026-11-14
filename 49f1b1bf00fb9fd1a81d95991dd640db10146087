@@ -27,6 +27,30 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "46f19f84_656982f8",
+        "filename": "av1/encoder/encodetxb.c",
+        "patchSetId": 13
+      },
+      "lineNbr": 375,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-14T17:46:31Z",
+      "side": 1,
+      "message": "Done. Split the eob \u003d\u003d 2 transform block cost and pack paths into https://aomedia-review.googlesource.com/c/aom/+/220821 and added the matching eob \u003d\u003d 2 \u0026\u0026 tx_class \u003d\u003d TX_CLASS_2D \u0026\u0026 (unsigned int)(tcoeff[0] + NUM_BASE_LEVELS) \u003c\u003d 2 * NUM_BASE_LEVELS fast path (with c \u003d\u003d 0 split out of the loop) in av1_write_coeffs_txb.",
+      "parentUuid": "fc538133_5049841c",
+      "range": {
+        "startLine": 369,
+        "startChar": 0,
+        "endLine": 375,
+        "endChar": 9999
+      },
+      "revId": "49f1b1bf00fb9fd1a81d95991dd640db10146087",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "e42bb5f4_4bc409cc",
         "filename": "av1/encoder/intra_mode_search.h",
         "patchSetId": 13
