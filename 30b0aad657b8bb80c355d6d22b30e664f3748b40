@@ -16,6 +16,24 @@
       "message": "These can all be `do/while` I think.",
       "revId": "30b0aad657b8bb80c355d6d22b30e664f3748b40",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e5d3ebda_10439a60",
+        "filename": "av1/common/arm/highbd_inv_txfm_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 5739,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-15T04:34:19Z",
+      "side": 1,
+      "message": "Done. Converted all the row and column loops in `highbd_inv_txfm_dc_only_neon` (`w \u003d\u003d 4`, `w \u003d\u003d 8`, `w \u003d\u003d 16`, `w \u003d\u003d 32`, and `w \u003d\u003d 64`) to `do/while`.",
+      "parentUuid": "9cb40e4f_c5660631",
+      "revId": "30b0aad657b8bb80c355d6d22b30e664f3748b40",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
