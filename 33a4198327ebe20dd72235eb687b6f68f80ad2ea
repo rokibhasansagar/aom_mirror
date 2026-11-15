@@ -1,0 +1,27 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "97bc8151_812fec52",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 1
+      },
+      "lineNbr": 13,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-15T01:34:08Z",
+      "side": 1,
+      "message": "1T?\n\nThis should be OK if it\u0027s showing improvement on modern hardware. Note `aom_satd_neon` was split to two accumulators in https://aomedia-review.git.corp.google.com/c/aom/+/180543.\n\nTwo accumulators were also used in https://aomedia-review.git.corp.google.com/c/aom/+/215162 for a Neoverse N3, so I wonder if this is somewhat noise.",
+      "range": {
+        "startLine": 13,
+        "startChar": 17,
+        "endLine": 13,
+        "endChar": 19
+      },
+      "revId": "33a4198327ebe20dd72235eb687b6f68f80ad2ea",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
