@@ -1,0 +1,44 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "85d482a1_38fdc26b",
+        "filename": "aom_dsp/arm/highbd_intrapred_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 45,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-15T02:06:00Z",
+      "side": 1,
+      "message": "I think this should be OK with visual studio builds. There are a couple other places like this.",
+      "revId": "eb8d1c7d956fd961688c260c396349153592390f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "90adc6bc_d00a9512",
+        "filename": "aom_dsp/arm/highbd_intrapred_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 56,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-15T02:06:00Z",
+      "side": 1,
+      "message": "!\u003d will work given the assert; here an elsewhere.",
+      "range": {
+        "startLine": 56,
+        "startChar": 13,
+        "endLine": 56,
+        "endChar": 14
+      },
+      "revId": "eb8d1c7d956fd961688c260c396349153592390f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
