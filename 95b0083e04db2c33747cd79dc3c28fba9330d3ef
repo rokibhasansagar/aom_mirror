@@ -19,6 +19,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "e9ce4ac5_372f2717",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 43,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-16T14:44:23Z",
+      "side": 1,
+      "message": "Done. Removed the unused type aliases.",
+      "parentUuid": "f4986cef_9510809d",
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "82c3f839_76381ecc",
@@ -33,6 +51,24 @@
       "side": 1,
       "message": "nit: Consider adding `assert(n_coeffs \u003e\u003d kStep \u0026\u0026 n_coeffs % kStep \u003d\u003d 0)` after the `n_coeffs \u003c kStep` fallback here (and similarly in `QuantizeLp` at line 226, `QuantizeBTemplate` at line 455, and `assert(block_size \u003e\u003d kStep \u0026\u0026 block_size % kStep \u003d\u003d 0)` in `BlockError` at line 519). In particular, when `log_scale \u003e 0`, the `if (log_scale \u003d\u003d 0 \u0026\u0026 n_coeffs \u003c kStep)` branch is not taken, so `n_coeffs \u003e\u003d kStep` (`32` on AVX-512) is an unasserted precondition.",
       "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b2e0175d_46d1d07d",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 321,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-16T14:44:23Z",
+      "side": 1,
+      "message": "Done. Added assert(n_coeffs \u003e\u003d kStep \u0026\u0026 n_coeffs % kStep \u003d\u003d 0) in QuantizeLp, QuantizeFpTemplate, and QuantizeBTemplate, and assert(block_size \u003e\u003d kStep \u0026\u0026 block_size % kStep \u003d\u003d 0) in BlockError.",
+      "parentUuid": "82c3f839_76381ecc",
       "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -55,6 +91,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "84d16eb2_579d3790",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 340,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-16T14:44:23Z",
+      "side": 1,
+      "message": "Done. Guarded UpdateQpFp and UpdateQpB (along with their loops) under if (n_coeffs \u003e kStep) to match QuantizeLp.",
+      "parentUuid": "650ebb73_8ee587e2",
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "5b466f06_85f7ade0",
@@ -73,6 +127,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "3d59a45d_1e40a04f",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 9
+      },
+      "lineNbr": 420,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-16T14:44:23Z",
+      "side": 1,
+      "message": "Done. Added static_assert(log_scale \u003e\u003d 0 \u0026\u0026 log_scale \u003c\u003d 2, ...) and clamped the shift amount via constexpr int kScale \u003d log_scale \u003e 0 ? log_scale : 1; in the else branch so QuantizeBStep\u003c0\u003e keeps shift counts in [1, 15].",
+      "parentUuid": "5b466f06_85f7ade0",
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "c7e4774f_c33ea7b7",
@@ -87,6 +159,24 @@
       "side": 1,
       "message": "IMPORTANT: Could you add `TX_4X4` (`n_coeffs \u003d\u003d 16 \u003c kStep`), `TX_4X8` or `TX_8X4` (`n_coeffs \u003d\u003d 32 \u003d\u003d kStep`), and `TX_8X8` (`n_coeffs \u003d\u003d 64`) test entries here for `av1_quantize_fp_avx512` and `aom_quantize_b_avx512`? Currently `kQParamArrayAvx512` only tests `n_coeffs \u003e\u003d 64` for `av1_quantize_fp_avx512` and `TX_16X16` (`n_coeffs \u003d\u003d 256`) for `aom_quantize_b_avx512`, leaving the `n_coeffs \u003c kStep` fallback to AVX2 (lines 321 and 449 of `av1_quantize_hwy.h`) and the single-step `n_coeffs \u003d\u003d kStep` path untested.",
       "isAi": true,
+      "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e9323fc1_75b31c5f",
+        "filename": "test/quantize_func_test.cc",
+        "patchSetId": 9
+      },
+      "lineNbr": 776,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-16T14:44:23Z",
+      "side": 1,
+      "message": "Done. Added TX_4X4, TX_4X8, TX_8X4, and TX_8X8 test entries for both av1_quantize_fp_avx512 and aom_quantize_b_avx512.",
+      "parentUuid": "c7e4774f_c33ea7b7",
       "revId": "95b0083e04db2c33747cd79dc3c28fba9330d3ef",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
