@@ -36,6 +36,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "15f4d71f_90e777a1",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 4
+      },
+      "lineNbr": 20,
+      "author": {
+        "id": 5281361
+      },
+      "writtenOn": "2026-11-16T18:48:56Z",
+      "side": 1,
+      "message": "Done — added `Bug: b:578206319` alongside `Bug: b:568026769` in the commit message.",
+      "parentUuid": "e30e7f99_53471648",
+      "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "98955d0f_708f0eb8",
@@ -49,6 +67,24 @@
       "writtenOn": "2026-11-14T03:32:47Z",
       "side": 1,
       "message": "What will be the process for maintaining and updating these? I suppose we expect them to be relatively stable with only minor hand edits if needed?",
+      "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c7f454fc_4b6e101d",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 4
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5281361
+      },
+      "writtenOn": "2026-11-16T18:48:56Z",
+      "side": 1,
+      "message": "Yes — we expect this foundational set to be relatively stable, with occasional minor hand edits in-tree if APIs or conventions evolve (or suppressing any noisy rule via `exclude_rules` in `DIR_METADATA`). In addition, our KB generator supports incremental updates from new review history, so we can optionally propose periodic refresh CLs for you to review if useful.",
+      "parentUuid": "98955d0f_708f0eb8",
       "revId": "b9db963bb66a5fba19eda197ac225566b7c70b6d",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
