@@ -24,6 +24,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "70fdd941_7bd78572",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 593,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T16:19:27Z",
+      "side": 1,
+      "message": "Done. Combined into MAKE_AV1_QUANTIZE_FP_WXH(w, h, suffix).",
+      "parentUuid": "a65e44d7_ab842f21",
+      "range": {
+        "startLine": 593,
+        "startChar": 29,
+        "endLine": 593,
+        "endChar": 34
+      },
+      "revId": "22db64870a9c5d76d1814905181ef0e77b473d4c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "50329247_ef3c0f33",
@@ -47,6 +71,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "295a105e_282b168a",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 629,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T16:19:27Z",
+      "side": 1,
+      "message": "Done. Combined into MAKE_AOM_QUANTIZE_B_WXH(w, h, suffix).",
+      "parentUuid": "50329247_ef3c0f33",
+      "range": {
+        "startLine": 629,
+        "startChar": 28,
+        "endLine": 629,
+        "endChar": 33
+      },
+      "revId": "22db64870a9c5d76d1814905181ef0e77b473d4c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "ce24f657_6cf8fe9e",
@@ -60,6 +108,30 @@
       "writtenOn": "2026-11-17T16:04:48Z",
       "side": 1,
       "message": "Why is `av1_quantize_fp_32x32_avx512` used for block size 16x64? the function name should reflect what block sizes it supports.",
+      "range": {
+        "startLine": 797,
+        "startChar": 40,
+        "endLine": 798,
+        "endChar": 66
+      },
+      "revId": "22db64870a9c5d76d1814905181ef0e77b473d4c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "3e2e3a98_57b4a548",
+        "filename": "test/quantize_func_test.cc",
+        "patchSetId": 10
+      },
+      "lineNbr": 798,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T16:19:27Z",
+      "side": 1,
+      "message": "av1_quantize_fp_32x32 is the pre-existing RTCD symbol dispatched by qparam-\u003elog_scale in av1_quantize_fp_facade() (av1/encoder/av1_quantize.c:311-315) for all log_scale \u003d\u003d 1 transforms (256 \u003c 2D_pels \u003c\u003d 1024 in av1_get_tx_scale()), which includes TX_32X32, TX_16X64 (16 * 64 \u003d\u003d 1024), and TX_64X16 (as well as TX_16X32 / TX_32X16). This mirrors the existing kQParamArrayAvx2 test cases at lines 548-553.",
+      "parentUuid": "ce24f657_6cf8fe9e",
       "range": {
         "startLine": 797,
         "startChar": 40,
