@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <tuple>
 
@@ -20,11 +21,14 @@
 #include "config/av1_rtcd.h"
 
 #include "aom_ports/aom_timer.h"
+#include "aom_ports/bitops.h"
 #include "aom_ports/mem.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/idct.h"
 #include "av1/common/scan.h"
 #include "av1/common/txb_common.h"
+#include "av1/encoder/block.h"
+#include "av1/encoder/cost.h"
 #include "test/acm_random.h"
 #include "test/register_state_check.h"
 #include "test/util.h"
@@ -429,5 +433,383 @@ INSTANTIATE_TEST_SUITE_P(
     NEON, EncodeTxbInitLevelTest,
     ::testing::Combine(::testing::Values(&av1_txb_init_levels_neon),
                        ::testing::Range(0, static_cast<int>(TX_SIZES_ALL), 1)));
+#endif
+
+using CostCoeffsTxbFunc = int (*)(
+    const tran_low_t *const qcoeff, const TX_SIZE tx_size,
+    const TX_TYPE tx_type, const int dc_sign_ctx,
+    const struct lv_map_coeff_cost *const coeff_costs, const int eob, int cost);
+
+int RefGetBrCost(tran_low_t level, const int *coeff_lps) {
+  if (level < 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
+    return coeff_lps[level - 1 - NUM_BASE_LEVELS];
+  }
+  const int r = level - COEFF_BASE_RANGE - NUM_BASE_LEVELS;
+  return coeff_lps[COEFF_BASE_RANGE] + av1_cost_literal((get_msb(r) << 1) + 1);
+}
+
+// Independent spec-level reference oracle for av1_cost_coeffs_txb_coeffs.
+int RefCostCoeffsTxbCoeffs(const tran_low_t *qcoeff, TX_SIZE tx_size,
+                           TX_TYPE tx_type, int dc_sign_ctx,
+                           const LV_MAP_COEFF_COST *coeff_costs, int eob,
+                           int cost) {
+  const TX_CLASS tx_class = tx_type_to_class[tx_type];
+  const int bhl = get_txb_bhl(tx_size);
+  const int width = get_txb_wide(tx_size);
+  const int height = get_txb_high(tx_size);
+  const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
+  uint8_t levels_buf[TX_PAD_2D];
+  uint8_t *const levels = set_levels(levels_buf, height);
+  av1_txb_init_levels_c(qcoeff, width, height, levels);
+
+  {
+    const int c = eob - 1;
+    const int pos = scan[c];
+    const tran_low_t v = qcoeff[pos];
+    if (v != 0) {
+      const int level = abs(v);
+      const int coeff_ctx = get_lower_levels_ctx_eob(bhl, width, c);
+      cost += coeff_costs->base_eob_cost[coeff_ctx][AOMMIN(level, 3) - 1];
+      if (level > NUM_BASE_LEVELS) {
+        const int ctx = get_br_ctx_eob(pos, bhl, tx_class);
+        cost += RefGetBrCost(level, coeff_costs->lps_cost[ctx]);
+      }
+      if (c == 0) {
+        cost += coeff_costs->dc_sign_cost[dc_sign_ctx][v < 0 ? 1 : 0];
+      } else {
+        cost += av1_cost_literal(1);
+      }
+    }
+    if (eob == 1) return cost;
+  }
+
+  DECLARE_ALIGNED(16, int8_t, coeff_contexts[MAX_TX_SQUARE]);
+  av1_get_nz_map_contexts_c(levels, scan, eob, tx_size, tx_class,
+                            coeff_contexts);
+  for (int c = eob - 2; c >= 1; --c) {
+    const int pos = scan[c];
+    const int coeff_ctx = static_cast<uint8_t>(coeff_contexts[pos]);
+    const tran_low_t v = qcoeff[pos];
+    if (v == 0) {
+      cost += coeff_costs->base_cost[coeff_ctx][0];
+    } else {
+      const int level = abs(v);
+      cost += coeff_costs->base_cost[coeff_ctx][AOMMIN(level, 3)] +
+              av1_cost_literal(1);
+      if (level > NUM_BASE_LEVELS) {
+        const int ctx = get_br_ctx_simple(levels, pos, bhl, tx_class);
+        cost += RefGetBrCost(level, coeff_costs->lps_cost[ctx]);
+      }
+    }
+  }
+
+  {
+    const tran_low_t v = qcoeff[0];
+    const int coeff_ctx =
+        (tx_class == TX_CLASS_2D) ? 0 : static_cast<uint8_t>(coeff_contexts[0]);
+    if (v == 0) {
+      cost += coeff_costs->base_cost[coeff_ctx][0];
+    } else {
+      const int level = abs(v);
+      cost += coeff_costs->base_cost[coeff_ctx][AOMMIN(level, 3)];
+      cost += coeff_costs->dc_sign_cost[dc_sign_ctx][v < 0 ? 1 : 0];
+      if (level > NUM_BASE_LEVELS) {
+        const int ctx = get_br_ctx(levels, 0, bhl, tx_class);
+        cost += RefGetBrCost(level, coeff_costs->lps_cost[ctx]);
+      }
+    }
+  }
+  return cost;
+}
+
+class EncodeTxbCostCoeffsTest
+    : public ::testing::TestWithParam<CostCoeffsTxbFunc> {
+ protected:
+  void InitCoeffCosts(LV_MAP_COEFF_COST *costs, int max_base = 16000) {
+    memset(costs, 0, sizeof(*costs));
+    for (int i = 0; i < TXB_SKIP_CONTEXTS; ++i) {
+      for (int j = 0; j < 2; ++j) {
+        costs->txb_skip_cost[i][j] = rnd_.Rand16() & 0x3FFF;
+      }
+    }
+    for (int i = 0; i < SIG_COEF_CONTEXTS_EOB; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        costs->base_eob_cost[i][j] = rnd_.Rand16() & 0x3FFF;
+      }
+    }
+    for (int i = 0; i < SIG_COEF_CONTEXTS; ++i) {
+      for (int j = 0; j < 4; ++j) {
+        costs->base_cost[i][j] = rnd_.Rand16() % max_base;
+      }
+    }
+    for (int i = 0; i < DC_SIGN_CONTEXTS; ++i) {
+      for (int j = 0; j < 2; ++j) {
+        costs->dc_sign_cost[i][j] = rnd_.Rand16() & 0x3FFF;
+      }
+    }
+    for (int i = 0; i < LEVEL_CONTEXTS; ++i) {
+      for (int j = 0; j <= COEFF_BASE_RANGE; ++j) {
+        costs->lps_cost[i][j] = rnd_.Rand16() & 0x3FFF;
+      }
+    }
+  }
+
+  void VerifyCase(const tran_low_t *qcoeff, TX_SIZE tx_size, TX_TYPE tx_type,
+                  int dc_sign_ctx, const LV_MAP_COEFF_COST *costs, int eob,
+                  int init_cost, const char *tag) {
+    CostCoeffsTxbFunc test_func = GetParam();
+    const int ref_oracle = RefCostCoeffsTxbCoeffs(
+        qcoeff, tx_size, tx_type, dc_sign_ctx, costs, eob, init_cost);
+    const int ref_c = av1_cost_coeffs_txb_coeffs_c(
+        qcoeff, tx_size, tx_type, dc_sign_ctx, costs, eob, init_cost);
+    int actual = 0;
+    API_REGISTER_STATE_CHECK(actual =
+                                 test_func(qcoeff, tx_size, tx_type,
+                                           dc_sign_ctx, costs, eob, init_cost));
+    ASSERT_EQ(ref_c, ref_oracle)
+        << tag << " C vs oracle mismatch: tx_size=" << tx_size
+        << " tx_type=" << tx_type << " eob=" << eob
+        << " init_cost=" << init_cost;
+    ASSERT_EQ(actual, ref_c)
+        << tag << " SIMD vs C mismatch: tx_size=" << tx_size
+        << " tx_type=" << tx_type << " eob=" << eob
+        << " init_cost=" << init_cost;
+  }
+
+  ACMRandom rnd_{ ACMRandom::DeterministicSeed() };
+};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(EncodeTxbCostCoeffsTest);
+
+TEST_P(EncodeTxbCostCoeffsTest, MatchAllTxSizesClassesAndEobs) {
+  static constexpr TX_TYPE kTxTypes[] = { DCT_DCT, V_DCT, H_DCT, IDTX };
+  static constexpr int kTestEobs[] = {
+    1,  2,  3,  4,  5,  9,  10, 15,  16,  17,  19,  20,  23,  24,  27,
+    28, 34, 35, 36, 47, 48, 64, 100, 101, 102, 136, 137, 138, 256, 512,
+  };
+  static constexpr tran_low_t kGolombLevels[] = {
+    3, 4, 11, 12, 14, 15, 16, 30, 45, 46, 47, 127, 128, 511, 4095,
+  };
+  DECLARE_ALIGNED(16, tran_low_t, qcoeff[MAX_TX_SQUARE]);
+  LV_MAP_COEFF_COST costs;
+  InitCoeffCosts(&costs);
+
+  for (int txs = TX_4X4; txs < TX_SIZES_ALL; ++txs) {
+    const TX_SIZE tx_size = static_cast<TX_SIZE>(txs);
+    const int max_eob = get_txb_wide(tx_size) * get_txb_high(tx_size);
+    for (TX_TYPE tx_type : kTxTypes) {
+      const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
+      const int num_eobs =
+          static_cast<int>(sizeof(kTestEobs) / sizeof(kTestEobs[0]));
+      for (int ei = 0; ei <= num_eobs; ++ei) {
+        const int eob = (ei < num_eobs) ? kTestEobs[ei] : max_eob;
+        if (eob > max_eob) continue;
+        // dist 0: sparse small levels (0..3)
+        // dist 1: base-range + Golomb levels >= 15 (both signs)
+        // dist 2: zero at scan[eob - 1] with mixed Golomb interior
+        for (int dist = 0; dist < 3; ++dist) {
+          memset(qcoeff, 0, sizeof(qcoeff));
+          for (int c = 0; c < eob; ++c) {
+            tran_low_t val = 0;
+            const uint8_t r = rnd_.Rand8();
+            if (dist == 0) {
+              val = static_cast<tran_low_t>(r & 3);
+            } else {
+              if ((r & 3) == 0) {
+                val = 0;
+              } else if ((r & 3) == 1) {
+                val = static_cast<tran_low_t>((r >> 2) & 3);
+              } else {
+                val = kGolombLevels[rnd_.Rand8() % (sizeof(kGolombLevels) /
+                                                    sizeof(kGolombLevels[0]))];
+              }
+            }
+            if (val != 0 && (rnd_.Rand8() & 1)) val = -val;
+            qcoeff[scan[c]] = val;
+          }
+          if (dist == 2) {
+            qcoeff[scan[eob - 1]] = 0;
+          } else if (qcoeff[scan[eob - 1]] == 0) {
+            qcoeff[scan[eob - 1]] = (dist == 1) ? -19 : 1;
+          }
+          const int dc_sign_ctx = (txs + ei + dist) % DC_SIGN_CONTEXTS;
+          const int init_cost = (dist == 0) ? 0 : (rnd_.Rand16() & 0x7FFF);
+          VerifyCase(qcoeff, tx_size, tx_type, dc_sign_ctx, &costs, eob,
+                     init_cost, "general");
+          if (HasFatalFailure()) return;
+        }
+      }
+    }
+  }
+}
+
+TEST_P(EncodeTxbCostCoeffsTest, MatchExtremeHighBitdepth) {
+  static constexpr TX_TYPE kTxTypes[] = { DCT_DCT, V_DCT, H_DCT, IDTX };
+  static constexpr int kTestEobs[] = {
+    1, 2, 3, 4, 9, 10, 15, 16, 17, 36, 100, 101, 102, 136, 137, 138,
+  };
+  // Covers 12-bit extremes where low 16 bits wrap into [0, 14] if truncated.
+  static constexpr tran_low_t kExtremeCoeffs[] = {
+    0,
+    1,
+    -1,
+    3,
+    -14,
+    15,
+    -15,
+    127,
+    -128,
+    32767,
+    -32768,
+    65535,
+    -65535,
+    65536,
+    -65536,
+    65539,
+    -65539,
+    65540,
+    -65540,
+    (1 << 18) - 1,
+    -((1 << 18) - 1),
+  };
+  constexpr int kNumExtreme =
+      static_cast<int>(sizeof(kExtremeCoeffs) / sizeof(kExtremeCoeffs[0]));
+  DECLARE_ALIGNED(16, tran_low_t, qcoeff[MAX_TX_SQUARE]);
+  LV_MAP_COEFF_COST costs;
+  InitCoeffCosts(&costs);
+
+  for (int txs = TX_4X4; txs < TX_SIZES_ALL; ++txs) {
+    const TX_SIZE tx_size = static_cast<TX_SIZE>(txs);
+    const int max_eob = get_txb_wide(tx_size) * get_txb_high(tx_size);
+    for (TX_TYPE tx_type : kTxTypes) {
+      const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
+      const int num_eobs =
+          static_cast<int>(sizeof(kTestEobs) / sizeof(kTestEobs[0]));
+      for (int ei = 0; ei <= num_eobs; ++ei) {
+        const int eob = (ei < num_eobs) ? kTestEobs[ei] : max_eob;
+        if (eob > max_eob) continue;
+        memset(qcoeff, 0, sizeof(qcoeff));
+        for (int c = 0; c < eob; ++c) {
+          qcoeff[scan[c]] = kExtremeCoeffs[(c + txs + ei) % kNumExtreme];
+        }
+        VerifyCase(qcoeff, tx_size, tx_type, ei % DC_SIGN_CONTEXTS, &costs, eob,
+                   512, "highbd_extreme");
+        if (HasFatalFailure()) return;
+      }
+    }
+  }
+}
+
+TEST_P(EncodeTxbCostCoeffsTest, MatchOverflowAndNegativeCostFallback) {
+  static constexpr TX_TYPE kTxTypes[] = { DCT_DCT, V_DCT, H_DCT, IDTX };
+  static constexpr int kTestEobs[] = { 1,  2,   3,   4,   9,   10, 16,
+                                       36, 101, 102, 136, 137, 138 };
+  DECLARE_ALIGNED(16, tran_low_t, qcoeff[MAX_TX_SQUARE]);
+  LV_MAP_COEFF_COST costs_max_u16;
+  LV_MAP_COEFF_COST costs_overflow;
+  LV_MAP_COEFF_COST costs_single_overflow;
+  LV_MAP_COEFF_COST costs_normal;
+  InitCoeffCosts(&costs_max_u16);
+  InitCoeffCosts(&costs_overflow);
+  InitCoeffCosts(&costs_single_overflow);
+  InitCoeffCosts(&costs_normal);
+
+  // Max in-range uint16 table entries: 65535 for level 0, 65023 + 512 = 65535
+  // for levels 1..3.
+  for (int i = 0; i < SIG_COEF_CONTEXTS; ++i) {
+    costs_max_u16.base_cost[i][0] = 65535;
+    for (int j = 1; j < 4; ++j) {
+      costs_max_u16.base_cost[i][j] = 65535 - (1 << AV1_PROB_COST_SHIFT);
+    }
+    costs_overflow.base_cost[i][0] = 65536;
+    for (int j = 1; j < 4; ++j) {
+      costs_overflow.base_cost[i][j] = 65025 + i * 17 + j;
+    }
+  }
+  // Overflow only a single far-context bin (> 65024) so partial table overflow
+  // is caught.
+  costs_single_overflow.base_cost[24][3] = 65025;
+  costs_single_overflow.base_cost[NZ_MAP_CTX_10 + 4][2] = 65025;
+
+  for (int txs = TX_4X4; txs < TX_SIZES_ALL; ++txs) {
+    const TX_SIZE tx_size = static_cast<TX_SIZE>(txs);
+    const int max_eob = get_txb_wide(tx_size) * get_txb_high(tx_size);
+    for (TX_TYPE tx_type : kTxTypes) {
+      const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
+      const int num_eobs =
+          static_cast<int>(sizeof(kTestEobs) / sizeof(kTestEobs[0]));
+      for (int ei = 0; ei <= num_eobs; ++ei) {
+        const int eob = (ei < num_eobs) ? kTestEobs[ei] : max_eob;
+        if (eob > max_eob) continue;
+        memset(qcoeff, 0, sizeof(qcoeff));
+        for (int c = 0; c < eob; ++c) {
+          const int mag = (c % 7 == 0) ? 0 : ((c % 5 == 0) ? 23 : (c & 3));
+          qcoeff[scan[c]] = (c & 1) ? -mag : mag;
+        }
+        const int dc_ctx = txs % DC_SIGN_CONTEXTS;
+        VerifyCase(qcoeff, tx_size, tx_type, dc_ctx, &costs_max_u16, eob, 0,
+                   "max_u16");
+        VerifyCase(qcoeff, tx_size, tx_type, dc_ctx, &costs_overflow, eob, 100,
+                   "overflow_all");
+        VerifyCase(qcoeff, tx_size, tx_type, dc_ctx, &costs_single_overflow,
+                   eob, 100, "overflow_single");
+        VerifyCase(qcoeff, tx_size, tx_type, dc_ctx, &costs_normal, eob,
+                   -100000, "neg_cost_large");
+        qcoeff[scan[eob - 1]] = 0;
+        VerifyCase(qcoeff, tx_size, tx_type, dc_ctx, &costs_normal, eob, -1,
+                   "neg_cost_minus1");
+        if (HasFatalFailure()) return;
+      }
+    }
+  }
+}
+
+TEST_P(EncodeTxbCostCoeffsTest, DISABLED_Speed) {
+  CostCoeffsTxbFunc test_func = GetParam();
+  DECLARE_ALIGNED(16, tran_low_t, qcoeff[MAX_TX_SQUARE]);
+  LV_MAP_COEFF_COST costs;
+  InitCoeffCosts(&costs);
+
+  for (int txs = TX_4X4; txs < TX_SIZES_ALL; ++txs) {
+    const TX_SIZE tx_size = static_cast<TX_SIZE>(txs);
+    const int eob = get_txb_wide(tx_size) * get_txb_high(tx_size);
+    const int16_t *const scan = get_scan(tx_size, DCT_DCT)->scan;
+    memset(qcoeff, 0, sizeof(qcoeff));
+    for (int c = 0; c < eob; ++c) {
+      const int v = static_cast<int>(rnd_.Rand8() & 7);
+      qcoeff[scan[c]] = (rnd_.Rand8() & 1) ? -v : v;
+    }
+    if (qcoeff[scan[eob - 1]] == 0) qcoeff[scan[eob - 1]] = 1;
+
+    const int iters = 20000000 / eob;
+    aom_usec_timer timer_ref, timer_opt;
+    int sink = 0;
+    aom_usec_timer_start(&timer_ref);
+    for (int i = 0; i < iters; ++i) {
+      sink ^= av1_cost_coeffs_txb_coeffs_c(qcoeff, tx_size, DCT_DCT, 0, &costs,
+                                           eob, 0);
+    }
+    aom_usec_timer_mark(&timer_ref);
+
+    aom_usec_timer_start(&timer_opt);
+    for (int i = 0; i < iters; ++i) {
+      sink ^= test_func(qcoeff, tx_size, DCT_DCT, 0, &costs, eob, 0);
+    }
+    aom_usec_timer_mark(&timer_opt);
+    const double t_ref =
+        static_cast<double>(aom_usec_timer_elapsed(&timer_ref));
+    const double t_opt =
+        static_cast<double>(aom_usec_timer_elapsed(&timer_opt));
+    printf("cost_coeffs_txb_%2dx%2d: %7.1f ms ref %7.1f ms gain %4.2fx (%d)\n",
+           tx_size_wide[txs], tx_size_high[txs], t_opt / 1000.0, t_ref / 1000.0,
+           t_ref / (t_opt > 0.0 ? t_opt : 1.0), sink & 1);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(C, EncodeTxbCostCoeffsTest,
+                         ::testing::Values(av1_cost_coeffs_txb_coeffs_c));
+
+#if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(NEON, EncodeTxbCostCoeffsTest,
+                         ::testing::Values(av1_cost_coeffs_txb_coeffs_neon));
 #endif
 }  // namespace

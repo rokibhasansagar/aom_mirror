@@ -29,6 +29,7 @@ struct macroblockd;
 
 /* Encoder forward decls */
 struct macroblock;
+struct lv_map_coeff_cost;
 struct txfm_param;
 struct aom_variance_vtable;
 struct search_site_config;
@@ -483,6 +484,8 @@ if (aom_config("CONFIG_AV1_ENCODER") eq "yes") {
   specialize qw/av1_get_nz_map_contexts sse2 neon/;
   add_proto qw/void av1_txb_init_levels/, "const tran_low_t *const coeff, const int width, const int height, uint8_t *const levels";
   specialize qw/av1_txb_init_levels sse4_1 avx2 neon/;
+  add_proto qw/int av1_cost_coeffs_txb_coeffs/, "const tran_low_t *const qcoeff, const TX_SIZE tx_size, const TX_TYPE tx_type, const int dc_sign_ctx, const struct lv_map_coeff_cost *const coeff_costs, const int eob, int cost";
+  specialize qw/av1_cost_coeffs_txb_coeffs neon/;
 
   add_proto qw/uint64_t av1_wedge_sse_from_residuals/, "const int16_t *r1, const int16_t *d, const uint8_t *m, int N";
   specialize qw/av1_wedge_sse_from_residuals sse2 avx2 neon sve/;

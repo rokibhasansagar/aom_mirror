@@ -12,7 +12,28 @@
 #ifndef AOM_AV1_ENCODER_TXB_RDOPT_UTILS_H_
 #define AOM_AV1_ENCODER_TXB_RDOPT_UTILS_H_
 
+#include <assert.h>
+#include <stdint.h>
+
+#include "aom_dsp/aom_dsp_common.h"
+#include "av1/common/txb_common.h"
 #include "av1/encoder/encodetxb.h"
+
+#ifndef TXB_RESTRICT
+#if defined(_MSC_VER)
+#define TXB_RESTRICT __restrict
+#elif defined(__cplusplus)
+#define TXB_RESTRICT
+#else
+#define TXB_RESTRICT restrict
+#endif
+#endif  // TXB_RESTRICT
+
+#if defined(__OPTIMIZE__) || (defined(_MSC_VER) && defined(NDEBUG))
+#define TXB_INLINE AOM_FORCE_INLINE
+#else
+#define TXB_INLINE inline
+#endif
 
 static const int golomb_bits_cost[32] = {
   0,       512,     512 * 3, 512 * 3, 512 * 5, 512 * 5, 512 * 5, 512 * 5,
@@ -237,4 +258,27 @@ static inline void update_coeff_eob_fast(int *eob, int shift,
 
   *eob = eob_out;
 }
+static TXB_INLINE int get_lower_levels_ctx_dc(const uint8_t *levels,
+                                              intptr_t stride,
+                                              TX_CLASS tx_class) {
+  if (tx_class == TX_CLASS_2D) return 0;
+  const uint8_t *const lvs = levels + stride;
+  if (tx_class == TX_CLASS_VERT) {
+    if ((lvs[0] | levels[1] | levels[2] | levels[3] | levels[4]) == 0)
+      return nz_map_ctx_offset_1d[0];
+    const int mag = clip_max3[lvs[0]] + clip_max3[levels[1]] +
+                    clip_max3[levels[2]] + clip_max3[levels[3]] +
+                    clip_max3[levels[4]];
+    return nz_map_ctx_offset_1d[0] + AOMMIN((mag + 1) >> 1, 4);
+  }
+  assert(tx_class == TX_CLASS_HORIZ);
+  const uint8_t *const lvs2 = lvs + stride;
+  if ((lvs[0] | levels[1] | lvs2[0] | lvs2[stride] | lvs2[stride * 2]) == 0)
+    return nz_map_ctx_offset_1d[0];
+  const int mag = clip_max3[lvs[0]] + clip_max3[levels[1]] +
+                  clip_max3[lvs2[0]] + clip_max3[lvs2[stride]] +
+                  clip_max3[lvs2[stride * 2]];
+  return nz_map_ctx_offset_1d[0] + AOMMIN((mag + 1) >> 1, 4);
+}
+
 #endif  // AOM_AV1_ENCODER_TXB_RDOPT_UTILS_H_
