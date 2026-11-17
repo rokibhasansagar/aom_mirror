@@ -590,6 +590,28 @@ static bool lpf_mt_with_enc_enabled(int pipeline_lpf_mt_with_enc,
   return pipeline_lpf_mt_with_enc && (filter_level[0] || filter_level[1]);
 }
 
+static void free_td_pc_root(ThreadData *td, int num_planes) {
+  if (td->pc_root != NULL) {
+    av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0, SEARCH_PARTITION);
+    td->pc_root = NULL;
+  }
+}
+
+static void init_td_pc_root(const AV1_COMP *cpi, ThreadData *td) {
+  const AV1_COMMON *const cm = &cpi->common;
+  free_td_pc_root(td, av1_num_planes(cm));
+  // Preallocate the pc_tree for nonrd and variance-based partitioning so it can
+  // be reused across superblocks.
+  if (cpi->sf.rt_sf.use_nonrd_pick_mode ||
+      cpi->sf.part_sf.partition_search_type == VAR_BASED_PARTITION) {
+    td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
+    if (!td->pc_root) {
+      aom_internal_error(td->mb.e_mbd.error_info, AOM_CODEC_MEM_ERROR,
+                         "Failed to allocate PC_TREE");
+    }
+  }
+}
+
 static int enc_row_mt_worker_hook(void *arg1, void *unused) {
   EncWorkerData *const thread_data = (EncWorkerData *)arg1;
   AV1_COMP *const cpi = thread_data->cpi;
@@ -632,6 +654,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
       av1_set_vert_loop_filter_done(&cpi->common, lf_sync,
                                     cpi->common.seq_params->mib_size_log2);
     }
+    free_td_pc_root(thread_data->td, av1_num_planes(&cpi->common));
     return 0;
   }
   error_info->setjmp = 1;
@@ -639,16 +662,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
   const int mib_size_log2 = cm->seq_params->mib_size_log2;
   int cur_tile_id = enc_row_mt->thread_id_to_tile_id[thread_id];
 
-  // Preallocate the pc_tree for realtime coding to reduce the cost of memory
-  // allocation.
-  if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
-    thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
-    if (!thread_data->td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
-  } else {
-    thread_data->td->pc_root = NULL;
-  }
+  init_td_pc_root(cpi, thread_data->td);
 
   assert(cur_tile_id != -1);
 
@@ -686,6 +700,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     // When row_mt_exit is set to true, other workers need not pursue any
     // further jobs.
     if (row_mt_exit) {
+      free_td_pc_root(thread_data->td, av1_num_planes(cm));
       error_info->setjmp = 0;
       return 1;
     }
@@ -743,9 +758,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     // encoding and loop filter stage.
     launch_loop_filter_rows(cm, thread_data, enc_row_mt, mib_size_log2);
   }
-  av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm), 0, 0,
-                             cpi->sf.part_sf.partition_search_type);
-  thread_data->td->pc_root = NULL;
+  free_td_pc_root(thread_data->td, av1_num_planes(cm));
   error_info->setjmp = 0;
   return 1;
 }
@@ -768,20 +781,12 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   // before it returns.
   if (setjmp(error_info->jmp)) {
     error_info->setjmp = 0;
+    free_td_pc_root(thread_data->td, av1_num_planes(&cpi->common));
     return 0;
   }
   error_info->setjmp = 1;
 
-  // Preallocate the pc_tree for realtime coding to reduce the cost of memory
-  // allocation.
-  if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
-    thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
-    if (!thread_data->td->pc_root)
-      aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
-                         "Failed to allocate PC_TREE");
-  } else {
-    thread_data->td->pc_root = NULL;
-  }
+  init_td_pc_root(cpi, thread_data->td);
 
   for (t = thread_data->start; t < tile_rows * tile_cols; t += num_workers) {
     int tile_row = t / tile_cols;
@@ -794,9 +799,7 @@ static int enc_worker_hook(void *arg1, void *arg2) {
     av1_encode_tile(cpi, thread_data->td, tile_row, tile_col);
   }
 
-  av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm), 0, 0,
-                             cpi->sf.part_sf.partition_search_type);
-  thread_data->td->pc_root = NULL;
+  free_td_pc_root(thread_data->td, av1_num_planes(cm));
   error_info->setjmp = 0;
   return 1;
 }
