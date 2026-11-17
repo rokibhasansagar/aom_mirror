@@ -9,7 +9,16 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
+
+#include "config/aom_config.h"
+#include "config/av1_rtcd.h"
+
+#include "aom_dsp/aom_dsp_common.h"
+#include "aom_ports/bitops.h"
 
 #include "av1/common/av1_common_int.h"
 #include "av1/common/cfl.h"
@@ -26,10 +35,96 @@
 #define SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY (2 * MAX_ANGLE_DELTA + 3)
 
 /*!\cond */
-static const PREDICTION_MODE intra_rd_search_mode_order[INTRA_MODES] = {
-  DC_PRED,       H_PRED,        V_PRED,    SMOOTH_PRED, PAETH_PRED,
-  SMOOTH_V_PRED, SMOOTH_H_PRED, D135_PRED, D203_PRED,   D157_PRED,
-  D67_PRED,      D113_PRED,     D45_PRED,
+// Split 7-bit lookup tables mapping allowed-mode enum bitmasks directly into
+// search-order index bitmasks (uv_rd_search_mode_order for UV and
+// y_idx_to_mode_angle for Y): lo covers bits [0..6], hi covers bits
+// [7..13] / [7..12], and table[x] ORs (1u << search_idx(m)) for each set enum
+// bit m. dir_mode_nibble_to_angle_mask maps a 4-bit directional mode nibble
+// (V_PRED..D135_PRED or D113_PRED..D67_PRED) to 6-bit delta-angle groups.
+static_assert(INTRA_MODES == 13, "LUTs assume 13 base intra modes");
+static_assert(UV_INTRA_MODES == 14, "UV LUTs assume 14 UV intra modes");
+static_assert(LUMA_MODE_COUNT == 61, "Y LUTs assume 61 luma intra modes");
+static_assert(INTRA_MODE_END == 13, "Directional offset assumes 13 base modes");
+static_assert(V_PRED == 1 && D67_PRED == 8,
+              "Directional mask assumes V_PRED..D67_PRED in bits 1..8");
+static_assert((int)UV_V_PRED == (int)V_PRED &&
+                  (int)UV_D67_PRED == (int)D67_PRED,
+              "UV directional modes must match V_PRED..D67_PRED");
+static_assert(MAX_ANGLE_DELTA == 3,
+              "Angle LUTs assume 6 non-zero delta angles per directional mode");
+
+static const uint16_t uv_mode_to_idx_lo[128] = {
+  0x0000u, 0x0001u, 0x0008u, 0x0009u, 0x0004u, 0x0005u, 0x000cu, 0x000du,
+  0x2000u, 0x2001u, 0x2008u, 0x2009u, 0x2004u, 0x2005u, 0x200cu, 0x200du,
+  0x0100u, 0x0101u, 0x0108u, 0x0109u, 0x0104u, 0x0105u, 0x010cu, 0x010du,
+  0x2100u, 0x2101u, 0x2108u, 0x2109u, 0x2104u, 0x2105u, 0x210cu, 0x210du,
+  0x1000u, 0x1001u, 0x1008u, 0x1009u, 0x1004u, 0x1005u, 0x100cu, 0x100du,
+  0x3000u, 0x3001u, 0x3008u, 0x3009u, 0x3004u, 0x3005u, 0x300cu, 0x300du,
+  0x1100u, 0x1101u, 0x1108u, 0x1109u, 0x1104u, 0x1105u, 0x110cu, 0x110du,
+  0x3100u, 0x3101u, 0x3108u, 0x3109u, 0x3104u, 0x3105u, 0x310cu, 0x310du,
+  0x0400u, 0x0401u, 0x0408u, 0x0409u, 0x0404u, 0x0405u, 0x040cu, 0x040du,
+  0x2400u, 0x2401u, 0x2408u, 0x2409u, 0x2404u, 0x2405u, 0x240cu, 0x240du,
+  0x0500u, 0x0501u, 0x0508u, 0x0509u, 0x0504u, 0x0505u, 0x050cu, 0x050du,
+  0x2500u, 0x2501u, 0x2508u, 0x2509u, 0x2504u, 0x2505u, 0x250cu, 0x250du,
+  0x1400u, 0x1401u, 0x1408u, 0x1409u, 0x1404u, 0x1405u, 0x140cu, 0x140du,
+  0x3400u, 0x3401u, 0x3408u, 0x3409u, 0x3404u, 0x3405u, 0x340cu, 0x340du,
+  0x1500u, 0x1501u, 0x1508u, 0x1509u, 0x1504u, 0x1505u, 0x150cu, 0x150du,
+  0x3500u, 0x3501u, 0x3508u, 0x3509u, 0x3504u, 0x3505u, 0x350cu, 0x350du,
+};
+
+static const uint16_t uv_mode_to_idx_hi[128] = {
+  0x0000u, 0x0200u, 0x0800u, 0x0a00u, 0x0010u, 0x0210u, 0x0810u, 0x0a10u,
+  0x0040u, 0x0240u, 0x0840u, 0x0a40u, 0x0050u, 0x0250u, 0x0850u, 0x0a50u,
+  0x0080u, 0x0280u, 0x0880u, 0x0a80u, 0x0090u, 0x0290u, 0x0890u, 0x0a90u,
+  0x00c0u, 0x02c0u, 0x08c0u, 0x0ac0u, 0x00d0u, 0x02d0u, 0x08d0u, 0x0ad0u,
+  0x0020u, 0x0220u, 0x0820u, 0x0a20u, 0x0030u, 0x0230u, 0x0830u, 0x0a30u,
+  0x0060u, 0x0260u, 0x0860u, 0x0a60u, 0x0070u, 0x0270u, 0x0870u, 0x0a70u,
+  0x00a0u, 0x02a0u, 0x08a0u, 0x0aa0u, 0x00b0u, 0x02b0u, 0x08b0u, 0x0ab0u,
+  0x00e0u, 0x02e0u, 0x08e0u, 0x0ae0u, 0x00f0u, 0x02f0u, 0x08f0u, 0x0af0u,
+  0x0002u, 0x0202u, 0x0802u, 0x0a02u, 0x0012u, 0x0212u, 0x0812u, 0x0a12u,
+  0x0042u, 0x0242u, 0x0842u, 0x0a42u, 0x0052u, 0x0252u, 0x0852u, 0x0a52u,
+  0x0082u, 0x0282u, 0x0882u, 0x0a82u, 0x0092u, 0x0292u, 0x0892u, 0x0a92u,
+  0x00c2u, 0x02c2u, 0x08c2u, 0x0ac2u, 0x00d2u, 0x02d2u, 0x08d2u, 0x0ad2u,
+  0x0022u, 0x0222u, 0x0822u, 0x0a22u, 0x0032u, 0x0232u, 0x0832u, 0x0a32u,
+  0x0062u, 0x0262u, 0x0862u, 0x0a62u, 0x0072u, 0x0272u, 0x0872u, 0x0a72u,
+  0x00a2u, 0x02a2u, 0x08a2u, 0x0aa2u, 0x00b2u, 0x02b2u, 0x08b2u, 0x0ab2u,
+  0x00e2u, 0x02e2u, 0x08e2u, 0x0ae2u, 0x00f2u, 0x02f2u, 0x08f2u, 0x0af2u,
+};
+
+static const uint16_t y_mode_to_idx_lo[128] = {
+  0x0000u, 0x0001u, 0x0004u, 0x0005u, 0x0002u, 0x0003u, 0x0006u, 0x0007u,
+  0x1000u, 0x1001u, 0x1004u, 0x1005u, 0x1002u, 0x1003u, 0x1006u, 0x1007u,
+  0x0080u, 0x0081u, 0x0084u, 0x0085u, 0x0082u, 0x0083u, 0x0086u, 0x0087u,
+  0x1080u, 0x1081u, 0x1084u, 0x1085u, 0x1082u, 0x1083u, 0x1086u, 0x1087u,
+  0x0800u, 0x0801u, 0x0804u, 0x0805u, 0x0802u, 0x0803u, 0x0806u, 0x0807u,
+  0x1800u, 0x1801u, 0x1804u, 0x1805u, 0x1802u, 0x1803u, 0x1806u, 0x1807u,
+  0x0880u, 0x0881u, 0x0884u, 0x0885u, 0x0882u, 0x0883u, 0x0886u, 0x0887u,
+  0x1880u, 0x1881u, 0x1884u, 0x1885u, 0x1882u, 0x1883u, 0x1886u, 0x1887u,
+  0x0200u, 0x0201u, 0x0204u, 0x0205u, 0x0202u, 0x0203u, 0x0206u, 0x0207u,
+  0x1200u, 0x1201u, 0x1204u, 0x1205u, 0x1202u, 0x1203u, 0x1206u, 0x1207u,
+  0x0280u, 0x0281u, 0x0284u, 0x0285u, 0x0282u, 0x0283u, 0x0286u, 0x0287u,
+  0x1280u, 0x1281u, 0x1284u, 0x1285u, 0x1282u, 0x1283u, 0x1286u, 0x1287u,
+  0x0a00u, 0x0a01u, 0x0a04u, 0x0a05u, 0x0a02u, 0x0a03u, 0x0a06u, 0x0a07u,
+  0x1a00u, 0x1a01u, 0x1a04u, 0x1a05u, 0x1a02u, 0x1a03u, 0x1a06u, 0x1a07u,
+  0x0a80u, 0x0a81u, 0x0a84u, 0x0a85u, 0x0a82u, 0x0a83u, 0x0a86u, 0x0a87u,
+  0x1a80u, 0x1a81u, 0x1a84u, 0x1a85u, 0x1a82u, 0x1a83u, 0x1a86u, 0x1a87u,
+};
+
+static const uint16_t y_mode_to_idx_hi[64] = {
+  0x0000u, 0x0100u, 0x0400u, 0x0500u, 0x0008u, 0x0108u, 0x0408u, 0x0508u,
+  0x0020u, 0x0120u, 0x0420u, 0x0520u, 0x0028u, 0x0128u, 0x0428u, 0x0528u,
+  0x0040u, 0x0140u, 0x0440u, 0x0540u, 0x0048u, 0x0148u, 0x0448u, 0x0548u,
+  0x0060u, 0x0160u, 0x0460u, 0x0560u, 0x0068u, 0x0168u, 0x0468u, 0x0568u,
+  0x0010u, 0x0110u, 0x0410u, 0x0510u, 0x0018u, 0x0118u, 0x0418u, 0x0518u,
+  0x0030u, 0x0130u, 0x0430u, 0x0530u, 0x0038u, 0x0138u, 0x0438u, 0x0538u,
+  0x0050u, 0x0150u, 0x0450u, 0x0550u, 0x0058u, 0x0158u, 0x0458u, 0x0558u,
+  0x0070u, 0x0170u, 0x0470u, 0x0570u, 0x0078u, 0x0178u, 0x0478u, 0x0578u,
+};
+
+static const uint32_t dir_mode_nibble_to_angle_mask[16] = {
+  0x00000000u, 0x0000003fu, 0x00000fc0u, 0x00000fffu, 0x0003f000u, 0x0003f03fu,
+  0x0003ffc0u, 0x0003ffffu, 0x00fc0000u, 0x00fc003fu, 0x00fc0fc0u, 0x00fc0fffu,
+  0x00fff000u, 0x00fff03fu, 0x00ffffc0u, 0x00ffffffu,
 };
 
 static const UV_PREDICTION_MODE uv_rd_search_mode_order[UV_INTRA_MODES] = {
@@ -209,8 +304,17 @@ static double intra_rd_variance_factor(const AV1_COMP *cpi, MACROBLOCK *x,
 
   return variance_rd_factor;
 }
+
+// Helper for ALLINTRA variance RD adjustment.
+static inline int64_t apply_allintra_variance_factor(const AV1_COMP *const cpi,
+                                                     MACROBLOCK *const x,
+                                                     BLOCK_SIZE bsize,
+                                                     int64_t this_rd) {
+  return (int64_t)(this_rd * intra_rd_variance_factor(cpi, x, bsize));
+}
 /*!\endcond */
 
+// Outlined with AOM_NOINLINE to reduce caller stack frame and code size.
 /*!\brief Search for the best filter_intra mode when coding intra frame.
  *
  * \ingroup intra_mode_search
@@ -219,23 +323,24 @@ static double intra_rd_variance_factor(const AV1_COMP *cpi, MACROBLOCK *x,
  *
  * \return Returns 1 if a new filter_intra mode is selected; 0 otherwise.
  */
-static int rd_pick_filter_intra_sby(const AV1_COMP *const cpi, MACROBLOCK *x,
-                                    int *rate, int *rate_tokenonly,
-                                    int64_t *distortion, uint8_t *skippable,
-                                    BLOCK_SIZE bsize, int mode_cost,
-                                    PREDICTION_MODE best_mode_so_far,
-                                    int64_t *best_rd, int64_t *best_model_rd,
-                                    PICK_MODE_CONTEXT *ctx) {
-  // Skip the evaluation of filter intra modes.
-  if (cpi->sf.intra_sf.prune_filter_intra_level == 2) return 0;
+static AOM_NOINLINE int rd_pick_filter_intra_sby(
+    const AV1_COMP *const cpi, MACROBLOCK *x, int *rate, int *rate_tokenonly,
+    int64_t *distortion, uint8_t *skippable, BLOCK_SIZE bsize, int mode_cost,
+    PREDICTION_MODE best_mode_so_far, int64_t *best_rd, int64_t *best_model_rd,
+    PICK_MODE_CONTEXT *ctx) {
+  const int prune_level = cpi->sf.intra_sf.prune_filter_intra_level;
+  assert(prune_level != 2);
 
   MACROBLOCKD *const xd = &x->e_mbd;
-  MB_MODE_INFO *mbmi = xd->mi[0];
+  MB_MODE_INFO *const mbmi = xd->mi[0];
   int filter_intra_selected_flag = 0;
-  FILTER_INTRA_MODE mode;
   TX_SIZE best_tx_size = TX_8X8;
   FILTER_INTRA_MODE_INFO filter_intra_mode_info;
-  uint8_t best_tx_type_map[MAX_MIB_SIZE * MAX_MIB_SIZE];
+  // Filter intra is only allowed for width <= 32 && height <= 32 (<= 64 4x4s).
+  enum { kMaxFilterIntra4x4Blocks = (32 / MI_SIZE) * (32 / MI_SIZE) };
+  assert(ctx->num_4x4_blk <= kMaxFilterIntra4x4Blocks);
+  assert(best_mode_so_far < INTRA_MODES);
+  uint8_t best_tx_type_map[kMaxFilterIntra4x4Blocks];
   av1_zero(filter_intra_mode_info);
   mbmi->filter_intra_mode_info.use_filter_intra = 1;
   mbmi->mode = DC_PRED;
@@ -247,27 +352,35 @@ static int rd_pick_filter_intra_sby(const AV1_COMP *const cpi, MACROBLOCK *x,
       !x->mb_mode_cache->filter_intra_mode_info.use_filter_intra)
     return 0;
 
-  for (mode = 0; mode < FILTER_INTRA_MODES; ++mode) {
+  uint32_t active_mask =
+      (prune_level == 1)
+          ? (uint32_t)av1_derived_filter_intra_mode_used_flag[best_mode_so_far]
+          : ((1u << FILTER_INTRA_MODES) - 1u);
+  if (x->use_mb_mode_cache) {
+    assert(x->mb_mode_cache->filter_intra_mode_info.filter_intra_mode <
+           FILTER_INTRA_MODES);
+    active_mask &=
+        (1u << x->mb_mode_cache->filter_intra_mode_info.filter_intra_mode);
+  }
+
+  const int is_allintra = (cpi->oxcf.mode == ALLINTRA) &&
+                          (INTRA_RD_VAR_THRESH(cpi->oxcf.speed) > 0);
+  const int multi_winner_mode_type =
+      cpi->sf.winner_mode_sf.multi_winner_mode_type;
+  int64_t cur_best_rd = *best_rd;
+  int64_t cur_best_model_rd = *best_model_rd;
+
+  while (active_mask != 0u) {
+    const FILTER_INTRA_MODE mode = (FILTER_INTRA_MODE)aom_ctz(active_mask);
+    active_mask &= active_mask - 1u;
     int64_t this_rd;
     RD_STATS tokenonly_rd_stats;
     mbmi->filter_intra_mode_info.filter_intra_mode = mode;
 
-    if ((cpi->sf.intra_sf.prune_filter_intra_level == 1) &&
-        !(av1_derived_filter_intra_mode_used_flag[best_mode_so_far] &
-          (1 << mode)))
-      continue;
+    if (model_intra_yrd_and_prune(cpi, x, bsize, &cur_best_model_rd)) continue;
 
-    // Skip the evaluation of modes that do not match with the winner mode in
-    // x->mb_mode_cache.
-    if (x->use_mb_mode_cache &&
-        mode != x->mb_mode_cache->filter_intra_mode_info.filter_intra_mode)
-      continue;
-
-    if (model_intra_yrd_and_prune(cpi, x, bsize, best_model_rd)) {
-      continue;
-    }
     av1_pick_uniform_tx_size_type_yrd(cpi, x, &tokenonly_rd_stats, bsize,
-                                      *best_rd);
+                                      cur_best_rd);
     if (tokenonly_rd_stats.rate == INT_MAX) continue;
     const int this_rate =
         tokenonly_rd_stats.rate +
@@ -275,17 +388,16 @@ static int rd_pick_filter_intra_sby(const AV1_COMP *const cpi, MACROBLOCK *x,
     this_rd = RDCOST(x->rdmult, this_rate, tokenonly_rd_stats.dist);
 
     // Visual quality adjustment based on recon vs source variance.
-    if ((cpi->oxcf.mode == ALLINTRA) && (this_rd != INT64_MAX)) {
-      this_rd = (int64_t)(this_rd * intra_rd_variance_factor(cpi, x, bsize));
+    if (is_allintra && (this_rd != INT64_MAX)) {
+      this_rd = apply_allintra_variance_factor(cpi, x, bsize, this_rd);
     }
 
     // Collect mode stats for multiwinner mode processing
     const int txfm_search_done = 1;
-    store_winner_mode_stats(
-        cpi, x, mbmi, NULL, NULL, NULL, 0, NULL, bsize, this_rd,
-        cpi->sf.winner_mode_sf.multi_winner_mode_type, txfm_search_done);
-    if (this_rd < *best_rd) {
-      *best_rd = this_rd;
+    store_winner_mode_stats(cpi, x, mbmi, NULL, NULL, NULL, 0, NULL, bsize,
+                            this_rd, multi_winner_mode_type, txfm_search_done);
+    if (this_rd < cur_best_rd) {
+      cur_best_rd = this_rd;
       best_tx_size = mbmi->tx_size;
       filter_intra_mode_info = mbmi->filter_intra_mode_info;
       av1_copy_array(best_tx_type_map, xd->tx_type_map, ctx->num_4x4_blk);
@@ -297,15 +409,16 @@ static int rd_pick_filter_intra_sby(const AV1_COMP *const cpi, MACROBLOCK *x,
     }
   }
 
+  *best_model_rd = cur_best_model_rd;
   if (filter_intra_selected_flag) {
+    *best_rd = cur_best_rd;
     mbmi->mode = DC_PRED;
     mbmi->tx_size = best_tx_size;
     mbmi->filter_intra_mode_info = filter_intra_mode_info;
     av1_copy_array(ctx->tx_type_map, best_tx_type_map, ctx->num_4x4_blk);
     return 1;
-  } else {
-    return 0;
   }
+  return 0;
 }
 
 void av1_count_colors(const uint8_t *src, int stride, int rows, int cols,
@@ -391,41 +504,87 @@ bool av1_count_colors_with_threshold(const uint8_t *src, int stride, int rows,
   return true;
 }
 
+/*!\cond */
+#define PACK_Y_MODE_ANGLE(m, a) \
+  ((uint16_t)((uint8_t)(m) | ((uint16_t)(uint8_t)(int8_t)(a) << 8)))
+static const uint16_t y_idx_to_mode_angle[2][LUMA_MODE_COUNT] = {
+  {
+      PACK_Y_MODE_ANGLE(DC_PRED, 0),       PACK_Y_MODE_ANGLE(H_PRED, 0),
+      PACK_Y_MODE_ANGLE(V_PRED, 0),        PACK_Y_MODE_ANGLE(SMOOTH_PRED, 0),
+      PACK_Y_MODE_ANGLE(PAETH_PRED, 0),    PACK_Y_MODE_ANGLE(SMOOTH_V_PRED, 0),
+      PACK_Y_MODE_ANGLE(SMOOTH_H_PRED, 0), PACK_Y_MODE_ANGLE(D135_PRED, 0),
+      PACK_Y_MODE_ANGLE(D203_PRED, 0),     PACK_Y_MODE_ANGLE(D157_PRED, 0),
+      PACK_Y_MODE_ANGLE(D67_PRED, 0),      PACK_Y_MODE_ANGLE(D113_PRED, 0),
+      PACK_Y_MODE_ANGLE(D45_PRED, 0),      PACK_Y_MODE_ANGLE(V_PRED, -3),
+      PACK_Y_MODE_ANGLE(V_PRED, -2),       PACK_Y_MODE_ANGLE(V_PRED, -1),
+      PACK_Y_MODE_ANGLE(V_PRED, 1),        PACK_Y_MODE_ANGLE(V_PRED, 2),
+      PACK_Y_MODE_ANGLE(V_PRED, 3),        PACK_Y_MODE_ANGLE(H_PRED, -3),
+      PACK_Y_MODE_ANGLE(H_PRED, -2),       PACK_Y_MODE_ANGLE(H_PRED, -1),
+      PACK_Y_MODE_ANGLE(H_PRED, 1),        PACK_Y_MODE_ANGLE(H_PRED, 2),
+      PACK_Y_MODE_ANGLE(H_PRED, 3),        PACK_Y_MODE_ANGLE(D45_PRED, -3),
+      PACK_Y_MODE_ANGLE(D45_PRED, -2),     PACK_Y_MODE_ANGLE(D45_PRED, -1),
+      PACK_Y_MODE_ANGLE(D45_PRED, 1),      PACK_Y_MODE_ANGLE(D45_PRED, 2),
+      PACK_Y_MODE_ANGLE(D45_PRED, 3),      PACK_Y_MODE_ANGLE(D135_PRED, -3),
+      PACK_Y_MODE_ANGLE(D135_PRED, -2),    PACK_Y_MODE_ANGLE(D135_PRED, -1),
+      PACK_Y_MODE_ANGLE(D135_PRED, 1),     PACK_Y_MODE_ANGLE(D135_PRED, 2),
+      PACK_Y_MODE_ANGLE(D135_PRED, 3),     PACK_Y_MODE_ANGLE(D113_PRED, -3),
+      PACK_Y_MODE_ANGLE(D113_PRED, -2),    PACK_Y_MODE_ANGLE(D113_PRED, -1),
+      PACK_Y_MODE_ANGLE(D113_PRED, 1),     PACK_Y_MODE_ANGLE(D113_PRED, 2),
+      PACK_Y_MODE_ANGLE(D113_PRED, 3),     PACK_Y_MODE_ANGLE(D157_PRED, -3),
+      PACK_Y_MODE_ANGLE(D157_PRED, -2),    PACK_Y_MODE_ANGLE(D157_PRED, -1),
+      PACK_Y_MODE_ANGLE(D157_PRED, 1),     PACK_Y_MODE_ANGLE(D157_PRED, 2),
+      PACK_Y_MODE_ANGLE(D157_PRED, 3),     PACK_Y_MODE_ANGLE(D203_PRED, -3),
+      PACK_Y_MODE_ANGLE(D203_PRED, -2),    PACK_Y_MODE_ANGLE(D203_PRED, -1),
+      PACK_Y_MODE_ANGLE(D203_PRED, 1),     PACK_Y_MODE_ANGLE(D203_PRED, 2),
+      PACK_Y_MODE_ANGLE(D203_PRED, 3),     PACK_Y_MODE_ANGLE(D67_PRED, -3),
+      PACK_Y_MODE_ANGLE(D67_PRED, -2),     PACK_Y_MODE_ANGLE(D67_PRED, -1),
+      PACK_Y_MODE_ANGLE(D67_PRED, 1),      PACK_Y_MODE_ANGLE(D67_PRED, 2),
+      PACK_Y_MODE_ANGLE(D67_PRED, 3),
+  },
+  {
+      PACK_Y_MODE_ANGLE(DC_PRED, 0),       PACK_Y_MODE_ANGLE(H_PRED, 0),
+      PACK_Y_MODE_ANGLE(V_PRED, 0),        PACK_Y_MODE_ANGLE(SMOOTH_PRED, 0),
+      PACK_Y_MODE_ANGLE(PAETH_PRED, 0),    PACK_Y_MODE_ANGLE(SMOOTH_V_PRED, 0),
+      PACK_Y_MODE_ANGLE(SMOOTH_H_PRED, 0), PACK_Y_MODE_ANGLE(D135_PRED, 0),
+      PACK_Y_MODE_ANGLE(D203_PRED, 0),     PACK_Y_MODE_ANGLE(D157_PRED, 0),
+      PACK_Y_MODE_ANGLE(D67_PRED, 0),      PACK_Y_MODE_ANGLE(D113_PRED, 0),
+      PACK_Y_MODE_ANGLE(D45_PRED, 0),      PACK_Y_MODE_ANGLE(V_PRED, -2),
+      PACK_Y_MODE_ANGLE(V_PRED, 2),        PACK_Y_MODE_ANGLE(V_PRED, -3),
+      PACK_Y_MODE_ANGLE(V_PRED, -1),       PACK_Y_MODE_ANGLE(V_PRED, 1),
+      PACK_Y_MODE_ANGLE(V_PRED, 3),        PACK_Y_MODE_ANGLE(H_PRED, -2),
+      PACK_Y_MODE_ANGLE(H_PRED, 2),        PACK_Y_MODE_ANGLE(H_PRED, -3),
+      PACK_Y_MODE_ANGLE(H_PRED, -1),       PACK_Y_MODE_ANGLE(H_PRED, 1),
+      PACK_Y_MODE_ANGLE(H_PRED, 3),        PACK_Y_MODE_ANGLE(D45_PRED, -2),
+      PACK_Y_MODE_ANGLE(D45_PRED, 2),      PACK_Y_MODE_ANGLE(D45_PRED, -3),
+      PACK_Y_MODE_ANGLE(D45_PRED, -1),     PACK_Y_MODE_ANGLE(D45_PRED, 1),
+      PACK_Y_MODE_ANGLE(D45_PRED, 3),      PACK_Y_MODE_ANGLE(D135_PRED, -2),
+      PACK_Y_MODE_ANGLE(D135_PRED, 2),     PACK_Y_MODE_ANGLE(D135_PRED, -3),
+      PACK_Y_MODE_ANGLE(D135_PRED, -1),    PACK_Y_MODE_ANGLE(D135_PRED, 1),
+      PACK_Y_MODE_ANGLE(D135_PRED, 3),     PACK_Y_MODE_ANGLE(D113_PRED, -2),
+      PACK_Y_MODE_ANGLE(D113_PRED, 2),     PACK_Y_MODE_ANGLE(D113_PRED, -3),
+      PACK_Y_MODE_ANGLE(D113_PRED, -1),    PACK_Y_MODE_ANGLE(D113_PRED, 1),
+      PACK_Y_MODE_ANGLE(D113_PRED, 3),     PACK_Y_MODE_ANGLE(D157_PRED, -2),
+      PACK_Y_MODE_ANGLE(D157_PRED, 2),     PACK_Y_MODE_ANGLE(D157_PRED, -3),
+      PACK_Y_MODE_ANGLE(D157_PRED, -1),    PACK_Y_MODE_ANGLE(D157_PRED, 1),
+      PACK_Y_MODE_ANGLE(D157_PRED, 3),     PACK_Y_MODE_ANGLE(D203_PRED, -2),
+      PACK_Y_MODE_ANGLE(D203_PRED, 2),     PACK_Y_MODE_ANGLE(D203_PRED, -3),
+      PACK_Y_MODE_ANGLE(D203_PRED, -1),    PACK_Y_MODE_ANGLE(D203_PRED, 1),
+      PACK_Y_MODE_ANGLE(D203_PRED, 3),     PACK_Y_MODE_ANGLE(D67_PRED, -2),
+      PACK_Y_MODE_ANGLE(D67_PRED, 2),      PACK_Y_MODE_ANGLE(D67_PRED, -3),
+      PACK_Y_MODE_ANGLE(D67_PRED, -1),     PACK_Y_MODE_ANGLE(D67_PRED, 1),
+      PACK_Y_MODE_ANGLE(D67_PRED, 3),
+  },
+};
+#undef PACK_Y_MODE_ANGLE
+/*!\endcond */
+
 void set_y_mode_and_delta_angle(const int mode_idx, MB_MODE_INFO *const mbmi,
                                 int reorder_delta_angle_eval) {
-  if (mode_idx < INTRA_MODE_END) {
-    mbmi->mode = intra_rd_search_mode_order[mode_idx];
-    mbmi->angle_delta[PLANE_TYPE_Y] = 0;
-  } else {
-    // Precomputed lookup tables for directional mode and delta angle indexed by
-    // (mode_idx - INTRA_MODE_END) to avoid division/modulo by 6.
-    static const uint8_t mode_div6[48] = {
-      V_PRED,    V_PRED,    V_PRED,    V_PRED,    V_PRED,    V_PRED,
-      H_PRED,    H_PRED,    H_PRED,    H_PRED,    H_PRED,    H_PRED,
-      D45_PRED,  D45_PRED,  D45_PRED,  D45_PRED,  D45_PRED,  D45_PRED,
-      D135_PRED, D135_PRED, D135_PRED, D135_PRED, D135_PRED, D135_PRED,
-      D113_PRED, D113_PRED, D113_PRED, D113_PRED, D113_PRED, D113_PRED,
-      D157_PRED, D157_PRED, D157_PRED, D157_PRED, D157_PRED, D157_PRED,
-      D203_PRED, D203_PRED, D203_PRED, D203_PRED, D203_PRED, D203_PRED,
-      D67_PRED,  D67_PRED,  D67_PRED,  D67_PRED,  D67_PRED,  D67_PRED,
-    };
-    static const int8_t angle_mod6[2][48] = {
-      {
-          -3, -2, -1, 1,  2,  3,  -3, -2, -1, 1,  2,  3,  -3, -2, -1, 1,
-          2,  3,  -3, -2, -1, 1,  2,  3,  -3, -2, -1, 1,  2,  3,  -3, -2,
-          -1, 1,  2,  3,  -3, -2, -1, 1,  2,  3,  -3, -2, -1, 1,  2,  3,
-      },
-      {
-          -2, 2,  -3, -1, 1,  3,  -2, 2,  -3, -1, 1,  3,  -2, 2,  -3, -1,
-          1,  3,  -2, 2,  -3, -1, 1,  3,  -2, 2,  -3, -1, 1,  3,  -2, 2,
-          -3, -1, 1,  3,  -2, 2,  -3, -1, 1,  3,  -2, 2,  -3, -1, 1,  3,
-      },
-    };
-    const int offset = mode_idx - INTRA_MODE_END;
-    mbmi->mode = (PREDICTION_MODE)mode_div6[offset];
-    mbmi->angle_delta[PLANE_TYPE_Y] =
-        angle_mod6[reorder_delta_angle_eval != 0][offset];
-  }
+  assert(mode_idx >= 0 && mode_idx < LUMA_MODE_COUNT);
+  const uint16_t ma =
+      y_idx_to_mode_angle[reorder_delta_angle_eval != 0][mode_idx];
+  mbmi->mode = (PREDICTION_MODE)(ma & 0xffu);
+  mbmi->angle_delta[PLANE_TYPE_Y] = (int8_t)(ma >> 8);
 }
 
 static inline int get_model_rd_index_for_pruning(
@@ -461,7 +620,117 @@ static inline int get_model_rd_index_for_pruning(
   return model_rd_index_for_pruning;
 }
 
+/*!\cond */
+// intra_model_rd() sums at most 16 blocks of <=32x32 12-bit SATD (< 2^35 <<
+// 2^51). For non-negative integers a, b < 2^51, a > 1.5 * b in IEEE-754 double
+// is exact and equivalent to integer a > b + (b >> 1), and uninitialized
+// INT64_MAX slots compare strictly larger than every valid model RD.
+#define INTRA_MODEL_RD_EXACT_LIMIT (1ULL << 51)
+
+static AOM_FORCE_INLINE int prune_intra_y_mode_cnt1(int64_t this_model_rd,
+                                                    int64_t *top0_ptr) {
+  assert((uint64_t)this_model_rd < INTRA_MODEL_RD_EXACT_LIMIT);
+  const int64_t top0 = *top0_ptr;
+  if (this_model_rd > top0) return 1;
+  if (this_model_rd < top0) *top0_ptr = this_model_rd;
+  return 0;
+}
+
+static AOM_FORCE_INLINE int prune_intra_y_mode_cnt2(int64_t this_model_rd,
+                                                    int64_t *top0_ptr,
+                                                    int64_t *top1_ptr,
+                                                    int reduce) {
+  assert((uint64_t)this_model_rd < INTRA_MODEL_RD_EXACT_LIMIT);
+  const int64_t top1 = *top1_ptr;
+  if (this_model_rd > top1) return 1;
+  const int64_t top0 = *top0_ptr;
+  if (top0 == INT64_MAX) {
+    *top0_ptr = this_model_rd;
+    return 0;
+  }
+  const int64_t thresh = top0 + (top0 >> 1);
+  if (this_model_rd < top0) {
+    *top1_ptr = top0;
+    *top0_ptr = this_model_rd;
+    return 0;
+  }
+  *top1_ptr = this_model_rd;
+  return this_model_rd > (reduce ? top0 : thresh);
+}
+
+static AOM_FORCE_INLINE int prune_intra_y_mode_cnt3(int64_t this_model_rd,
+                                                    int64_t *t0p, int64_t *t1p,
+                                                    int64_t *t2p, int reduce) {
+  assert((uint64_t)this_model_rd < INTRA_MODEL_RD_EXACT_LIMIT);
+  const int64_t t2 = *t2p;
+  if (this_model_rd > t2) return 1;
+  const int64_t t0 = *t0p;
+  if (t0 == INT64_MAX) {
+    *t0p = this_model_rd;
+    return 0;
+  }
+  const int64_t thresh = t0 + (t0 >> 1);
+  const int64_t t1 = *t1p;
+  if (this_model_rd < t0) {
+    *t2p = t1;
+    *t1p = t0;
+    *t0p = this_model_rd;
+    return 0;
+  }
+  if (this_model_rd < t1) {
+    *t2p = t1;
+    *t1p = this_model_rd;
+    return this_model_rd > thresh;
+  }
+  *t2p = this_model_rd;
+  if (reduce && this_model_rd > t1) return 1;
+  return this_model_rd > thresh;
+}
+
+static AOM_FORCE_INLINE int prune_intra_y_mode_cnt4(int64_t this_model_rd,
+                                                    int64_t *t0p, int64_t *t1p,
+                                                    int64_t *t2p, int64_t *t3p,
+                                                    uint16_t reduce_mask,
+                                                    PREDICTION_MODE cur_mode) {
+  assert((uint64_t)this_model_rd < INTRA_MODEL_RD_EXACT_LIMIT);
+  const int64_t t3 = *t3p;
+  if (this_model_rd > t3) return 1;
+  const int64_t t0 = *t0p;
+  if (t0 == INT64_MAX) {
+    *t0p = this_model_rd;
+    return 0;
+  }
+  const int64_t thresh = t0 + (t0 >> 1);
+  const int reduce = (reduce_mask >> cur_mode) & 1u;
+  const int64_t t1 = *t1p;
+  const int64_t t2 = *t2p;
+  if (this_model_rd < t0) {
+    *t3p = t2;
+    *t2p = t1;
+    *t1p = t0;
+    *t0p = this_model_rd;
+    return 0;
+  }
+  if (this_model_rd < t1) {
+    *t3p = t2;
+    *t2p = t1;
+    *t1p = this_model_rd;
+    return this_model_rd > thresh;
+  }
+  if (this_model_rd < t2) {
+    *t3p = t2;
+    *t2p = this_model_rd;
+    return this_model_rd > thresh;
+  }
+  *t3p = this_model_rd;
+  if (reduce && this_model_rd > t2) return 1;
+  return this_model_rd > thresh;
+}
+
+/*!\endcond */
+
 /*! \brief prune luma intra mode based on the model rd.
+ *
  * \param[in]    this_model_rd              model rd for current mode.
  * \param[in]    best_model_rd              Best model RD seen for this block so
  *                                          far.
@@ -472,30 +741,55 @@ static inline int get_model_rd_index_for_pruning(
  * \param[in]    model_rd_index_for_pruning Index of the candidate used for
  *                                          pruning based on model rd.
  */
-static int prune_intra_y_mode(int64_t this_model_rd, int64_t *best_model_rd,
-                              int64_t top_intra_model_rd[],
-                              int max_model_cnt_allowed,
-                              int model_rd_index_for_pruning) {
-  const double thresh_best = 1.50;
-  const double thresh_top = 1.00;
-  for (int i = 0; i < max_model_cnt_allowed; i++) {
-    if (this_model_rd < top_intra_model_rd[i]) {
-      for (int j = max_model_cnt_allowed - 1; j > i; j--) {
-        top_intra_model_rd[j] = top_intra_model_rd[j - 1];
-      }
-      top_intra_model_rd[i] = this_model_rd;
-      break;
-    }
+static inline int prune_intra_y_mode(
+    int64_t this_model_rd, int64_t *best_model_rd,
+    int64_t top_intra_model_rd[TOP_INTRA_MODEL_COUNT],
+    int max_model_cnt_allowed, int model_rd_index_for_pruning) {
+  static_assert(TOP_INTRA_MODEL_COUNT == 4,
+                "prune_intra_y_mode assumes TOP_INTRA_MODEL_COUNT == 4");
+  assert(max_model_cnt_allowed >= 1 &&
+         max_model_cnt_allowed <= TOP_INTRA_MODEL_COUNT);
+  assert(model_rd_index_for_pruning >= 0 &&
+         model_rd_index_for_pruning < max_model_cnt_allowed);
+  assert((uint64_t)this_model_rd < INTRA_MODEL_RD_EXACT_LIMIT);
+  if (this_model_rd > top_intra_model_rd[max_model_cnt_allowed - 1]) return 1;
+  int64_t t0 = top_intra_model_rd[0];
+  int64_t t1 = top_intra_model_rd[1];
+  int64_t t2 = top_intra_model_rd[2];
+  int64_t t3 = top_intra_model_rd[3];
+  if (this_model_rd < t0) {
+    t3 = t2;
+    t2 = t1;
+    t1 = t0;
+    t0 = this_model_rd;
+  } else if (max_model_cnt_allowed > 1 && this_model_rd < t1) {
+    t3 = t2;
+    t2 = t1;
+    t1 = this_model_rd;
+  } else if (max_model_cnt_allowed > 2 && this_model_rd < t2) {
+    t3 = t2;
+    t2 = this_model_rd;
+  } else if (max_model_cnt_allowed > 3 && this_model_rd < t3) {
+    t3 = this_model_rd;
   }
-  if (top_intra_model_rd[model_rd_index_for_pruning] != INT64_MAX &&
-      this_model_rd >
-          thresh_top * top_intra_model_rd[model_rd_index_for_pruning])
-    return 1;
+  top_intra_model_rd[0] = t0;
+  top_intra_model_rd[1] = t1;
+  top_intra_model_rd[2] = t2;
+  top_intra_model_rd[3] = t3;
 
-  if (this_model_rd != INT64_MAX &&
-      this_model_rd > thresh_best * (*best_model_rd))
-    return 1;
-  if (this_model_rd < *best_model_rd) *best_model_rd = this_model_rd;
+  const int64_t cmp = (model_rd_index_for_pruning < 2)
+                          ? (model_rd_index_for_pruning == 0 ? t0 : t1)
+                          : (model_rd_index_for_pruning == 2 ? t2 : t3);
+  if (this_model_rd > cmp) return 1;
+
+  const int64_t prev_best = *best_model_rd;
+  if (prev_best == INT64_MAX) {
+    *best_model_rd = this_model_rd;
+    return 0;
+  }
+  assert((uint64_t)prev_best < INTRA_MODEL_RD_EXACT_LIMIT);
+  if (this_model_rd > prev_best + (prev_best >> 1)) return 1;
+  if (this_model_rd < prev_best) *best_model_rd = this_model_rd;
   return 0;
 }
 
@@ -527,6 +821,7 @@ static int64_t pick_intra_angle_routine_sbuv(
   return this_rd;
 }
 
+// Outlined with AOM_NOINLINE to keep the main UV loop compact.
 /*!\brief Search for the best angle delta for chroma prediction
  *
  * \ingroup intra_mode_search
@@ -536,10 +831,9 @@ static int64_t pick_intra_angle_routine_sbuv(
  *
  * \returns Return if there is a new mode with smaller rdcost than best_rd.
  */
-static int rd_pick_intra_angle_sbuv(const AV1_COMP *const cpi, MACROBLOCK *x,
-                                    BLOCK_SIZE bsize, int rate_overhead,
-                                    int64_t best_rd, int *rate,
-                                    RD_STATS *rd_stats) {
+static AOM_NOINLINE int rd_pick_intra_angle_sbuv(
+    const AV1_COMP *const cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    int rate_overhead, int64_t best_rd, int *rate, RD_STATS *rd_stats) {
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *mbmi = xd->mi[0];
   assert(!is_inter_block(mbmi));
@@ -690,9 +984,11 @@ static inline void set_invalid_cfl_parameters(uint8_t *best_cfl_alpha_idx,
 
 static void cfl_pick_plane_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
                               int plane, TX_SIZE tx_size, int cfl_search_range,
-                              RD_STATS cfl_rd_arr[CFL_MAGS_SIZE],
+                              RD_STATS *cfl_rd_arr, int min_idx,
                               int est_best_cfl_idx) {
   assert(cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE);
+  assert(est_best_cfl_idx >= 0 && est_best_cfl_idx < CFL_MAGS_SIZE);
+  assert(min_idx == AOMMAX(0, est_best_cfl_idx - (cfl_search_range - 1)));
   const MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   assert(mbmi->uv_mode == UV_CFL_PRED);
@@ -700,14 +996,10 @@ static void cfl_pick_plane_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
   const BLOCK_SIZE plane_bsize =
       get_plane_block_size(mbmi->bsize, pd->subsampling_x, pd->subsampling_y);
 
-  for (int cfl_idx = 0; cfl_idx < CFL_MAGS_SIZE; ++cfl_idx) {
-    av1_invalid_rd_stats(&cfl_rd_arr[cfl_idx]);
-  }
-
-  int fast_mode = 0;
-  int start_cfl_idx = est_best_cfl_idx;
+  const int fast_mode = 0;
+  const int start_cfl_idx = est_best_cfl_idx;
   cfl_compute_rd(cpi, x, plane, tx_size, plane_bsize, start_cfl_idx, fast_mode,
-                 &cfl_rd_arr[start_cfl_idx]);
+                 &cfl_rd_arr[start_cfl_idx - min_idx]);
 
   if (cfl_search_range == 1) return;
 
@@ -717,11 +1009,204 @@ static void cfl_pick_plane_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
       int cfl_idx = start_cfl_idx + dir * i;
       if (cfl_idx < 0 || cfl_idx >= CFL_MAGS_SIZE) break;
       cfl_compute_rd(cpi, x, plane, tx_size, plane_bsize, cfl_idx, fast_mode,
-                     &cfl_rd_arr[cfl_idx]);
+                     &cfl_rd_arr[cfl_idx - min_idx]);
     }
   }
 }
 
+#define CFL_FAST_SEARCH_MAX_RANGE 3
+#define CFL_FAST_CANDIDATES (2 * CFL_FAST_SEARCH_MAX_RANGE - 1)
+// Thresholds keeping u_rate + v_rate + cfl_costs within int32 range and
+// (u_dist + v_dist) << RDDIV_BITS below INT64_MAX on the fast pair scan.
+// RDCOST itself still assumes normal intra encoder rdmult and RD inputs.
+#define CFL_SAFE_RATE_LIMIT (1 << 28)
+#define CFL_SAFE_DIST_LIMIT ((int64_t)1 << (61 - RDDIV_BITS))
+
+/*!\cond */
+typedef struct {
+  int64_t dist;
+  int rate;
+  uint8_t sign;
+  uint8_t alpha;
+  uint8_t pos;
+} CflCandidateV;
+/*!\endcond */
+
+// Shared pair selector inlined into the two outlined multi-candidate helpers
+// (range <= 3 and range > 3) so cfl_rd_pick_alpha keeps range == 1 stack-free.
+static inline int cfl_select_best_alpha_pair(
+    MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
+    int64_t ref_best_rd, int cfl_search_range, int est_best_cfl_idx_u,
+    int est_best_cfl_idx_v, RD_STATS *cfl_rd_arr_u, RD_STATS *cfl_rd_arr_v,
+    CflCandidateV *v_cands, RD_STATS *best_rd_stats,
+    uint8_t *best_cfl_alpha_idx, int8_t *best_cfl_alpha_signs) {
+  const ModeCosts *mode_costs = &x->mode_costs;
+  MACROBLOCKD *const xd = &x->e_mbd;
+
+  const int u_min = AOMMAX(0, est_best_cfl_idx_u - (cfl_search_range - 1));
+  const int u_max =
+      AOMMIN(CFL_MAGS_SIZE - 1, est_best_cfl_idx_u + (cfl_search_range - 1));
+  const int v_min = AOMMAX(0, est_best_cfl_idx_v - (cfl_search_range - 1));
+  const int v_max =
+      AOMMIN(CFL_MAGS_SIZE - 1, est_best_cfl_idx_v + (cfl_search_range - 1));
+
+  // Compute the rd cost of each chroma plane using the alpha parameters which
+  // were already evaluated.
+  cfl_pick_plane_rd(cpi, x, 1, tx_size, cfl_search_range, cfl_rd_arr_u, u_min,
+                    est_best_cfl_idx_u);
+  cfl_pick_plane_rd(cpi, x, 2, tx_size, cfl_search_range, cfl_rd_arr_v, v_min,
+                    est_best_cfl_idx_v);
+
+  clear_cfl_dc_pred_cache_flags(&xd->cfl);
+
+  const int u_count = u_max - u_min + 1;
+  const int v_count = v_max - v_min + 1;
+
+  int n_v = 0;
+  bool v_all_safe = true;
+  for (int vk = 0; vk < v_count; ++vk) {
+    const RD_STATS *const vr = &cfl_rd_arr_v[vk];
+    if (vr->rate == INT_MAX || vr->dist == INT64_MAX || vr->rdcost == INT64_MAX)
+      continue;
+    int a_v;
+    CFL_SIGN_TYPE s_v;
+    cfl_idx_to_sign_and_alpha(v_min + vk, &s_v, &a_v);
+    v_all_safe &= (vr->rate >= 0 && vr->rate < CFL_SAFE_RATE_LIMIT &&
+                   vr->dist >= 0 && vr->dist < CFL_SAFE_DIST_LIMIT);
+    v_cands[n_v].rate = vr->rate;
+    v_cands[n_v].dist = vr->dist;
+    v_cands[n_v].sign = (uint8_t)s_v;
+    v_cands[n_v].alpha = (uint8_t)a_v;
+    v_cands[n_v].pos = (uint8_t)vk;
+    n_v++;
+  }
+
+  int64_t best_rdcost = INT64_MAX;
+  const int rdmult = x->rdmult;
+  int best_uk = -1;
+  int best_vk = -1;
+  int best_rate = INT_MAX;
+  int best_joint_sign = 0;
+  uint8_t best_alpha_u = 0;
+
+  for (int uk = 0; uk < u_count; ++uk) {
+    const RD_STATS *const ur = &cfl_rd_arr_u[uk];
+    if (ur->rate == INT_MAX || ur->dist == INT64_MAX || ur->rdcost == INT64_MAX)
+      continue;
+    int cfl_alpha_u;
+    CFL_SIGN_TYPE cfl_sign_u;
+    cfl_idx_to_sign_and_alpha(u_min + uk, &cfl_sign_u, &cfl_alpha_u);
+    const int u_rate = ur->rate;
+    const int64_t u_dist = ur->dist;
+
+    if (v_all_safe && u_rate >= 0 && u_rate < CFL_SAFE_RATE_LIMIT &&
+        u_dist >= 0 && u_dist < CFL_SAFE_DIST_LIMIT) {
+      for (int vk = 0; vk < n_v; ++vk) {
+        const CFL_SIGN_TYPE cfl_sign_v = (CFL_SIGN_TYPE)v_cands[vk].sign;
+        if (cfl_sign_u == CFL_SIGN_ZERO && cfl_sign_v == CFL_SIGN_ZERO)
+          continue;
+        const int joint_sign = cfl_sign_u * CFL_SIGNS + cfl_sign_v - 1;
+        const uint8_t alpha_v = v_cands[vk].alpha;
+        const int this_rate =
+            u_rate + v_cands[vk].rate +
+            mode_costs->cfl_cost[joint_sign][CFL_PRED_U][cfl_alpha_u] +
+            mode_costs->cfl_cost[joint_sign][CFL_PRED_V][alpha_v];
+        const int64_t this_rdcost =
+            RDCOST(rdmult, this_rate, u_dist + v_cands[vk].dist);
+        if (this_rdcost < best_rdcost) {
+          best_rdcost = this_rdcost;
+          best_rate = this_rate;
+          best_uk = uk;
+          best_vk = vk;
+          best_joint_sign = joint_sign;
+          best_alpha_u = (uint8_t)cfl_alpha_u;
+        }
+      }
+    } else {
+      for (int vk = 0; vk < n_v; ++vk) {
+        const CFL_SIGN_TYPE cfl_sign_v = (CFL_SIGN_TYPE)v_cands[vk].sign;
+        if (cfl_sign_u == CFL_SIGN_ZERO && cfl_sign_v == CFL_SIGN_ZERO)
+          continue;
+        const int joint_sign = cfl_sign_u * CFL_SIGNS + cfl_sign_v - 1;
+        const uint8_t alpha_v = v_cands[vk].alpha;
+        const int64_t rate_sum =
+            (int64_t)u_rate + (int64_t)v_cands[vk].rate +
+            mode_costs->cfl_cost[joint_sign][CFL_PRED_U][cfl_alpha_u] +
+            mode_costs->cfl_cost[joint_sign][CFL_PRED_V][alpha_v];
+        const int this_rate = (int)AOMMIN(rate_sum, (int64_t)INT_MAX);
+        const int64_t this_dist =
+            (u_dist >= 0 && v_cands[vk].dist <= INT64_MAX - u_dist)
+                ? (u_dist + v_cands[vk].dist)
+                : INT64_MAX;
+        const int64_t this_rdcost =
+            (this_rate < INT_MAX && this_dist < INT64_MAX)
+                ? av1_calculate_rd_cost(rdmult, this_rate, this_dist)
+                : INT64_MAX;
+        if (this_rdcost < best_rdcost) {
+          best_rdcost = this_rdcost;
+          best_rate = this_rate;
+          best_uk = uk;
+          best_vk = vk;
+          best_joint_sign = joint_sign;
+          best_alpha_u = (uint8_t)cfl_alpha_u;
+        }
+      }
+    }
+  }
+
+  if (best_rdcost >= ref_best_rd) {
+    av1_invalid_rd_stats(best_rd_stats);
+    // Set invalid CFL parameters here since the rdcost is not better than
+    // ref_best_rd.
+    set_invalid_cfl_parameters(best_cfl_alpha_idx, best_cfl_alpha_signs);
+    return 0;
+  }
+  assert(best_uk >= 0 && best_vk >= 0);
+  *best_rd_stats = cfl_rd_arr_u[best_uk];
+  av1_merge_rd_stats(best_rd_stats, &cfl_rd_arr_v[v_cands[best_vk].pos]);
+  best_rd_stats->rate = best_rate;
+  best_rd_stats->rdcost = best_rdcost;
+  *best_cfl_alpha_idx = (uint8_t)((best_alpha_u << CFL_ALPHABET_SIZE_LOG2) +
+                                  v_cands[best_vk].alpha);
+  *best_cfl_alpha_signs = (int8_t)best_joint_sign;
+  return 1;
+}
+
+// Outline compact CfL multi-candidate stack frame off range == 1 fast path.
+static AOM_NOINLINE int cfl_rd_pick_alpha_multi_fast(
+    MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
+    int64_t ref_best_rd, int cfl_search_range, int est_best_cfl_idx_u,
+    int est_best_cfl_idx_v, RD_STATS *best_rd_stats,
+    uint8_t *best_cfl_alpha_idx, int8_t *best_cfl_alpha_signs) {
+  assert(cfl_search_range >= 2 &&
+         cfl_search_range <= CFL_FAST_SEARCH_MAX_RANGE);
+  RD_STATS cfl_rd_arr_u[CFL_FAST_CANDIDATES];
+  RD_STATS cfl_rd_arr_v[CFL_FAST_CANDIDATES];
+  CflCandidateV v_cands[CFL_FAST_CANDIDATES];
+  return cfl_select_best_alpha_pair(
+      x, cpi, tx_size, ref_best_rd, cfl_search_range, est_best_cfl_idx_u,
+      est_best_cfl_idx_v, cfl_rd_arr_u, cfl_rd_arr_v, v_cands, best_rd_stats,
+      best_cfl_alpha_idx, best_cfl_alpha_signs);
+}
+
+// Outline large CfL search stack frame so range <= 3 stays compact.
+static AOM_NOINLINE int cfl_rd_pick_alpha_multi_large(
+    MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
+    int64_t ref_best_rd, int cfl_search_range, int est_best_cfl_idx_u,
+    int est_best_cfl_idx_v, RD_STATS *best_rd_stats,
+    uint8_t *best_cfl_alpha_idx, int8_t *best_cfl_alpha_signs) {
+  assert(cfl_search_range > CFL_FAST_SEARCH_MAX_RANGE &&
+         cfl_search_range <= CFL_MAGS_SIZE);
+  RD_STATS cfl_rd_arr_u[CFL_MAGS_SIZE];
+  RD_STATS cfl_rd_arr_v[CFL_MAGS_SIZE];
+  CflCandidateV v_cands[CFL_MAGS_SIZE];
+  return cfl_select_best_alpha_pair(
+      x, cpi, tx_size, ref_best_rd, cfl_search_range, est_best_cfl_idx_u,
+      est_best_cfl_idx_v, cfl_rd_arr_u, cfl_rd_arr_v, v_cands, best_rd_stats,
+      best_cfl_alpha_idx, best_cfl_alpha_signs);
+}
+
+// Outlined with AOM_NOINLINE from UV mode selection.
 /*!\brief Pick the optimal parameters for Chroma to Luma (CFL) component
  *
  * \ingroup intra_mode_search
@@ -748,17 +1233,13 @@ static void cfl_pick_plane_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
  * \param[out]   best_rd_stats          RD stats of the best CFL parameter
  * \param[out]   best_cfl_alpha_idx     Best CFL alpha index
  * \param[out]   best_cfl_alpha_signs   Best CFL joint signs
- *
  */
-static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
-                             TX_SIZE tx_size, int64_t ref_best_rd,
-                             int cfl_search_range, RD_STATS *best_rd_stats,
-                             uint8_t *best_cfl_alpha_idx,
-                             int8_t *best_cfl_alpha_signs) {
+static AOM_NOINLINE int cfl_rd_pick_alpha(
+    MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
+    int64_t ref_best_rd, int cfl_search_range, RD_STATS *best_rd_stats,
+    uint8_t *best_cfl_alpha_idx, int8_t *best_cfl_alpha_signs) {
   assert(cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE);
   const ModeCosts *mode_costs = &x->mode_costs;
-  RD_STATS cfl_rd_arr_u[CFL_MAGS_SIZE];
-  RD_STATS cfl_rd_arr_v[CFL_MAGS_SIZE];
   MACROBLOCKD *const xd = &x->e_mbd;
   int est_best_cfl_idx_u, est_best_cfl_idx_v;
 
@@ -791,9 +1272,11 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
     cfl_idx_to_sign_and_alpha(est_best_cfl_idx_v, &cfl_sign_v, &cfl_alpha_v);
     const int joint_sign = cfl_sign_u * CFL_SIGNS + cfl_sign_v - 1;
     // Compute alpha and mode signaling rate.
-    const int rate_overhead =
+    const int alpha_cost =
         mode_costs->cfl_cost[joint_sign][CFL_PRED_U][cfl_alpha_u] +
-        mode_costs->cfl_cost[joint_sign][CFL_PRED_V][cfl_alpha_v] +
+        mode_costs->cfl_cost[joint_sign][CFL_PRED_V][cfl_alpha_v];
+    const int rate_overhead =
+        alpha_cost +
         mode_costs
             ->intra_uv_mode_cost[is_cfl_allowed(xd)][mbmi->mode][UV_CFL_PRED];
     // Skip the CfL mode evaluation if the RD cost derived using the rate needed
@@ -803,56 +1286,51 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
       clear_cfl_dc_pred_cache_flags(&xd->cfl);
       return 0;
     }
-  }
 
-  // Compute the rd cost of each chroma plane using the alpha parameters which
-  // were already evaluated.
-  cfl_pick_plane_rd(cpi, x, 1, tx_size, cfl_search_range, cfl_rd_arr_u,
-                    est_best_cfl_idx_u);
-  cfl_pick_plane_rd(cpi, x, 2, tx_size, cfl_search_range, cfl_rd_arr_v,
-                    est_best_cfl_idx_v);
+    // Fast path for cfl_search_range == 1: avoid stack arrays and 33x33 scan.
+    const MACROBLOCKD_PLANE *const pd_u = &xd->plane[1];
+    const BLOCK_SIZE plane_bsize_u = get_plane_block_size(
+        mbmi->bsize, pd_u->subsampling_x, pd_u->subsampling_y);
+    const MACROBLOCKD_PLANE *const pd_v = &xd->plane[2];
+    const BLOCK_SIZE plane_bsize_v = get_plane_block_size(
+        mbmi->bsize, pd_v->subsampling_x, pd_v->subsampling_y);
+    RD_STATS rd_stats, rd_stats_v;
+    cfl_compute_rd(cpi, x, 1, tx_size, plane_bsize_u, est_best_cfl_idx_u, 0,
+                   &rd_stats);
+    cfl_compute_rd(cpi, x, 2, tx_size, plane_bsize_v, est_best_cfl_idx_v, 0,
+                   &rd_stats_v);
+    clear_cfl_dc_pred_cache_flags(&xd->cfl);
 
-  clear_cfl_dc_pred_cache_flags(&xd->cfl);
-
-  for (int ui = 0; ui < CFL_MAGS_SIZE; ++ui) {
-    if (cfl_rd_arr_u[ui].rate == INT_MAX) continue;
-    int cfl_alpha_u;
-    CFL_SIGN_TYPE cfl_sign_u;
-    cfl_idx_to_sign_and_alpha(ui, &cfl_sign_u, &cfl_alpha_u);
-    for (int vi = 0; vi < CFL_MAGS_SIZE; ++vi) {
-      if (cfl_rd_arr_v[vi].rate == INT_MAX) continue;
-      int cfl_alpha_v;
-      CFL_SIGN_TYPE cfl_sign_v;
-      cfl_idx_to_sign_and_alpha(vi, &cfl_sign_v, &cfl_alpha_v);
-      // cfl_sign_u == CFL_SIGN_ZERO && cfl_sign_v == CFL_SIGN_ZERO is not a
-      // valid parameter for CFL
-      if (cfl_sign_u == CFL_SIGN_ZERO && cfl_sign_v == CFL_SIGN_ZERO) continue;
-      int joint_sign = cfl_sign_u * CFL_SIGNS + cfl_sign_v - 1;
-      RD_STATS rd_stats = cfl_rd_arr_u[ui];
-      av1_merge_rd_stats(&rd_stats, &cfl_rd_arr_v[vi]);
-      if (rd_stats.rate != INT_MAX) {
-        rd_stats.rate +=
-            mode_costs->cfl_cost[joint_sign][CFL_PRED_U][cfl_alpha_u];
-        rd_stats.rate +=
-            mode_costs->cfl_cost[joint_sign][CFL_PRED_V][cfl_alpha_v];
-      }
-      av1_rd_cost_update(x->rdmult, &rd_stats);
-      if (rd_stats.rdcost < best_rd_stats->rdcost) {
-        *best_rd_stats = rd_stats;
-        *best_cfl_alpha_idx =
-            (cfl_alpha_u << CFL_ALPHABET_SIZE_LOG2) + cfl_alpha_v;
-        *best_cfl_alpha_signs = joint_sign;
-      }
+    if (rd_stats.rate == INT_MAX || rd_stats_v.rate == INT_MAX) {
+      set_invalid_cfl_parameters(best_cfl_alpha_idx, best_cfl_alpha_signs);
+      return 0;
     }
+    av1_merge_rd_stats(&rd_stats, &rd_stats_v);
+    if (rd_stats.rate != INT_MAX) {
+      rd_stats.rate = (int)AOMMIN((int64_t)rd_stats.rate + alpha_cost, INT_MAX);
+    }
+    av1_rd_cost_update(x->rdmult, &rd_stats);
+    if (rd_stats.rdcost >= ref_best_rd) {
+      av1_invalid_rd_stats(best_rd_stats);
+      set_invalid_cfl_parameters(best_cfl_alpha_idx, best_cfl_alpha_signs);
+      return 0;
+    }
+    *best_rd_stats = rd_stats;
+    *best_cfl_alpha_idx = (cfl_alpha_u << CFL_ALPHABET_SIZE_LOG2) + cfl_alpha_v;
+    *best_cfl_alpha_signs = joint_sign;
+    return 1;
   }
-  if (best_rd_stats->rdcost >= ref_best_rd) {
-    av1_invalid_rd_stats(best_rd_stats);
-    // Set invalid CFL parameters here since the rdcost is not better than
-    // ref_best_rd.
-    set_invalid_cfl_parameters(best_cfl_alpha_idx, best_cfl_alpha_signs);
-    return 0;
+
+  if (cfl_search_range > CFL_FAST_SEARCH_MAX_RANGE) {
+    return cfl_rd_pick_alpha_multi_large(
+        x, cpi, tx_size, ref_best_rd, cfl_search_range, est_best_cfl_idx_u,
+        est_best_cfl_idx_v, best_rd_stats, best_cfl_alpha_idx,
+        best_cfl_alpha_signs);
   }
-  return 1;
+  return cfl_rd_pick_alpha_multi_fast(x, cpi, tx_size, ref_best_rd,
+                                      cfl_search_range, est_best_cfl_idx_u,
+                                      est_best_cfl_idx_v, best_rd_stats,
+                                      best_cfl_alpha_idx, best_cfl_alpha_signs);
 }
 
 static bool should_prune_chroma_smooth_pred_based_on_source_variance(
@@ -869,6 +1347,34 @@ static bool should_prune_chroma_smooth_pred_based_on_source_variance(
   return true;
 }
 
+// Outline cold HOG mask buffer allocation off UV mode search stack.
+static AOM_NOINLINE uint16_t compute_hog_prune_mask_uv(const MACROBLOCK *x,
+                                                       BLOCK_SIZE bsize,
+                                                       BLOCK_SIZE sb_size,
+                                                       int is_intra_frame,
+                                                       int hog_level) {
+  assert(hog_level >= 1 && hog_level <= 4);
+  assert(is_intra_frame == 0 || is_intra_frame == 1);
+  static const float thresh[2][4] = {
+    { -1.2f, 0.0f, 0.0f, 1.2f },    // Interframe
+    { -1.2f, -1.2f, -0.6f, 0.4f },  // Intraframe
+  };
+  uint8_t directional_mode_skip_mask[UV_D67_PRED + 1] = { 0 };
+  prune_intra_mode_with_hog(x, bsize, sb_size,
+                            thresh[is_intra_frame][hog_level - 1],
+                            directional_mode_skip_mask, /*is_chroma=*/1);
+  uint16_t skip_mask = 0;
+  for (int m = UV_V_PRED; m <= UV_D67_PRED; ++m) {
+    if (directional_mode_skip_mask[m]) skip_mask |= (uint16_t)(1u << m);
+  }
+  return skip_mask;
+}
+
+static inline uint32_t uv_mode_mask_to_idx_mask(uint16_t mask) {
+  return (uint32_t)(uv_mode_to_idx_lo[mask & 0x7fu] |
+                    uv_mode_to_idx_hi[(mask >> 7) & 0x7fu]);
+}
+
 int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
                                     int *rate, int *rate_tokenonly,
                                     int64_t *distortion, uint8_t *skippable,
@@ -877,7 +1383,6 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   MACROBLOCKD *xd = &x->e_mbd;
   MB_MODE_INFO *mbmi = xd->mi[0];
   assert(!is_inter_block(mbmi));
-  MB_MODE_INFO best_mbmi = *mbmi;
   int64_t best_rd = INT64_MAX, this_rd;
   const ModeCosts *mode_costs = &x->mode_costs;
   const IntraModeCfg *const intra_mode_cfg = &cpi->oxcf.intra_mode_cfg;
@@ -893,6 +1398,8 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
     return INT64_MAX;
   }
 
+  MB_MODE_INFO best_mbmi = *mbmi;
+
   // Only store reconstructed luma when there's chroma RDO. When there's no
   // chroma RDO, the reconstructed luma will be stored in encode_superblock().
   xd->cfl.store_y = store_cfl_required_rdo(cm, x);
@@ -907,86 +1414,92 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
                                  cpi->optimize_seg_arr[mbmi->segment_id]);
     xd->cfl.store_y = 0;
   }
-  IntraModeSearchState intra_search_state;
-  init_intra_mode_search_state(&intra_search_state);
-  const CFL_ALLOWED_TYPE cfl_allowed = is_cfl_allowed(xd);
 
-  // Search through all non-palette modes.
-  for (int mode_idx = 0; mode_idx < UV_INTRA_MODES; ++mode_idx) {
+  const CFL_ALLOWED_TYPE cfl_allowed = is_cfl_allowed(xd);
+  const SPEED_FEATURES *const sf = &cpi->sf;
+  const int try_palette =
+      cpi->oxcf.tool_cfg.enable_palette &&
+      av1_allow_palette(cpi->common.features.allow_screen_content_tools,
+                        mbmi->bsize);
+
+  // Combine all loop-invariant UV mode allow/prune checks into a single
+  // bitmask in uv_rd_search_mode_order index order.
+  assert(mbmi->mode < INTRA_MODES);
+  uint16_t allowed_uv_mask =
+      sf->intra_sf.intra_uv_mode_mask[txsize_sqr_up_map[max_tx_size]];
+  if (!intra_mode_cfg->enable_diagonal_intra) {
+    allowed_uv_mask &= (uint16_t)~((1u << UV_D45_PRED) | (1u << UV_D135_PRED) |
+                                   (1u << UV_D113_PRED) | (1u << UV_D157_PRED) |
+                                   (1u << UV_D203_PRED) | (1u << UV_D67_PRED));
+  }
+  if (!intra_mode_cfg->enable_directional_intra) {
+    allowed_uv_mask &= (uint16_t)~((1u << UV_V_PRED) | (1u << UV_H_PRED) |
+                                   (1u << UV_D45_PRED) | (1u << UV_D135_PRED) |
+                                   (1u << UV_D113_PRED) | (1u << UV_D157_PRED) |
+                                   (1u << UV_D203_PRED) | (1u << UV_D67_PRED));
+  }
+  if (!intra_mode_cfg->enable_smooth_intra) {
+    allowed_uv_mask &=
+        (uint16_t)~((1u << UV_SMOOTH_PRED) | (1u << UV_SMOOTH_V_PRED) |
+                    (1u << UV_SMOOTH_H_PRED));
+  }
+  if (!intra_mode_cfg->enable_paeth_intra) {
+    allowed_uv_mask &= (uint16_t)~(1u << UV_PAETH_PRED);
+  }
+  if (sf->intra_sf.prune_chroma_modes_using_luma_winner) {
+    allowed_uv_mask &= av1_derived_chroma_intra_mode_used_flag[mbmi->mode];
+  }
+  if (!cfl_allowed || !intra_mode_cfg->enable_cfl_intra) {
+    allowed_uv_mask &= (uint16_t)~(1u << UV_CFL_PRED);
+  }
+
+  uint32_t allowed_idx_mask = uv_mode_mask_to_idx_mask(allowed_uv_mask);
+
+  const int *const uv_mode_costs =
+      mode_costs->intra_uv_mode_cost[cfl_allowed][mbmi->mode];
+  const int use_uv_angle_delta =
+      av1_use_angle_delta(mbmi->bsize) && intra_mode_cfg->enable_angle_delta;
+  const int hog_pruning_enabled = sf->intra_sf.chroma_intra_pruning_with_hog;
+  bool dir_mode_skip_mask_ready = false;
+
+  // Search through all allowed non-palette modes.
+  while (allowed_idx_mask != 0u) {
+    const int mode_idx = aom_ctz(allowed_idx_mask);
+    allowed_idx_mask &= allowed_idx_mask - 1u;
+
     int this_rate;
     RD_STATS tokenonly_rd_stats;
-    UV_PREDICTION_MODE uv_mode = uv_rd_search_mode_order[mode_idx];
+    const UV_PREDICTION_MODE uv_mode = uv_rd_search_mode_order[mode_idx];
 
     // Skip the current mode evaluation if the RD cost derived using the mode
     // signaling rate exceeds the best_rd so far.
-    const int mode_rate =
-        mode_costs->intra_uv_mode_cost[cfl_allowed][mbmi->mode][uv_mode];
+    const int mode_rate = uv_mode_costs[uv_mode];
     if (RDCOST(x->rdmult, mode_rate, 0) > best_rd) continue;
-
-    PREDICTION_MODE intra_mode = get_uv_mode(uv_mode);
-    const int is_diagonal_mode = av1_is_diagonal_mode(intra_mode);
-    const int is_directional_mode = av1_is_directional_mode(intra_mode);
-
-    if (is_diagonal_mode && !cpi->oxcf.intra_mode_cfg.enable_diagonal_intra)
-      continue;
-    if (is_directional_mode &&
-        !cpi->oxcf.intra_mode_cfg.enable_directional_intra)
-      continue;
-
-    if (!(cpi->sf.intra_sf.intra_uv_mode_mask[txsize_sqr_up_map[max_tx_size]] &
-          (1 << uv_mode)))
-      continue;
-    if (!intra_mode_cfg->enable_smooth_intra && uv_mode >= UV_SMOOTH_PRED &&
-        uv_mode <= UV_SMOOTH_H_PRED)
-      continue;
-
-    if (!intra_mode_cfg->enable_paeth_intra && uv_mode == UV_PAETH_PRED)
-      continue;
-
-    assert(mbmi->mode < INTRA_MODES);
-    if (cpi->sf.intra_sf.prune_chroma_modes_using_luma_winner &&
-        !(av1_derived_chroma_intra_mode_used_flag[mbmi->mode] & (1 << uv_mode)))
-      continue;
 
     mbmi->uv_mode = uv_mode;
 
     // Init variables for cfl and angle delta
-    const SPEED_FEATURES *sf = &cpi->sf;
     mbmi->angle_delta[PLANE_TYPE_UV] = 0;
     if (uv_mode == UV_CFL_PRED) {
-      if (!cfl_allowed || !intra_mode_cfg->enable_cfl_intra) continue;
-      assert(!is_directional_mode);
       const TX_SIZE uv_tx_size = av1_get_tx_size(AOM_PLANE_U, xd);
       if (!cfl_rd_pick_alpha(x, cpi, uv_tx_size, best_rd,
                              sf->intra_sf.cfl_search_range, &tokenonly_rd_stats,
                              &mbmi->cfl_alpha_idx, &mbmi->cfl_alpha_signs)) {
         continue;
       }
-    } else if (is_directional_mode && av1_use_angle_delta(mbmi->bsize) &&
-               intra_mode_cfg->enable_angle_delta) {
-      if (sf->intra_sf.chroma_intra_pruning_with_hog &&
-          !intra_search_state.dir_mode_skip_mask_ready) {
-        static const float thresh[2][4] = {
-          { -1.2f, 0.0f, 0.0f, 1.2f },    // Interframe
-          { -1.2f, -1.2f, -0.6f, 0.4f },  // Intraframe
-        };
-        const int is_chroma = 1;
-        const int is_intra_frame = frame_is_intra_only(cm);
-        prune_intra_mode_with_hog(
-            x, bsize, cm->seq_params->sb_size,
-            thresh[is_intra_frame]
-                  [sf->intra_sf.chroma_intra_pruning_with_hog - 1],
-            intra_search_state.directional_mode_skip_mask, is_chroma);
-        intra_search_state.dir_mode_skip_mask_ready = 1;
-      }
-      if (intra_search_state.directional_mode_skip_mask[uv_mode]) {
-        continue;
+    } else if (uv_mode >= UV_V_PRED && uv_mode <= UV_D67_PRED &&
+               use_uv_angle_delta) {
+      if (hog_pruning_enabled && !dir_mode_skip_mask_ready) {
+        const uint16_t hog_skip_mask = compute_hog_prune_mask_uv(
+            x, bsize, cm->seq_params->sb_size, frame_is_intra_only(cm),
+            hog_pruning_enabled);
+        allowed_idx_mask &= ~uv_mode_mask_to_idx_mask(hog_skip_mask);
+        dir_mode_skip_mask_ready = true;
+        if ((hog_skip_mask >> uv_mode) & 1u) continue;
       }
 
       // Search through angle delta
-      const int rate_overhead =
-          mode_costs->intra_uv_mode_cost[cfl_allowed][mbmi->mode][uv_mode];
-      if (!rd_pick_intra_angle_sbuv(cpi, x, bsize, rate_overhead, best_rd,
+      if (!rd_pick_intra_angle_sbuv(cpi, x, bsize, mode_rate, best_rd,
                                     &this_rate, &tokenonly_rd_stats))
         continue;
     } else {
@@ -1000,10 +1513,8 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
         continue;
       }
     }
-    const int mode_cost =
-        mode_costs->intra_uv_mode_cost[cfl_allowed][mbmi->mode][uv_mode];
     this_rate = tokenonly_rd_stats.rate +
-                intra_mode_info_cost_uv(cpi, x, mbmi, bsize, mode_cost);
+                intra_mode_info_cost_uv(cpi, x, mbmi, bsize, mode_rate);
     this_rd = RDCOST(x->rdmult, this_rate, tokenonly_rd_stats.dist);
 
 #if CONFIG_AV1_HIGHBITDEPTH
@@ -1030,17 +1541,11 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   }
 
   // Search palette mode
-  const int try_palette =
-      cpi->oxcf.tool_cfg.enable_palette &&
-      av1_allow_palette(cpi->common.features.allow_screen_content_tools,
-                        mbmi->bsize);
   if (try_palette) {
     uint8_t *best_palette_color_map = x->palette_buffer->best_palette_color_map;
-    av1_rd_pick_palette_intra_sbuv(
-        cpi, x,
-        mode_costs->intra_uv_mode_cost[cfl_allowed][mbmi->mode][UV_DC_PRED],
-        best_palette_color_map, &best_mbmi, &best_rd, rate, rate_tokenonly,
-        distortion, skippable);
+    av1_rd_pick_palette_intra_sbuv(cpi, x, uv_mode_costs[UV_DC_PRED],
+                                   best_palette_color_map, &best_mbmi, &best_rd,
+                                   rate, rate_tokenonly, distortion, skippable);
   }
 
   *mbmi = best_mbmi;
@@ -1486,7 +1991,267 @@ static inline int prune_luma_odd_delta_angles_using_rd_cost(
              rd_thresh;
 }
 
+// Outline cold HOG mask buffer allocation off Y mode search stack.
+static AOM_NOINLINE uint16_t compute_hog_prune_mask_y(const MACROBLOCK *x,
+                                                      BLOCK_SIZE bsize,
+                                                      BLOCK_SIZE sb_size,
+                                                      int hog_level) {
+  assert(hog_level >= 1 && hog_level <= 4);
+  // Less aggressive thresholds are used here than those used in inter frame
+  // encoding in av1_handle_intra_y_mode() because we want key frames/intra
+  // frames to have higher quality.
+  static const float thresh[4] = { -1.2f, -1.2f, -0.6f, 0.4f };
+  uint8_t directional_mode_skip_mask[D67_PRED + 1] = { 0 };
+  prune_intra_mode_with_hog(x, bsize, sb_size, thresh[hog_level - 1],
+                            directional_mode_skip_mask, /*is_chroma=*/0);
+  uint16_t skip_mask = 0;
+  for (int m = V_PRED; m <= D67_PRED; ++m) {
+    if (directional_mode_skip_mask[m]) skip_mask |= (uint16_t)(1u << m);
+  }
+  return skip_mask;
+}
+
+static inline void init_intra_modes_rd_cost(
+    int64_t rd_cost[D67_PRED - V_PRED + 1][SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY]) {
+  for (int i = 0; i < D67_PRED - V_PRED + 1; i++) {
+    for (int j = 0; j < SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY; j++) {
+      rd_cost[i][j] = INT64_MAX;
+    }
+  }
+}
+
 // Finds the best non-intrabc mode on an intra frame.
+#if HAVE_NEON && AOM_ARCH_AARCH64
+// Inline predict+SATD helper inside outlined 8x8 NEON loop.
+static inline int64_t intra_model_rd_8x8_luma_neon(const AV1_COMMON *cm,
+                                                   MACROBLOCK *const x) {
+  MACROBLOCKD *const xd = &x->e_mbd;
+  av1_predict_intra_block_facade(cm, xd, 0, 0, 0, TX_8X8);
+  const struct macroblock_plane *const p = &x->plane[0];
+  const struct macroblockd_plane *const pd = &xd->plane[0];
+  return (int64_t)av1_hadamard_satd_8x8_sub(p->src.buf, p->src.stride,
+                                            pd->dst.buf, pd->dst.stride);
+}
+#endif  // HAVE_NEON && AOM_ARCH_AARCH64
+
+/*!\cond */
+typedef struct {
+  const AV1_COMP *cpi;
+  MACROBLOCK *x;
+  PICK_MODE_CONTEXT *ctx;
+  const int *bmode_costs;
+  int *rate;
+  int *rate_tokenonly;
+  int64_t *distortion;
+  uint8_t *skippable;
+  MB_MODE_INFO *best_mbmi;
+  int64_t (*intra_modes_rd_cost)[SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY];
+  int64_t best_rd;
+  int beat_best_rd;
+  BLOCK_SIZE bsize;
+  int subtract_tx_size_cost;
+  int multi_winner_mode_type;
+  int is_allintra;
+} IntraYPostPruneState;
+/*!\endcond */
+
+// Outline post-prune full TX/RD evaluation to keep model loop compact.
+static AOM_NOINLINE void eval_intra_y_mode_after_prune(
+    IntraYPostPruneState *st) {
+  const AV1_COMP *const cpi = st->cpi;
+  MACROBLOCK *const x = st->x;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  MB_MODE_INFO *const mbmi = xd->mi[0];
+  const PREDICTION_MODE cur_mode = mbmi->mode;
+  const BLOCK_SIZE bsize = st->bsize;
+  RD_STATS this_rd_stats;
+  av1_pick_uniform_tx_size_type_yrd(cpi, x, &this_rd_stats, bsize, st->best_rd);
+  int this_rate_tokenonly = this_rd_stats.rate;
+  const int64_t this_distortion = this_rd_stats.dist;
+  const int s = this_rd_stats.skip_txfm;
+
+  if (this_rate_tokenonly == INT_MAX) return;
+
+  if (st->subtract_tx_size_cost) {
+    this_rate_tokenonly -= tx_size_cost(x, bsize, mbmi->tx_size);
+  }
+  const int this_rate =
+      this_rd_stats.rate +
+      intra_mode_info_cost_y(cpi, x, mbmi, bsize, st->bmode_costs[cur_mode], 0);
+  int64_t this_rd = RDCOST(x->rdmult, this_rate, this_distortion);
+
+  if (st->is_allintra && (this_rd != INT64_MAX)) {
+    this_rd = apply_allintra_variance_factor(cpi, x, bsize, this_rd);
+  }
+
+  if (st->intra_modes_rd_cost != NULL && cur_mode >= V_PRED &&
+      cur_mode <= D67_PRED) {
+    const int luma_delta_angle = mbmi->angle_delta[PLANE_TYPE_Y];
+    st->intra_modes_rd_cost[cur_mode - V_PRED]
+                           [luma_delta_angle + MAX_ANGLE_DELTA + 1] = this_rd;
+  }
+
+  const int txfm_search_done = 1;
+  store_winner_mode_stats(cpi, x, mbmi, NULL, NULL, NULL, 0, NULL, bsize,
+                          this_rd, st->multi_winner_mode_type,
+                          txfm_search_done);
+  if (this_rd < st->best_rd) {
+    *st->best_mbmi = *mbmi;
+    st->best_rd = this_rd;
+    st->beat_best_rd = 1;
+    *st->rate = this_rate;
+    *st->rate_tokenonly = this_rate_tokenonly;
+    *st->distortion = this_distortion;
+    *st->skippable = s;
+    av1_copy_array(st->ctx->tx_type_map, xd->tx_type_map, st->ctx->num_4x4_blk);
+  }
+}
+
+#if HAVE_NEON && AOM_ARCH_AARCH64
+// Outline specialized 8x8 cnt4 NEON loop (-0.71% rt_s7, -0.36% comb A720 ABBA).
+static AOM_NOINLINE int64_t rd_pick_intra_sby_8x8_cnt4_neon(
+    const AV1_COMMON *cm, MACROBLOCK *x, IntraYPostPruneState *st,
+    uint64_t active_mode_mask) {
+  assert(st->bsize == BLOCK_8X8);
+  MB_MODE_INFO *const mbmi = x->e_mbd.mi[0];
+  const uint16_t *const mode_angle_tbl = y_idx_to_mode_angle[0];
+  int64_t top0 = INT64_MAX;
+  int64_t top1 = INT64_MAX;
+  int64_t top2 = INT64_MAX;
+  int64_t top3 = INT64_MAX;
+  while (active_mode_mask != 0) {
+    const int mode_idx = aom_ctzll(active_mode_mask);
+    active_mode_mask &= active_mode_mask - 1ULL;
+
+    const uint16_t ma = mode_angle_tbl[mode_idx];
+    const PREDICTION_MODE cur_mode = (PREDICTION_MODE)(ma & 0xffu);
+    mbmi->mode = cur_mode;
+    mbmi->angle_delta[PLANE_TYPE_Y] = (int8_t)(ma >> 8);
+
+    const int64_t this_model_rd = intra_model_rd_8x8_luma_neon(cm, x);
+    if (prune_intra_y_mode_cnt4(this_model_rd, &top0, &top1, &top2, &top3, 0,
+                                cur_mode)) {
+      continue;
+    }
+
+    eval_intra_y_mode_after_prune(st);
+  }
+  return top0;
+}
+#endif  // HAVE_NEON && AOM_ARCH_AARCH64
+
+static AOM_FORCE_INLINE int prune_intra_y_mode_scalar(
+    int64_t this_model_rd, int64_t *top0, int64_t *top1, int64_t *top2,
+    int64_t *top3, int max_model_cnt_allowed, uint16_t reduce_idx_mode_mask,
+    PREDICTION_MODE cur_mode) {
+  static_assert(TOP_INTRA_MODEL_COUNT == 4,
+                "prune_intra_y_mode_scalar assumes TOP_INTRA_MODEL_COUNT == 4");
+  assert(max_model_cnt_allowed >= 1 &&
+         max_model_cnt_allowed <= TOP_INTRA_MODEL_COUNT);
+  if (max_model_cnt_allowed == 4) {
+    return prune_intra_y_mode_cnt4(this_model_rd, top0, top1, top2, top3,
+                                   reduce_idx_mode_mask, cur_mode);
+  }
+  const int reduce_idx = (reduce_idx_mode_mask >> cur_mode) & 1u;
+  if (max_model_cnt_allowed == 2) {
+    return prune_intra_y_mode_cnt2(this_model_rd, top0, top1, reduce_idx);
+  }
+  if (max_model_cnt_allowed == 3) {
+    return prune_intra_y_mode_cnt3(this_model_rd, top0, top1, top2, reduce_idx);
+  }
+  return prune_intra_y_mode_cnt1(this_model_rd, top0);
+}
+
+// Outline odd-angle pruning loop (576B intra_modes_rd_cost) off common path.
+static AOM_NOINLINE int64_t rd_pick_intra_sby_mode_loop_odd_angle(
+    IntraYPostPruneState *st, uint64_t active_mode_mask, TX_SIZE model_tx_size,
+    int max_model_cnt_allowed, uint16_t reduce_idx_mode_mask,
+    bool do_border_pad) {
+  const AV1_COMP *const cpi = st->cpi;
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCK *const x = st->x;
+  MB_MODE_INFO *const mbmi = x->e_mbd.mi[0];
+  const BLOCK_SIZE bsize = st->bsize;
+  const uint16_t *const mode_angle_tbl = y_idx_to_mode_angle[1];
+  int64_t top0 = INT64_MAX;
+  int64_t top1 = INT64_MAX;
+  int64_t top2 = INT64_MAX;
+  int64_t top3 = INT64_MAX;
+  int64_t intra_modes_rd_cost[D67_PRED - V_PRED + 1]
+                             [SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY];
+  init_intra_modes_rd_cost(intra_modes_rd_cost);
+  st->intra_modes_rd_cost = intra_modes_rd_cost;
+
+  while (active_mode_mask != 0) {
+    const int mode_idx = aom_ctzll(active_mode_mask);
+    active_mode_mask &= active_mode_mask - 1ULL;
+
+    const uint16_t ma = mode_angle_tbl[mode_idx];
+    const PREDICTION_MODE cur_mode = (PREDICTION_MODE)(ma & 0xffu);
+    const int luma_delta_angle = (int8_t)(ma >> 8);
+    mbmi->mode = cur_mode;
+    mbmi->angle_delta[PLANE_TYPE_Y] = luma_delta_angle;
+
+    if (luma_delta_angle & 1) {
+      assert(cur_mode >= V_PRED && cur_mode <= D67_PRED);
+      if (prune_luma_odd_delta_angles_using_rd_cost(
+              mbmi, intra_modes_rd_cost[cur_mode - V_PRED], st->best_rd, 1)) {
+        continue;
+      }
+    }
+
+    const int64_t this_model_rd = intra_model_rd(
+        cm, x, 0, bsize, model_tx_size, /*use_hadamard=*/1, do_border_pad);
+    if (prune_intra_y_mode_scalar(this_model_rd, &top0, &top1, &top2, &top3,
+                                  max_model_cnt_allowed, reduce_idx_mode_mask,
+                                  cur_mode)) {
+      continue;
+    }
+
+    eval_intra_y_mode_after_prune(st);
+  }
+  st->intra_modes_rd_cost = NULL;
+  return top0;
+}
+
+// Keep generic Y mode loop outlined to isolate specialized 8x8 NEON loop.
+static AOM_NOINLINE int64_t rd_pick_intra_sby_mode_loop_generic(
+    IntraYPostPruneState *st, uint64_t active_mode_mask, TX_SIZE model_tx_size,
+    int max_model_cnt_allowed, uint16_t reduce_idx_mode_mask,
+    bool do_border_pad) {
+  const AV1_COMP *const cpi = st->cpi;
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCK *const x = st->x;
+  MB_MODE_INFO *const mbmi = x->e_mbd.mi[0];
+  const BLOCK_SIZE bsize = st->bsize;
+  const uint16_t *const mode_angle_tbl = y_idx_to_mode_angle[0];
+  int64_t top0 = INT64_MAX;
+  int64_t top1 = INT64_MAX;
+  int64_t top2 = INT64_MAX;
+  int64_t top3 = INT64_MAX;
+
+  while (active_mode_mask != 0) {
+    const int mode_idx = aom_ctzll(active_mode_mask);
+    active_mode_mask &= active_mode_mask - 1ULL;
+
+    const uint16_t ma = mode_angle_tbl[mode_idx];
+    const PREDICTION_MODE cur_mode = (PREDICTION_MODE)(ma & 0xffu);
+    mbmi->mode = cur_mode;
+    mbmi->angle_delta[PLANE_TYPE_Y] = (int8_t)(ma >> 8);
+
+    const int64_t this_model_rd = intra_model_rd(
+        cm, x, 0, bsize, model_tx_size, /*use_hadamard=*/1, do_border_pad);
+    if (prune_intra_y_mode_scalar(this_model_rd, &top0, &top1, &top2, &top3,
+                                  max_model_cnt_allowed, reduce_idx_mode_mask,
+                                  cur_mode)) {
+      continue;
+    }
+
+    eval_intra_y_mode_after_prune(st);
+  }
+  return top0;
+}
+
 int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
                                    int *rate, int *rate_tokenonly,
                                    int64_t *distortion, uint8_t *skippable,
@@ -1496,10 +2261,6 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   MB_MODE_INFO *const mbmi = xd->mi[0];
   assert(!is_inter_block(mbmi));
   int64_t best_model_rd = INT64_MAX;
-  uint8_t directional_mode_skip_mask[INTRA_MODES] = { 0 };
-  // Flag to check rd of any intra mode is better than best_rd passed to this
-  // function
-  int beat_best_rd = 0;
   const int *bmode_costs;
   const IntraModeCfg *const intra_mode_cfg = &cpi->oxcf.intra_mode_cfg;
   PALETTE_MODE_INFO *const pmi = &mbmi->palette_mode_info;
@@ -1519,15 +2280,11 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
 
   mbmi->angle_delta[PLANE_TYPE_Y] = 0;
   const INTRA_MODE_SPEED_FEATURES *const intra_sf = &cpi->sf.intra_sf;
+  uint16_t hog_prune_mask = 0;
   if (intra_sf->intra_pruning_with_hog) {
-    // Less aggressive thresholds are used here than those used in inter frame
-    // encoding in av1_handle_intra_y_mode() because we want key frames/intra
-    // frames to have higher quality.
-    const float thresh[4] = { -1.2f, -1.2f, -0.6f, 0.4f };
-    const int is_chroma = 0;
-    prune_intra_mode_with_hog(x, bsize, cpi->common.seq_params->sb_size,
-                              thresh[intra_sf->intra_pruning_with_hog - 1],
-                              directional_mode_skip_mask, is_chroma);
+    hog_prune_mask =
+        compute_hog_prune_mask_y(x, bsize, cpi->common.seq_params->sb_size,
+                                 intra_sf->intra_pruning_with_hog);
   }
   mbmi->filter_intra_mode_info.use_filter_intra = 0;
   pmi->palette_size[0] = 0;
@@ -1539,135 +2296,121 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   x->winner_mode_count = 0;
 
   // Searches the intra-modes except for intrabc, palette, and filter_intra.
-  int64_t top_intra_model_rd[TOP_INTRA_MODEL_COUNT];
-  for (int i = 0; i < TOP_INTRA_MODEL_COUNT; i++) {
-    top_intra_model_rd[i] = INT64_MAX;
-  }
-
+  const int max_model_cnt_allowed = intra_sf->top_intra_model_count_allowed;
   const int use_angle_delta =
       av1_use_angle_delta(bsize) && intra_mode_cfg->enable_angle_delta;
-  const int max_mode_idx =
-      (use_angle_delta && intra_mode_cfg->enable_directional_intra)
-          ? LUMA_MODE_COUNT
-          : INTRA_MODE_END;
+  const int reorder_odd_angles = intra_sf->prune_luma_odd_delta_angles_in_intra;
+  const int eval_delta_angles =
+      use_angle_delta && intra_mode_cfg->enable_directional_intra;
 
   uint16_t allowed_mode_mask =
       intra_sf->intra_y_mode_mask[max_txsize_lookup[bsize]];
   if (!intra_mode_cfg->enable_diagonal_intra)
     allowed_mode_mask &=
-        ~((1 << D45_PRED) | (1 << D135_PRED) | (1 << D113_PRED) |
-          (1 << D157_PRED) | (1 << D203_PRED) | (1 << D67_PRED));
+        (uint16_t)~((1u << D45_PRED) | (1u << D135_PRED) | (1u << D113_PRED) |
+                    (1u << D157_PRED) | (1u << D203_PRED) | (1u << D67_PRED));
   if (!intra_mode_cfg->enable_directional_intra)
     allowed_mode_mask &=
-        ~((1 << V_PRED) | (1 << H_PRED) | (1 << D45_PRED) | (1 << D135_PRED) |
-          (1 << D113_PRED) | (1 << D157_PRED) | (1 << D203_PRED) |
-          (1 << D67_PRED));
+        (uint16_t)~((1u << V_PRED) | (1u << H_PRED) | (1u << D45_PRED) |
+                    (1u << D135_PRED) | (1u << D113_PRED) | (1u << D157_PRED) |
+                    (1u << D203_PRED) | (1u << D67_PRED));
   if (!intra_mode_cfg->enable_smooth_intra || intra_sf->disable_smooth_intra) {
-    allowed_mode_mask &= ~((1 << SMOOTH_H_PRED) | (1 << SMOOTH_V_PRED));
+    allowed_mode_mask &=
+        (uint16_t)~((1u << SMOOTH_H_PRED) | (1u << SMOOTH_V_PRED));
     if (!intra_mode_cfg->enable_smooth_intra ||
         intra_sf->prune_filter_intra_level == 0)
-      allowed_mode_mask &= ~(1 << SMOOTH_PRED);
+      allowed_mode_mask &= (uint16_t)~(1u << SMOOTH_PRED);
   }
   if (!intra_mode_cfg->enable_paeth_intra)
-    allowed_mode_mask &= ~(1 << PAETH_PRED);
+    allowed_mode_mask &= (uint16_t)~(1u << PAETH_PRED);
   if (x->use_mb_mode_cache)
     allowed_mode_mask &= (uint16_t)(1u << x->mb_mode_cache->mode);
-  if (intra_sf->intra_pruning_with_hog) {
-    for (int m = V_PRED; m <= D67_PRED; ++m) {
-      if (directional_mode_skip_mask[m]) allowed_mode_mask &= ~(1 << m);
+  allowed_mode_mask &= (uint16_t)~(uint32_t)hog_prune_mask;
+
+  // Build single bitmask of active mode_idx in [0, LUMA_MODE_COUNT) so we only
+  // evaluate allowed modes while keeping a single compact loop body.
+  const uint32_t base_idx_mask =
+      y_mode_to_idx_lo[allowed_mode_mask & 0x7fu] |
+      y_mode_to_idx_hi[(allowed_mode_mask >> 7) & 0x3fu];
+  uint64_t active_mode_mask = (uint64_t)base_idx_mask;
+  if (eval_delta_angles) {
+    const uint8_t dir_mask = (uint8_t)((allowed_mode_mask >> V_PRED) & 0xffu);
+    active_mode_mask |=
+        ((uint64_t)dir_mode_nibble_to_angle_mask[dir_mask & 0xfu]
+         << INTRA_MODE_END) |
+        ((uint64_t)dir_mode_nibble_to_angle_mask[dir_mask >> 4]
+         << (INTRA_MODE_END + 4 * 6));
+  }
+  const int use_odd_angle_pruning =
+      reorder_odd_angles && ((active_mode_mask >> INTRA_MODE_END) != 0);
+
+  // Hoist loop-invariant neighbor mode comparisons for
+  // get_model_rd_index_for_pruning while preserving per-mode index selection.
+  uint16_t reduce_idx_mode_mask = 0;
+  if (intra_sf->adapt_top_model_rd_count_using_neighbors) {
+    const uint16_t all_modes = (uint16_t)((1u << INTRA_MODES) - 1u);
+    uint16_t neq_left = 0;
+    uint16_t neq_above = 0;
+    if (xd->left_available) {
+      const PREDICTION_MODE lm = xd->left_mbmi->mode;
+      const uint16_t lm_bit = (lm < INTRA_MODES) ? (uint16_t)(1u << lm) : 0u;
+      neq_left = all_modes ^ lm_bit;
     }
+    if (xd->up_available) {
+      const PREDICTION_MODE am = xd->above_mbmi->mode;
+      const uint16_t am_bit = (am < INTRA_MODES) ? (uint16_t)(1u << am) : 0u;
+      neq_above = all_modes ^ am_bit;
+    }
+    reduce_idx_mode_mask =
+        (x->qindex <= 127) ? (neq_left | neq_above) : (neq_left & neq_above);
   }
 
-  // Initialize the rdcost corresponding to directional intra modes when odd
-  // delta angle pruning is active.
-  int64_t intra_modes_rd_cost[INTRA_MODE_END]
-                             [SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY];
-  if (use_angle_delta && intra_sf->prune_luma_odd_delta_angles_in_intra) {
-    for (int i = V_PRED; i <= D67_PRED; i++) {
-      for (int j = 0; j < SIZE_OF_ANGLE_DELTA_RD_COST_ARRAY; j++) {
-        intra_modes_rd_cost[i][j] = INT64_MAX;
-      }
+  IntraYPostPruneState st;
+  st.cpi = cpi;
+  st.x = x;
+  st.ctx = ctx;
+  st.bmode_costs = bmode_costs;
+  st.rate = rate;
+  st.rate_tokenonly = rate_tokenonly;
+  st.distortion = distortion;
+  st.skippable = skippable;
+  st.best_mbmi = &best_mbmi;
+  st.intra_modes_rd_cost = NULL;
+  st.best_rd = best_rd;
+  st.beat_best_rd = 0;
+  st.bsize = bsize;
+  st.subtract_tx_size_cost =
+      !xd->lossless[mbmi->segment_id] && block_signals_txsize(mbmi->bsize);
+  st.multi_winner_mode_type = cpi->sf.winner_mode_sf.multi_winner_mode_type;
+  st.is_allintra = (cpi->oxcf.mode == ALLINTRA) &&
+                   (INTRA_RD_VAR_THRESH(cpi->oxcf.speed) > 0);
+
+  const TX_SIZE model_tx_size = AOMMIN(TX_32X32, max_txsize_lookup[bsize]);
+  const bool do_border_pad = cpi->do_border_pad;
+#if HAVE_NEON && AOM_ARCH_AARCH64
+  const AV1_COMMON *const cm = &cpi->common;
+  const bool need_border_pad =
+      do_border_pad && (x->pix_to_bottom_edge < 0 || x->pix_to_right_edge < 0);
+  const bool use_fast_8x8_neon = av1_has_fused_hadamard_satd_sub() &&
+                                 (bsize == BLOCK_8X8) && !need_border_pad &&
+                                 !is_cur_buf_hbd(xd);
+  if (use_fast_8x8_neon && max_model_cnt_allowed == 4 &&
+      !use_odd_angle_pruning && reduce_idx_mode_mask == 0) {
+    best_model_rd =
+        rd_pick_intra_sby_8x8_cnt4_neon(cm, x, &st, active_mode_mask);
+  } else
+#endif  // HAVE_NEON && AOM_ARCH_AARCH64
+    if (use_odd_angle_pruning) {
+      best_model_rd = rd_pick_intra_sby_mode_loop_odd_angle(
+          &st, active_mode_mask, model_tx_size, max_model_cnt_allowed,
+          reduce_idx_mode_mask, do_border_pad);
+    } else {
+      best_model_rd = rd_pick_intra_sby_mode_loop_generic(
+          &st, active_mode_mask, model_tx_size, max_model_cnt_allowed,
+          reduce_idx_mode_mask, do_border_pad);
     }
-  }
-
-  for (int mode_idx = INTRA_MODE_START; mode_idx < max_mode_idx; ++mode_idx) {
-    set_y_mode_and_delta_angle(mode_idx, mbmi,
-                               intra_sf->prune_luma_odd_delta_angles_in_intra);
-    if (!(allowed_mode_mask & (1 << mbmi->mode))) continue;
-
-    RD_STATS this_rd_stats;
-    int this_rate, this_rate_tokenonly, s;
-    int64_t this_distortion, this_rd;
-    const int luma_delta_angle = mbmi->angle_delta[PLANE_TYPE_Y];
-
-    if ((luma_delta_angle & 1) &&
-        prune_luma_odd_delta_angles_using_rd_cost(
-            mbmi, intra_modes_rd_cost[mbmi->mode], best_rd,
-            intra_sf->prune_luma_odd_delta_angles_in_intra))
-      continue;
-
-    const TX_SIZE tx_size = AOMMIN(TX_32X32, max_txsize_lookup[bsize]);
-    const int64_t this_model_rd =
-        intra_model_rd(&cpi->common, x, 0, bsize, tx_size, /*use_hadamard=*/1,
-                       cpi->do_border_pad);
-
-    const int model_rd_index_for_pruning =
-        get_model_rd_index_for_pruning(x, intra_sf);
-
-    if (prune_intra_y_mode(this_model_rd, &best_model_rd, top_intra_model_rd,
-                           intra_sf->top_intra_model_count_allowed,
-                           model_rd_index_for_pruning))
-      continue;
-
-    // Builds the actual prediction. The prediction from
-    // model_intra_yrd_and_prune was just an estimation that did not take into
-    // account the effect of txfm pipeline, so we need to redo it for real
-    // here.
-    av1_pick_uniform_tx_size_type_yrd(cpi, x, &this_rd_stats, bsize, best_rd);
-    this_rate_tokenonly = this_rd_stats.rate;
-    this_distortion = this_rd_stats.dist;
-    s = this_rd_stats.skip_txfm;
-
-    if (this_rate_tokenonly == INT_MAX) continue;
-
-    if (!xd->lossless[mbmi->segment_id] && block_signals_txsize(mbmi->bsize)) {
-      // av1_pick_uniform_tx_size_type_yrd above includes the cost of the
-      // tx_size in the tokenonly rate, but for intra blocks, tx_size is always
-      // coded (prediction granularity), so we account for it in the full rate,
-      // not the tokenonly rate.
-      this_rate_tokenonly -= tx_size_cost(x, bsize, mbmi->tx_size);
-    }
-    this_rate =
-        this_rd_stats.rate +
-        intra_mode_info_cost_y(cpi, x, mbmi, bsize, bmode_costs[mbmi->mode], 0);
-    this_rd = RDCOST(x->rdmult, this_rate, this_distortion);
-
-    // Visual quality adjustment based on recon vs source variance.
-    if ((cpi->oxcf.mode == ALLINTRA) && (this_rd != INT64_MAX)) {
-      this_rd = (int64_t)(this_rd * intra_rd_variance_factor(cpi, x, bsize));
-    }
-
-    intra_modes_rd_cost[mbmi->mode][luma_delta_angle + MAX_ANGLE_DELTA + 1] =
-        this_rd;
-
-    // Collect mode stats for multiwinner mode processing
-    const int txfm_search_done = 1;
-    store_winner_mode_stats(
-        cpi, x, mbmi, NULL, NULL, NULL, 0, NULL, bsize, this_rd,
-        cpi->sf.winner_mode_sf.multi_winner_mode_type, txfm_search_done);
-    if (this_rd < best_rd) {
-      best_mbmi = *mbmi;
-      best_rd = this_rd;
-      // Setting beat_best_rd flag because current mode rd is better than
-      // best_rd passed to this function
-      beat_best_rd = 1;
-      *rate = this_rate;
-      *rate_tokenonly = this_rate_tokenonly;
-      *distortion = this_distortion;
-      *skippable = s;
-      av1_copy_array(ctx->tx_type_map, xd->tx_type_map, ctx->num_4x4_blk);
-    }
-  }
+  best_rd = st.best_rd;
+  int beat_best_rd = st.beat_best_rd;
 
   // Searches palette
   if (try_palette) {
@@ -1678,7 +2421,8 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   }
 
   // Searches filter_intra
-  if (beat_best_rd && av1_filter_intra_allowed_bsize(&cpi->common, bsize)) {
+  if (beat_best_rd && intra_sf->prune_filter_intra_level != 2 &&
+      av1_filter_intra_allowed_bsize(&cpi->common, bsize)) {
     if (rd_pick_filter_intra_sby(cpi, x, rate, rate_tokenonly, distortion,
                                  skippable, bsize, bmode_costs[DC_PRED],
                                  best_mbmi.mode, &best_rd, &best_model_rd,
