@@ -1,0 +1,76 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2bc0a007_40e12914",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 161,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:39:29Z",
+      "side": 1,
+      "message": "- **`QuantGatherEob` performance**: `hn::ReduceMax(int16xN_tag, eob)` on a 512-bit `int16_t` vector emits two 64-byte `.rodata` loads (`kReverse8`, `kReverse4`) and two cross-lane `vpermw` shuffles on every `quantize_*` call. Since `eob` is non-negative (`[0, 1024]`), folding down to 128 bits via `LowerHalf`/`UpperHalf` + `hn::Max` first and calling `hn::ReduceMax(FixedTag\u003cuint16_t, 8\u003e(), ...)` lowers to `vextracti64x4` + `vextracti128` + `vphminposuw` with zero constant-pool loads or 512-bit shuffles.\n- **`GetMaxLaneEob` portability** (line 171): Please replace `#if HWY_TARGET \u003c\u003d HWY_AVX3` with `if constexpr (kLanes64 \u003d\u003d 8)` / `else if constexpr (kLanes64 \u003d\u003d 4)` (handling `kLanes64 \u003d\u003d 2` as identity) so the header avoids target-specific preprocessor checks.",
+      "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f07f272c_289cb8df",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 268,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:39:29Z",
+      "side": 1,
+      "message": "A few C++ design, performance, and deduplication cleanups across `QuantizeFp*` and `QuantizeB*`:\n- **`if constexpr` \u0026 template `log_scale`**: Use `if constexpr` on `log_scale` in `QuantizeFpStep` (here) and `QuantizeBStep` (line 416) (removing the `kScale` workaround at line 421), and template `InitQpFp\u003clog_scale\u003e` / `LoadBValues\u003clog_scale\u003e` to use compile-time `ShiftRight\u003c...\u003e` instead of `ShiftRightSame`.\n- **Shared helpers**: Extract a `template \u003cint kShift\u003e IVec16 MulShift16(IVec16 a, IVec16 b)` helper for the 4 repeated `(MulHigh \u003c\u003c (16 - kShift)) | (Mul \u003e\u003e kShift)` blocks (lines 284–293, 422–431) and a `StoreZeroCoefficients(qcoeff_ptr, dqcoeff_ptr)` helper for the duplicated zero-store blocks (lines 303–308, 398–403).\n- **Redundant branch in `QuantizeBStep`** (line 440): Drop `if (!hn::AllFalse(int16xN_tag, nz_mask))` around `GetMaxLaneEob` (matching `QuantizeFpStep` line 301 and `aom_quantize_b_avx2`); `zbin_mask` already guards the all-zero path, and the extra `kortestd` branch adds misprediction risk to skip 3 masked instructions.\n- **Pass-through wrappers** (lines 352–383, 486–517): Delete the 6 forwarding functions (`QuantizeFp*`, `QuantizeB*`) and call `QuantizeFpTemplate\u003c0\u003e` / `QuantizeFpTemplate\u003c(w \u003d\u003d 32 ? 1 : 2)\u003e` (with `static_assert((w \u003d\u003d 32 \u0026\u0026 h \u003d\u003d 32) || (w \u003d\u003d 64 \u0026\u0026 h \u003d\u003d 64))`) directly from `MAKE_AV1_QUANTIZE_FP*` and `MAKE_AOM_QUANTIZE_B*`.",
+      "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "5872dbde_ad926151",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 538,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:39:29Z",
+      "side": 1,
+      "message": "- **Sign-extension bug**: `WidenMulPairwiseAdd(int32xN_tag, x, x)` (`vpmaddwd`) produces `0x80000000` when two adjacent 16-bit elements are `-32768` (`INT16_MIN`, e.g., `coeff \u003d -32768, dqcoeff \u003d 0`), and `PromoteEvenTo`/`PromoteOddTo(int64xN_tag, ...)` sign-extends that (`vpsllq $32` + `vpsraq $32`) to `-2147483648LL` instead of `+2147483648LL` (whereas `av1_block_error_c` and `av1_block_error_avx2` zero-extend). Please `BitCast` `err` and `sq_coeff` to `ScalableTag\u003cuint32_t\u003e` and promote via `uint64xN_tag`—this also eliminates two 64-bit shift instructions per loop iteration.\n- **Reduction**: Please replace the manual `#if HWY_TARGET \u003c\u003d HWY_AVX3 ... #endif` block (lines 545–558) with `BlockReduceSum` from `aom_dsp/reduce_sum_hwy.h` (matching `variance_hwy.h`).",
+      "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3c095e7b_41482115",
+        "filename": "test/error_block_test.cc",
+        "patchSetId": 11
+      },
+      "lineNbr": 335,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:39:29Z",
+      "side": 1,
+      "message": "`ErrorBlockTest.ExtremeValues` (line 175) uses `max_val \u003d (1 \u003c\u003c msb) - 1` (`32767`), so `-max_val` only reaches `-32767` and misses `INT16_MIN` (`-32768`). Please extend `ExtremeValues` (or add a test case) to cover `-(1 \u003c\u003c msb)` (`-32768`) on adjacent lanes—and verify it fails before the `BlockError` zero-extension fix and passes with it.",
+      "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
