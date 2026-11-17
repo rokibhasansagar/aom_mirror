@@ -15,6 +15,7 @@
 #include "config/aom_config.h"
 #include "config/aom_dsp_rtcd.h"
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/idct.h"
 #include "av1/common/scan.h"
@@ -143,8 +144,9 @@ static inline void av1_xform(MACROBLOCK *x, int plane, int block, int blk_row,
   av1_fwd_txfm(src_diff, coeff, diff_stride, txfm_param);
 }
 
-static inline void av1_quant(MACROBLOCK *x, int plane, int block,
-                             TxfmParam *txfm_param, const QUANT_PARAM *qparam) {
+static AOM_FORCE_INLINE const SCAN_ORDER *av1_quant_coeffs(
+    MACROBLOCK *x, int plane, int block, const TxfmParam *txfm_param,
+    const QUANT_PARAM *qparam) {
   const struct macroblock_plane *const p = &x->plane[plane];
   const SCAN_ORDER *const scan_order =
       get_scan(txfm_param->tx_size, txfm_param->tx_type);
@@ -197,11 +199,20 @@ static inline void av1_quant(MACROBLOCK *x, int plane, int block,
       av1_quantize_skip(n_coeffs, qcoeff, dqcoeff, eob);
     }
   }
+  return scan_order;
+}
+
+static inline void av1_quant(MACROBLOCK *x, int plane, int block,
+                             TxfmParam *txfm_param, const QUANT_PARAM *qparam) {
+  const SCAN_ORDER *const scan_order =
+      av1_quant_coeffs(x, plane, block, txfm_param, qparam);
+  const struct macroblock_plane *const p = &x->plane[plane];
   if (qparam->use_optimize_b) {
     p->txb_entropy_ctx[block] = 0;
   } else {
-    p->txb_entropy_ctx[block] =
-        av1_get_txb_entropy_context(qcoeff, scan_order, *eob);
+    const int block_offset = BLOCK_OFFSET(block);
+    p->txb_entropy_ctx[block] = av1_get_txb_entropy_context(
+        p->qcoeff + block_offset, scan_order, p->eobs[block]);
   }
 }
 

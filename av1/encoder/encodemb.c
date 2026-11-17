@@ -9,10 +9,13 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
+
 #include "config/aom_config.h"
 #include "config/av1_rtcd.h"
 #include "config/aom_dsp_rtcd.h"
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/bitwriter.h"
 #include "aom_dsp/quantize.h"
 #include "aom_mem/aom_mem.h"
@@ -638,125 +641,522 @@ void av1_encode_sb(const struct AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
   }
 }
 
-static void encode_block_intra(int plane, int block, int blk_row, int blk_col,
-                               BLOCK_SIZE plane_bsize, TX_SIZE tx_size,
-                               void *arg) {
-  struct encode_b_args *const args = arg;
+static AOM_FORCE_INLINE void quantize_b_lowbd(
+    const struct macroblock_plane *const p, const SCAN_ORDER *const scan_order,
+    int log_scale, int n_coeffs, const tran_low_t *const coeff,
+    tran_low_t *const qcoeff, tran_low_t *const dqcoeff, uint16_t *const eob) {
+  if (log_scale == 0) {
+    aom_quantize_b(coeff, n_coeffs, p->zbin_QTX, p->round_QTX, p->quant_QTX,
+                   p->quant_shift_QTX, qcoeff, dqcoeff, p->dequant_QTX, eob,
+                   scan_order->scan, scan_order->iscan);
+  } else if (log_scale == 1) {
+    aom_quantize_b_32x32(coeff, n_coeffs, p->zbin_QTX, p->round_QTX,
+                         p->quant_QTX, p->quant_shift_QTX, qcoeff, dqcoeff,
+                         p->dequant_QTX, eob, scan_order->scan,
+                         scan_order->iscan);
+  } else {
+    assert(log_scale == 2);
+    aom_quantize_b_64x64(coeff, n_coeffs, p->zbin_QTX, p->round_QTX,
+                         p->quant_QTX, p->quant_shift_QTX, qcoeff, dqcoeff,
+                         p->dequant_QTX, eob, scan_order->scan,
+                         scan_order->iscan);
+  }
+}
+
+static AOM_FORCE_INLINE void recon_intra_tx_block(
+    MACROBLOCKD *xd, const tran_low_t *dqcoeff, uint8_t *dst, int dst_stride,
+    int plane, int blk_row, int blk_col, BLOCK_SIZE plane_bsize,
+    TX_SIZE tx_size, uint16_t eob, int is_hbd, TxfmParam *txfm_param) {
+  if (eob) {
+    assert(eob <= av1_get_max_eob(tx_size));
+    assert(av1_ext_tx_used[txfm_param->tx_set_type][txfm_param->tx_type]);
+    txfm_param->eob = eob;
+#if CONFIG_AV1_HIGHBITDEPTH
+    if (is_hbd) {
+      av1_highbd_inv_txfm_add(dqcoeff, dst, dst_stride, txfm_param);
+    } else {
+      av1_inv_txfm_add(dqcoeff, dst, dst_stride, txfm_param);
+    }
+#else
+    (void)is_hbd;
+    av1_inv_txfm_add(dqcoeff, dst, dst_stride, txfm_param);
+#endif
+  } else if (plane == AOM_PLANE_Y) {
+    update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT);
+  }
+#if !CONFIG_REALTIME_ONLY
+  if (plane == AOM_PLANE_Y && xd->cfl.store_y) {
+    cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
+  }
+#else
+  (void)plane_bsize;
+#endif
+}
+
+typedef struct encode_intra_skip_args {
+  const AV1_COMP *cpi;
+  MACROBLOCK *x;
+} encode_intra_skip_args;
+
+static void encode_block_intra_skip(int plane, int block, int blk_row,
+                                    int blk_col, BLOCK_SIZE plane_bsize,
+                                    TX_SIZE tx_size, void *arg) {
+  const encode_intra_skip_args *const args =
+      (const encode_intra_skip_args *)arg;
+  const AV1_COMP *const cpi = args->cpi;
+  MACROBLOCK *const x = args->x;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  struct macroblock_plane *const p = &x->plane[plane];
+  av1_predict_intra_block_facade(&cpi->common, xd, plane, blk_col, blk_row,
+                                 tx_size);
+  p->eobs[block] = 0;
+  if (plane == AOM_PLANE_Y)
+    update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT);
+#if !CONFIG_REALTIME_ONLY
+  if (plane == AOM_PLANE_Y && xd->cfl.store_y) {
+    cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
+  }
+#else
+  (void)plane_bsize;
+#endif
+}
+
+// Outlined cold skip_txfm path to keep the intra fast path compact.
+static AOM_NOINLINE void encode_intra_block_plane_skip(const AV1_COMP *cpi,
+                                                       MACROBLOCK *x,
+                                                       BLOCK_SIZE plane_bsize,
+                                                       int plane) {
+  encode_intra_skip_args args = { cpi, x };
+  av1_foreach_transformed_block_in_plane(&x->e_mbd, plane_bsize, plane,
+                                         encode_block_intra_skip, &args);
+}
+
+typedef struct encode_intra_trellis_args {
+  const AV1_COMP *cpi;
+  MACROBLOCK *x;
+  ENTROPY_CONTEXT *ta;
+  ENTROPY_CONTEXT *tl;
+  TxfmParam txfm_param;
+  QUANT_PARAM quant_param;
+  int has_qm;
+  int is_single_block;
+} encode_intra_trellis_args;
+
+static void encode_block_intra_trellis(int plane, int block, int blk_row,
+                                       int blk_col, BLOCK_SIZE plane_bsize,
+                                       TX_SIZE tx_size, void *arg) {
+  encode_intra_trellis_args *const args = (encode_intra_trellis_args *)arg;
   const AV1_COMP *const cpi = args->cpi;
   const AV1_COMMON *const cm = &cpi->common;
   MACROBLOCK *const x = args->x;
   MACROBLOCKD *const xd = &x->e_mbd;
   struct macroblock_plane *const p = &x->plane[plane];
-  struct macroblockd_plane *const pd = &xd->plane[plane];
-  tran_low_t *dqcoeff = p->dqcoeff + BLOCK_OFFSET(block);
-  PLANE_TYPE plane_type = get_plane_type(plane);
-  uint16_t *eob = &p->eobs[block];
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int block_offset = BLOCK_OFFSET(block);
+  tran_low_t *const qcoeff = p->qcoeff + block_offset;
+  tran_low_t *const dqcoeff = p->dqcoeff + block_offset;
+  const PLANE_TYPE plane_type = get_plane_type(plane);
   const int dst_stride = pd->dst.stride;
-  uint8_t *dst = &pd->dst.buf[(blk_row * dst_stride + blk_col) << MI_SIZE_LOG2];
-  int dummy_rate_cost = 0;
+  uint8_t *const dst =
+      &pd->dst.buf[(blk_row * dst_stride + blk_col) << MI_SIZE_LOG2];
+  ENTROPY_CONTEXT *const a = &args->ta[blk_col];
+  ENTROPY_CONTEXT *const l = &args->tl[blk_row];
 
   av1_predict_intra_block_facade(cm, xd, plane, blk_col, blk_row, tx_size);
 
-  TX_TYPE tx_type = DCT_DCT;
-  if (xd->mi[0]->skip_txfm) {
-    *eob = 0;
-    p->txb_entropy_ctx[block] = 0;
-  } else {
-    const ENTROPY_CONTEXT *a = &args->ta[blk_col];
-    const ENTROPY_CONTEXT *l = &args->tl[blk_row];
-    tx_type = av1_get_tx_type(xd, plane_type, blk_row, blk_col, tx_size,
-                              cm->features.reduced_tx_set_used);
-    TX_TYPE primary_tx_type = is_stat_generation_stage(cpi) ? DCT_DCT : tx_type;
-    av1_subtract_txb(x, plane, plane_bsize, blk_col, blk_row, tx_size,
-                     primary_tx_type, cpi->do_border_pad);
-    TxfmParam txfm_param;
-    QUANT_PARAM quant_param;
-    const int use_trellis =
-        is_trellis_used(args->enable_optimize_b, args->dry_run);
-    int quant_idx;
-    if (use_trellis)
-      quant_idx = AV1_XFORM_QUANT_FP;
-    else
-      quant_idx =
-          USE_B_QUANT_NO_TRELLIS ? AV1_XFORM_QUANT_B : AV1_XFORM_QUANT_FP;
-
-    av1_setup_xform(cm, x, tx_size, tx_type, &txfm_param);
-    av1_setup_quant(tx_size, use_trellis, quant_idx,
-                    cpi->oxcf.q_cfg.quant_b_adapt, &quant_param);
+  const TX_TYPE tx_type =
+      av1_get_tx_type(xd, plane_type, blk_row, blk_col, tx_size,
+                      cm->features.reduced_tx_set_used);
+  const TX_TYPE primary_tx_type =
+      is_stat_generation_stage(cpi) ? DCT_DCT : tx_type;
+  av1_subtract_txb(x, plane, plane_bsize, blk_col, blk_row, tx_size,
+                   primary_tx_type, cpi->do_border_pad);
+  args->txfm_param.tx_type = tx_type;
+  if (args->has_qm) {
     av1_setup_qmatrix(&cm->quant_params, xd, plane, tx_size, tx_type,
-                      &quant_param);
-
-    av1_xform_quant(x, plane, block, blk_row, blk_col, plane_bsize, &txfm_param,
-                    &quant_param);
-    if (use_trellis) {
-      TXB_CTX txb_ctx;
-      get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx);
-      av1_optimize_b(args->cpi, x, plane, block, tx_size, tx_type, &txb_ctx,
-                     &dummy_rate_cost);
+                      &args->quant_param);
+  }
+  av1_xform(x, plane, block, blk_row, blk_col, plane_bsize, &args->txfm_param);
+  const int n_coeffs = av1_get_max_eob(tx_size);
+  if (LIKELY(!x->seg_skip_block)) {
+    const SCAN_ORDER *const scan_order = get_scan(tx_size, tx_type);
+    const tran_low_t *const coeff = p->coeff + block_offset;
+#if CONFIG_AV1_HIGHBITDEPTH
+    if (!args->txfm_param.is_hbd) {
+      av1_quantize_fp_facade(coeff, n_coeffs, p, qcoeff, dqcoeff,
+                             &p->eobs[block], scan_order, &args->quant_param);
+    } else {
+      av1_highbd_quantize_fp_facade(coeff, n_coeffs, p, qcoeff, dqcoeff,
+                                    &p->eobs[block], scan_order,
+                                    &args->quant_param);
     }
-  }
-
-  if (*eob) {
-    av1_inverse_transform_block(xd, dqcoeff, plane, tx_type, tx_size, dst,
-                                dst_stride, *eob,
-                                cm->features.reduced_tx_set_used);
-  }
-
-  // TODO(jingning): Temporarily disable txk_type check for eob=0 case.
-  // It is possible that certain collision in hash index would cause
-  // the assertion failure. To further optimize the rate-distortion
-  // performance, we need to re-visit this part and enable this assert
-  // again.
-  if (*eob == 0 && plane == 0) {
-#if 0
-    if (args->cpi->oxcf.q_cfg.aq_mode == NO_AQ
-        && args->cpi->oxcf.q_cfg.deltaq_mode == NO_DELTA_Q) {
-      assert(xd->tx_type_map[blk_row * xd->tx_type_map_stride + blk_col)] ==
-          DCT_DCT);
-    }
+#else
+    av1_quantize_fp_facade(coeff, n_coeffs, p, qcoeff, dqcoeff, &p->eobs[block],
+                           scan_order, &args->quant_param);
 #endif
-    update_txk_array(xd, blk_row, blk_col, tx_size, DCT_DCT);
+  } else {
+    av1_quantize_skip(n_coeffs, qcoeff, dqcoeff, &p->eobs[block]);
   }
-
-#if !CONFIG_REALTIME_ONLY
-  if (plane == AOM_PLANE_Y && xd->cfl.store_y) {
-    cfl_store_tx(xd, blk_row, blk_col, tx_size, plane_bsize);
+  if (p->eobs[block]) {
+    TXB_CTX txb_ctx;
+    int dummy_rate_cost = 0;
+    get_txb_ctx(plane_bsize, tx_size, plane, a, l, &txb_ctx);
+    av1_optimize_txb(cpi, x, plane, block, tx_size, tx_type, &txb_ctx,
+                     &dummy_rate_cost, cpi->oxcf.algo_cfg.sharpness);
+  } else if (!args->is_single_block) {
+    p->txb_entropy_ctx[block] = 0;
   }
-#endif
+  if (!args->is_single_block) {
+    av1_set_txb_context(x, plane, block, tx_size, a, l);
+  }
+  recon_intra_tx_block(xd, dqcoeff, dst, dst_stride, plane, blk_row, blk_col,
+                       plane_bsize, tx_size, p->eobs[block],
+                       args->txfm_param.is_hbd, &args->txfm_param);
 }
 
-static void encode_block_intra_and_set_context(int plane, int block,
-                                               int blk_row, int blk_col,
-                                               BLOCK_SIZE plane_bsize,
-                                               TX_SIZE tx_size, void *arg) {
-  encode_block_intra(plane, block, blk_row, blk_col, plane_bsize, tx_size, arg);
+// Outlined so ta/tl stack arrays and trellis state stay out of the fast path.
+static AOM_NOINLINE void encode_intra_block_plane_trellis(
+    const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE plane_bsize, int plane,
+    TX_SIZE tx_size) {
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int seg_id = xd->mi[0]->segment_id;
 
-  struct encode_b_args *const args = arg;
-  MACROBLOCK *x = args->x;
-  ENTROPY_CONTEXT *a = &args->ta[blk_col];
-  ENTROPY_CONTEXT *l = &args->tl[blk_row];
-  av1_set_txb_context(x, plane, block, tx_size, a, l);
+  ENTROPY_CONTEXT ta[MAX_MIB_SIZE];
+  ENTROPY_CONTEXT tl[MAX_MIB_SIZE];
+  encode_intra_trellis_args args;
+  args.cpi = cpi;
+  args.x = x;
+  args.has_qm = cm->quant_params.using_qmatrix &&
+                (pd->seg_qmatrix[seg_id][tx_size] != NULL ||
+                 pd->seg_iqmatrix[seg_id][tx_size] != NULL);
+  const int is_single_block = (plane_bsize == txsize_to_bsize[tx_size]);
+  args.is_single_block = is_single_block;
+  if (is_single_block) {
+    args.ta = pd->above_entropy_context;
+    args.tl = pd->left_entropy_context;
+  } else {
+    av1_get_entropy_contexts(plane_bsize, pd, ta, tl);
+    args.ta = ta;
+    args.tl = tl;
+  }
+  av1_setup_xform(cm, x, tx_size, DCT_DCT, &args.txfm_param);
+  av1_setup_quant(tx_size, 1, AV1_XFORM_QUANT_FP, cpi->oxcf.q_cfg.quant_b_adapt,
+                  &args.quant_param);
+
+  if (is_single_block) {
+    encode_block_intra_trellis(plane, 0, 0, 0, plane_bsize, tx_size, &args);
+  } else {
+    av1_foreach_transformed_block_in_plane(xd, plane_bsize, plane,
+                                           encode_block_intra_trellis, &args);
+  }
+}
+
+typedef struct encode_intra_slow_args {
+  const AV1_COMP *cpi;
+  MACROBLOCK *x;
+  TxfmParam txfm_param;
+  QUANT_PARAM quant_param;
+  int has_qm;
+} encode_intra_slow_args;
+
+static void encode_block_intra_slow(int plane, int block, int blk_row,
+                                    int blk_col, BLOCK_SIZE plane_bsize,
+                                    TX_SIZE tx_size, void *arg) {
+  encode_intra_slow_args *const args = (encode_intra_slow_args *)arg;
+  const AV1_COMP *const cpi = args->cpi;
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCK *const x = args->x;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  struct macroblock_plane *const p = &x->plane[plane];
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const PLANE_TYPE plane_type = get_plane_type(plane);
+  const int dst_stride = pd->dst.stride;
+  const int reduced_tx_set = cm->features.reduced_tx_set_used;
+
+  av1_predict_intra_block_facade(cm, xd, plane, blk_col, blk_row, tx_size);
+  const TX_TYPE tx_type = av1_get_tx_type(xd, plane_type, blk_row, blk_col,
+                                          tx_size, reduced_tx_set);
+  const TX_TYPE primary_tx_type =
+      is_stat_generation_stage(cpi) ? DCT_DCT : tx_type;
+  av1_subtract_txb(x, plane, plane_bsize, blk_col, blk_row, tx_size,
+                   primary_tx_type, cpi->do_border_pad);
+  args->txfm_param.tx_type = tx_type;
+  if (args->has_qm) {
+    av1_setup_qmatrix(&cm->quant_params, xd, plane, tx_size, tx_type,
+                      &args->quant_param);
+  }
+  av1_xform(x, plane, block, blk_row, blk_col, plane_bsize, &args->txfm_param);
+  av1_quant_coeffs(x, plane, block, &args->txfm_param, &args->quant_param);
+  uint8_t *const dst =
+      &pd->dst.buf[(blk_row * dst_stride + blk_col) << MI_SIZE_LOG2];
+  recon_intra_tx_block(xd, p->dqcoeff + BLOCK_OFFSET(block), dst, dst_stride,
+                       plane, blk_row, blk_col, plane_bsize, tx_size,
+                       p->eobs[block], args->txfm_param.is_hbd,
+                       &args->txfm_param);
+}
+
+// Outlined fallback for HBD, qmatrix, border padding, quant_b_adapt,
+// seg_skip_block, non-B quant, or trellis disabled by segment/lossless.
+static AOM_NOINLINE void encode_intra_block_plane_slow(
+    const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE plane_bsize, int plane,
+    TX_SIZE tx_size, int quant_idx) {
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int seg_id = xd->mi[0]->segment_id;
+  encode_intra_slow_args args;
+  args.cpi = cpi;
+  args.x = x;
+  args.has_qm = cm->quant_params.using_qmatrix &&
+                (pd->seg_qmatrix[seg_id][tx_size] != NULL ||
+                 pd->seg_iqmatrix[seg_id][tx_size] != NULL);
+  av1_setup_xform(cm, x, tx_size, DCT_DCT, &args.txfm_param);
+  av1_setup_quant(tx_size, 0, quant_idx, cpi->oxcf.q_cfg.quant_b_adapt,
+                  &args.quant_param);
+
+  if (plane_bsize == txsize_to_bsize[tx_size]) {
+    encode_block_intra_slow(plane, 0, 0, 0, plane_bsize, tx_size, &args);
+  } else {
+    av1_foreach_transformed_block_in_plane(xd, plane_bsize, plane,
+                                           encode_block_intra_slow, &args);
+  }
+}
+
+static AOM_FORCE_INLINE TX_TYPE get_intra_uv_tx_type(const MB_MODE_INFO *mbmi,
+                                                     TX_SIZE tx_size) {
+  return txsize_sqr_up_map[tx_size] > TX_16X16
+             ? DCT_DCT
+             : intra_mode_to_tx_type(mbmi, PLANE_TYPE_UV);
+}
+
+// Outlined multi-block loop to keep the single-block fast path lean.
+static AOM_NOINLINE void encode_intra_block_plane_multi(const AV1_COMP *cpi,
+                                                        MACROBLOCK *x,
+                                                        BLOCK_SIZE plane_bsize,
+                                                        int plane,
+                                                        TX_SIZE tx_size) {
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  struct macroblock_plane *const p = &x->plane[plane];
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  assert(!is_inter_block(mbmi));
+  const int seg_id = mbmi->segment_id;
+  const int is_lossless = xd->lossless[seg_id];
+  const int force_dct = is_lossless || txsize_sqr_up_map[tx_size] > TX_32X32;
+  // TX_TYPES sentinel means look up tx_type per luma block in tx_type_map;
+  // intra chroma shares one tx_type across the plane.
+  const TX_TYPE invariant_tx_type =
+      force_dct ? DCT_DCT
+                : (plane != AOM_PLANE_Y ? get_intra_uv_tx_type(mbmi, tx_size)
+                                        : TX_TYPES);
+  const int diff_stride = block_size_wide[plane_bsize];
+  const int src_stride = p->src.stride;
+  const int dst_stride = pd->dst.stride;
+  const int tx1d_width = tx_size_wide[tx_size];
+  const int tx1d_height = tx_size_high[tx_size];
+  const int n_coeffs = av1_get_max_eob(tx_size);
+  const int log_scale = av1_get_tx_scale(tx_size);
+  const uint8_t txw_unit = tx_size_wide_unit[tx_size];
+  const uint8_t txh_unit = tx_size_high_unit[tx_size];
+  const int step = txw_unit * txh_unit;
+  const int max_blocks_wide = max_block_wide(xd, plane_bsize, plane);
+  const int max_blocks_high = max_block_high(xd, plane_bsize, plane);
+  const int mu_blocks_wide =
+      AOMMIN(MI_SIZE_64X64 >> pd->subsampling_x, max_blocks_wide);
+  const int mu_blocks_high =
+      AOMMIN(MI_SIZE_64X64 >> pd->subsampling_y, max_blocks_high);
+
+  uint8_t *const dst_base = pd->dst.buf;
+  const uint8_t *const src_base = p->src.buf;
+  int16_t *const src_diff_base = p->src_diff;
+  tran_low_t *const coeff_base = p->coeff;
+  tran_low_t *const qcoeff_base = p->qcoeff;
+  tran_low_t *const dqcoeff_base = p->dqcoeff;
+  uint16_t *const eobs = p->eobs;
+  const uint8_t *const tx_type_map = xd->tx_type_map;
+  const int tx_type_map_stride = xd->tx_type_map_stride;
+
+  TxfmParam txfm_param;
+  txfm_param.tx_size = tx_size;
+  txfm_param.lossless = is_lossless;
+#if !defined(NDEBUG)
+  txfm_param.tx_set_type = av1_get_ext_tx_set_type(
+      tx_size, /*is_inter=*/0, cm->features.reduced_tx_set_used);
+#endif
+  txfm_param.bd = 8;
+  txfm_param.is_hbd = 0;
+
+  assert(max_blocks_high > 0 && max_blocks_wide > 0);
+  assert(txh_unit > 0 && txw_unit > 0);
+  int i = 0;
+  int r = 0;
+  do {
+    const int unit_height = AOMMIN(mu_blocks_high + r, max_blocks_high);
+    int c = 0;
+    do {
+      const int unit_width = AOMMIN(mu_blocks_wide + c, max_blocks_wide);
+      int blk_row = r;
+      do {
+        int blk_col = c;
+        do {
+          av1_predict_intra_block_facade(cm, xd, plane, blk_col, blk_row,
+                                         tx_size);
+          const TX_TYPE tx_type =
+              (invariant_tx_type < TX_TYPES)
+                  ? invariant_tx_type
+                  : (TX_TYPE)
+                        tx_type_map[blk_row * tx_type_map_stride + blk_col];
+          assert(tx_type < TX_TYPES);
+          assert(av1_ext_tx_used[txfm_param.tx_set_type][tx_type]);
+          uint8_t *const dst =
+              &dst_base[(blk_row * dst_stride + blk_col) << MI_SIZE_LOG2];
+          const uint8_t *const src =
+              &src_base[(blk_row * src_stride + blk_col) << MI_SIZE_LOG2];
+          int16_t *const src_diff =
+              &src_diff_base[(blk_row * diff_stride + blk_col) << MI_SIZE_LOG2];
+          aom_subtract_block(tx1d_height, tx1d_width, src_diff, diff_stride,
+                             src, src_stride, dst, dst_stride);
+          const int block_offset = BLOCK_OFFSET(i);
+          tran_low_t *const coeff = coeff_base + block_offset;
+          tran_low_t *const qcoeff = qcoeff_base + block_offset;
+          tran_low_t *const dqcoeff = dqcoeff_base + block_offset;
+          txfm_param.tx_type = tx_type;
+          av1_lowbd_fwd_txfm(src_diff, coeff, diff_stride, &txfm_param);
+          const SCAN_ORDER *const scan_order = get_scan(tx_size, tx_type);
+          quantize_b_lowbd(p, scan_order, log_scale, n_coeffs, coeff, qcoeff,
+                           dqcoeff, &eobs[i]);
+          recon_intra_tx_block(xd, dqcoeff, dst, dst_stride, plane, blk_row,
+                               blk_col, plane_bsize, tx_size, eobs[i], 0,
+                               &txfm_param);
+          i += step;
+          blk_col += txw_unit;
+        } while (blk_col < unit_width);
+        blk_row += txh_unit;
+      } while (blk_row < unit_height);
+      c += mu_blocks_wide;
+    } while (c < max_blocks_wide);
+    r += mu_blocks_high;
+  } while (r < max_blocks_high);
+  assert(i >= 1);
+}
+
+// Outlined single-block 8-bit fast path so av1_encode_intra_block_plane stays
+// stackless/canary-free and sibling-tail-calls every arm.
+static AOM_NOINLINE void encode_intra_block_plane_single(const AV1_COMP *cpi,
+                                                         MACROBLOCK *x,
+                                                         BLOCK_SIZE plane_bsize,
+                                                         int plane,
+                                                         TX_SIZE tx_size) {
+  const AV1_COMMON *const cm = &cpi->common;
+  MACROBLOCKD *const xd = &x->e_mbd;
+
+  av1_predict_intra_block_facade(cm, xd, plane, 0, 0, tx_size);
+
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  assert(!is_inter_block(mbmi));
+  struct macroblock_plane *const p = &x->plane[plane];
+  const struct macroblockd_plane *const pd = &xd->plane[plane];
+  const int is_lossless = xd->lossless[mbmi->segment_id];
+  const int force_dct = is_lossless || txsize_sqr_up_map[tx_size] > TX_32X32;
+  const TX_TYPE tx_type =
+      force_dct ? DCT_DCT
+                : (plane == AOM_PLANE_Y ? (TX_TYPE)xd->tx_type_map[0]
+                                        : get_intra_uv_tx_type(mbmi, tx_size));
+  assert(tx_type < TX_TYPES);
+
+  TxfmParam txfm_param;
+  txfm_param.tx_type = tx_type;
+  txfm_param.tx_size = tx_size;
+  txfm_param.lossless = is_lossless;
+#if !defined(NDEBUG)
+  txfm_param.tx_set_type = av1_get_ext_tx_set_type(
+      tx_size, /*is_inter=*/0, cm->features.reduced_tx_set_used);
+  assert(av1_ext_tx_used[txfm_param.tx_set_type][tx_type]);
+#endif
+  txfm_param.bd = 8;
+  txfm_param.is_hbd = 0;
+
+  const int diff_stride = block_size_wide[plane_bsize];
+  const int dst_stride = pd->dst.stride;
+  aom_subtract_block(tx_size_high[tx_size], tx_size_wide[tx_size], p->src_diff,
+                     diff_stride, p->src.buf, p->src.stride, pd->dst.buf,
+                     dst_stride);
+  av1_lowbd_fwd_txfm(p->src_diff, p->coeff, diff_stride, &txfm_param);
+  const SCAN_ORDER *const scan_order = get_scan(tx_size, tx_type);
+  const int n_coeffs = av1_get_max_eob(tx_size);
+  const int log_scale = av1_get_tx_scale(tx_size);
+  quantize_b_lowbd(p, scan_order, log_scale, n_coeffs, p->coeff, p->qcoeff,
+                   p->dqcoeff, p->eobs);
+  recon_intra_tx_block(xd, p->dqcoeff, pd->dst.buf, dst_stride, plane, 0, 0,
+                       plane_bsize, tx_size, p->eobs[0], 0, &txfm_param);
 }
 
 void av1_encode_intra_block_plane(const struct AV1_COMP *cpi, MACROBLOCK *x,
                                   BLOCK_SIZE bsize, int plane, RUN_TYPE dry_run,
                                   TRELLIS_OPT_TYPE enable_optimize_b) {
   assert(bsize < BLOCK_SIZES_ALL);
-  const MACROBLOCKD *const xd = &x->e_mbd;
+  assert(plane >= 0 && plane < MAX_MB_PLANE);
+  MACROBLOCKD *const xd = &x->e_mbd;
+  const MB_MODE_INFO *const mbmi = xd->mi[0];
+  assert(!is_inter_block(mbmi));
+  assert(bsize == mbmi->bsize);
+  const int use_trellis = is_trellis_used(enable_optimize_b, dry_run);
   if (plane && !xd->is_chroma_ref) return;
 
   const struct macroblockd_plane *const pd = &xd->plane[plane];
-  const int ss_x = pd->subsampling_x;
-  const int ss_y = pd->subsampling_y;
-  ENTROPY_CONTEXT ta[MAX_MIB_SIZE] = { 0 };
-  ENTROPY_CONTEXT tl[MAX_MIB_SIZE] = { 0 };
-  struct encode_b_args arg = {
-    cpi, x, NULL, ta, tl, dry_run, enable_optimize_b
-  };
-  const BLOCK_SIZE plane_bsize = get_plane_block_size(bsize, ss_x, ss_y);
-  if (enable_optimize_b) {
-    av1_get_entropy_contexts(plane_bsize, pd, ta, tl);
+  const BLOCK_SIZE plane_bsize =
+      plane ? get_plane_block_size(bsize, pd->subsampling_x, pd->subsampling_y)
+            : bsize;
+  assert(plane_bsize ==
+         get_plane_block_size(bsize, pd->subsampling_x, pd->subsampling_y));
+  assert(plane_bsize < BLOCK_SIZES_ALL);
+  if (UNLIKELY(mbmi->skip_txfm)) {
+    encode_intra_block_plane_skip(cpi, x, plane_bsize, plane);
+    return;
   }
-  av1_foreach_transformed_block_in_plane(
-      xd, plane_bsize, plane, encode_block_intra_and_set_context, &arg);
+
+  const int seg_id = mbmi->segment_id;
+  const TX_SIZE tx_size =
+      xd->lossless[seg_id]
+          ? TX_4X4
+          : (plane
+                 ? av1_get_adjusted_tx_size(max_txsize_rect_lookup[plane_bsize])
+                 : mbmi->tx_size);
+  assert(tx_size == av1_get_tx_size(plane, xd));
+  assert(tx_size < TX_SIZES_ALL);
+  if (use_trellis) {
+    if (cpi->optimize_seg_arr[seg_id] && !xd->lossless[seg_id]) {
+      encode_intra_block_plane_trellis(cpi, x, plane_bsize, plane, tx_size);
+    } else {
+      encode_intra_block_plane_slow(cpi, x, plane_bsize, plane, tx_size,
+                                    AV1_XFORM_QUANT_FP);
+    }
+    return;
+  }
+
+  if (!USE_B_QUANT_NO_TRELLIS || is_cur_buf_hbd(xd) ||
+      cpi->oxcf.q_cfg.quant_b_adapt || x->seg_skip_block ||
+      cpi->do_border_pad ||
+      (cpi->common.quant_params.using_qmatrix &&
+       (pd->seg_qmatrix[seg_id][tx_size] != NULL ||
+        pd->seg_iqmatrix[seg_id][tx_size] != NULL))) {
+    const int quant_idx =
+        USE_B_QUANT_NO_TRELLIS ? AV1_XFORM_QUANT_B : AV1_XFORM_QUANT_FP;
+    encode_intra_block_plane_slow(cpi, x, plane_bsize, plane, tx_size,
+                                  quant_idx);
+    return;
+  }
+  assert(xd->bd == 8);
+
+  // Non-trellis paths omit p->txb_entropy_ctx: the only reader is
+  // av1_set_txb_context (never called here) and tx_search overwrites it.
+  if (plane_bsize != txsize_to_bsize[tx_size]) {
+    encode_intra_block_plane_multi(cpi, x, plane_bsize, plane, tx_size);
+    return;
+  }
+
+  encode_intra_block_plane_single(cpi, x, plane_bsize, plane, tx_size);
 }
