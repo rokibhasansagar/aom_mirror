@@ -16,6 +16,24 @@
       "message": "Is this really true across most content?",
       "revId": "97a34f496167f5182327939b5c5b5fe8753e8839",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "41c5b939_4f2971b1",
+        "filename": "av1/encoder/arm/highbd_fwd_txfm_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 2348,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-17T00:41:36Z",
+      "side": 1,
+      "message": "Good catch — we instrumented `av1_highbd_fwd_txfm` across 10-bit `--allintra` (`cpu-used\u003d3, 6`) and `--good` video (`cpu-used\u003d4`) encodes, and `DCT_DCT` is only 24%–43% of calls on transforms with `max(w, h) \u003c\u003d 16` (e.g. 31.1% on `4x16` and 30.9% on `16x4` in `--good --cpu-used\u003d4`, because 11 of the 13 intra modes in `intra_mode_to_tx_type` map to `ADST_DCT`/`DCT_ADST`/`ADST_ADST` and RD tx-type search evaluates all candidate transform types). Only the 32-point transforms (`32x32`, `16x32`, `32x16`, `8x32`, `32x8`) are restricted by `av1_ext_tx_set_lookup` to `DCTONLY` / `DCT_IDTX` (75%–100% `DCT_DCT`).\n\nIn PS 2, we removed all `LIKELY(tx_type \u003d\u003d DCT_DCT)` branches and `AOM_NOINLINE` helpers, left the larger transforms (`16x8`, `8x16`, `16x32`, `32x16`, `8x32`, `32x8`) untouched, and instead replaced the indirect `col_txfm`/`row_txfm` function-pointer calls in `4x8`, `8x4`, `4x16`, and `16x4` with `switch (vtx_tab[tx_type])` / `switch (htx_tab[tx_type])`, hoisted input loads, in-place transposes, and `AOM_FORCE_INLINE` on `TRANSFORM_ROW_RECT_ONE`. This eliminates the 304B stack frames and vector spills in `4x8` and `8x4` (`16B` stack, `0` vector spills) and speeds up both `DCT_DCT` and non-`DCT_DCT` across 5 ARM microarchitectures (mixed 25% `DCT_DCT` / 75% `ADST` workload):\n- `4x8`: -19.0% (Neoverse N3), -27.1% (Apple M2 Ultra), -22.2% / -19.5% / -32.6% (Pixel 9 Cortex-X4 / A720 / A520)\n- `8x4`: -18.9% (Neoverse N3), -27.6% (Apple M2 Ultra), -26.7% / -23.3% / -22.6% (Pixel 9 Cortex-X4 / A720 / A520)\n- `4x16`: -4.2% (Neoverse N3), -12.8% (Apple M2 Ultra), -6.5% / -5.3% / -34.1% (Pixel 9 Cortex-X4 / A720 / A520)\n- `16x4`: -2.1% (Neoverse N3), -1.6% (Apple M2 Ultra), -9.8% / -7.2% / -8.0% (Pixel 9 Cortex-X4 / A720 / A520)",
+      "parentUuid": "e13cb251_e292fd76",
+      "revId": "97a34f496167f5182327939b5c5b5fe8753e8839",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
