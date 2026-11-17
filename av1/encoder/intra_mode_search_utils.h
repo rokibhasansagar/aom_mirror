@@ -17,7 +17,15 @@
 #ifndef AOM_AV1_ENCODER_INTRA_MODE_SEARCH_UTILS_H_
 #define AOM_AV1_ENCODER_INTRA_MODE_SEARCH_UTILS_H_
 
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "config/aom_config.h"
+#include "config/aom_dsp_rtcd.h"
 #include "config/av1_rtcd.h"
+
+#include "aom_dsp/aom_dsp_common.h"
 
 #include "av1/common/enums.h"
 #include "av1/common/pred_common.h"
@@ -672,44 +680,52 @@ static inline int intra_mode_info_cost_uv(const AV1_COMP *cpi,
 }
 
 /*!\cond */
+static inline bool av1_has_fused_hadamard_satd_sub(void) {
+#if HAVE_NEON
+#ifdef av1_hadamard_satd_8x8_sub
+  return true;
+#else
+  return av1_hadamard_satd_8x8_sub != av1_hadamard_satd_8x8_sub_c;
+#endif
+#else
+  return false;
+#endif
+}
+
+int av1_quick_sub_hadamard_satd_lowbd(const uint8_t *src, int src_stride,
+                                      const uint8_t *dst, int dst_stride,
+                                      TX_SIZE tx_size);
+
+int64_t av1_intra_model_rd_slow(const AV1_COMMON *cm, MACROBLOCK *const x,
+                                int plane, BLOCK_SIZE plane_bsize,
+                                TX_SIZE tx_size, int use_hadamard,
+                                bool need_border_pad);
+
 // Makes a quick intra prediction and estimate the rdcost with a model without
 // going through the whole txfm/quantize/itxfm process.
-static int64_t intra_model_rd(const AV1_COMMON *cm, MACROBLOCK *const x,
-                              int plane, BLOCK_SIZE plane_bsize,
-                              TX_SIZE tx_size, int use_hadamard,
-                              bool do_border_pad) {
+// Note: leaves p->src_diff and p->coeff with unspecified scratch contents.
+static inline int64_t intra_model_rd(const AV1_COMMON *cm, MACROBLOCK *const x,
+                                     int plane, BLOCK_SIZE plane_bsize,
+                                     TX_SIZE tx_size, int use_hadamard,
+                                     bool do_border_pad) {
   MACROBLOCKD *const xd = &x->e_mbd;
-  const BitDepthInfo bd_info = get_bit_depth_info(xd);
-  int row, col;
   assert(!is_inter_block(xd->mi[0]));
-  const int stepr = tx_size_high_unit[tx_size];
-  const int stepc = tx_size_wide_unit[tx_size];
-  const int txbw = tx_size_wide[tx_size];
-  const int txbh = tx_size_high[tx_size];
-  const int max_blocks_wide = max_block_wide(xd, plane_bsize, plane);
-  const int max_blocks_high = max_block_high(xd, plane_bsize, plane);
-  int64_t satd_cost = 0;
-  struct macroblock_plane *p = &x->plane[plane];
-  struct macroblockd_plane *pd = &xd->plane[plane];
-  // Prediction.
-  for (row = 0; row < max_blocks_high; row += stepr) {
-    for (col = 0; col < max_blocks_wide; col += stepc) {
-      av1_predict_intra_block_facade(cm, xd, plane, col, row, tx_size);
-      // Here we use p->src_diff and p->coeff as temporary buffers for
-      // prediction residue and transform coefficients. The buffers are only
-      // used in this for loop, therefore we don't need to properly add offset
-      // to the buffers.
-      av1_subtract_block(
-          x, txbh, txbw, p->src_diff, block_size_wide[plane_bsize],
-          p->src.buf + (((row * p->src.stride) + col) << 2), p->src.stride,
-          pd->dst.buf + (((row * pd->dst.stride) + col) << 2), pd->dst.stride,
-          plane, plane_bsize, col, row, DCT_DCT, do_border_pad);
-      av1_quick_txfm(use_hadamard, tx_size, bd_info, p->src_diff,
-                     block_size_wide[plane_bsize], p->coeff);
-      satd_cost += aom_satd(p->coeff, tx_size_2d[tx_size]);
-    }
+  assert(plane >= 0 && plane < MAX_MB_PLANE);
+  assert(plane_bsize < BLOCK_SIZES_ALL);
+  assert(tx_size < TX_SIZES_ALL);
+  assert(IMPLIES(use_hadamard, tx_size <= TX_32X32));
+  const bool need_border_pad =
+      do_border_pad && (x->pix_to_bottom_edge < 0 || x->pix_to_right_edge < 0);
+  if (av1_has_fused_hadamard_satd_sub() && use_hadamard && !need_border_pad &&
+      !is_cur_buf_hbd(xd) && txsize_to_bsize[tx_size] == plane_bsize) {
+    const struct macroblock_plane *const p = &x->plane[plane];
+    const struct macroblockd_plane *const pd = &xd->plane[plane];
+    av1_predict_intra_block_facade(cm, xd, plane, 0, 0, tx_size);
+    return av1_quick_sub_hadamard_satd_lowbd(
+        p->src.buf, p->src.stride, pd->dst.buf, pd->dst.stride, tx_size);
   }
-  return satd_cost;
+  return av1_intra_model_rd_slow(cm, x, plane, plane_bsize, tx_size,
+                                 use_hadamard, need_border_pad);
 }
 /*!\endcond */
 
