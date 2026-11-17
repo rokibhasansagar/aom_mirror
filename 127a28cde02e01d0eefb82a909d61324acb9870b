@@ -16,6 +16,24 @@
       "message": "Same question here as the other change, is this really more likely?",
       "revId": "127a28cde02e01d0eefb82a909d61324acb9870b",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d3751028_cfbc65c7",
+        "filename": "av1/encoder/arm/av1_fwd_txfm2d_neon.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 2007,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-17T00:41:40Z",
+      "side": 1,
+      "message": "You\u0027re right here as well — across 8-bit `--allintra` (`cpu-used\u003d3, 6`) and `--good` (`cpu-used\u003d6`) encodes, `DCT_DCT` is only 23.2%–38.6% of `4x4` calls and 22.9%–43.0% of `8x8` calls (72%–77% non-`DCT_DCT` in `--allintra`).\n\nInvestigating why `lowbd_fwd_txfm2d_8x8_neon` had a 288B stack frame and 42 vector spills on `main` revealed that `TRANSFORM_COL`, `TRANSFORM_ROW`, and `TRANSFORM_ROW_RECT` were declared `static void` without `AOM_FORCE_INLINE`, causing Clang to leave 5 `fadst8x8_col_neon` calls un-inlined inside the 16-case `switch (tx_type)`.\n\nIn PS 3, we removed all `LIKELY(tx_type \u003d\u003d DCT_DCT)` branches and `AOM_NOINLINE` helpers, kept `4x4` untouched, and dispatched `8x8` and the rectangular transforms (`4x8`, `8x4`, `4x16`, `16x4`, `8x16`, `16x8`, `32x8`) via hoisted `switch (vtx_tab[tx_type])` / `switch (htx_tab[tx_type])` with `AOM_FORCE_INLINE` 1D transform bodies and in-place `lr_flip`. Across 5 ARM microarchitectures (mixed 25% `DCT_DCT` / 75% `ADST` workload), this eliminates the `8x8` vector spills (`32B` stack, `0` spills, `\u003c 4 KiB` `-O0` stack) and speeds up both `DCT_DCT` and non-`DCT_DCT` without penalizing non-DCT paths:\n- `8x8`: -14.0% (Neoverse N3), -9.7% (Apple M2 Ultra), -10.7% / -9.1% / -23.0% (Pixel 9 Cortex-X4 / A720 / A520)\n- `4x8`: -13.7% (Neoverse N3), -22.5% (Apple M2 Ultra), -18.2% / -15.3% / -19.5% (Pixel 9 Cortex-X4 / A720 / A520)\n- `8x4`: -18.5% (Neoverse N3), -14.4% (Apple M2 Ultra), -17.7% / -25.8% / -20.9% (Pixel 9 Cortex-X4 / A720 / A520)\n- `4x16`: -6.7% (Neoverse N3), -20.2% (Apple M2 Ultra), -9.6% / -2.5% / -17.8% (Pixel 9 Cortex-X4 / A720 / A520)\n- `16x4`: -14.1% (Neoverse N3), -8.5% (Apple M2 Ultra), -11.5% / -10.3% / -13.5% (Pixel 9 Cortex-X4 / A720 / A520)",
+      "parentUuid": "64afd65a_3a749ebb",
+      "revId": "127a28cde02e01d0eefb82a909d61324acb9870b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
