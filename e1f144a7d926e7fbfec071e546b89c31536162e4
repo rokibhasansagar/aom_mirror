@@ -1,0 +1,58 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "6ebf0dad_a87ca64b",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3020,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:55:30Z",
+      "side": 1,
+      "message": "Two filter-consistency issues here:\n- In `av1_init_layer_context()`, `svc-\u003edownsample_filter_type[1]` is initialized to `BILINEAR` and only updated to `EIGHTTAP_SMOOTH` (when `width * height \u003c\u003d 320 * 240`) lazily inside `av1_one_pass_cbr_svc_start_layer()` when SL1 runs. On superframe 0 (for inputs `\u003c\u003d 640x480`), SL0 scales `source_half` with `BILINEAR`, SL1 reuses `source_half` while ignoring `filter \u003d\u003d EIGHTTAP_SMOOTH`, and superframe 1 then switches stage 1 (including `last_source` from superframe 0) to `EIGHTTAP_SMOOTH`.\n- `scale_source()` reuses `svc-\u003esource_half` without checking that `filter` and `phase` match what was used to generate `source_half`.\n\nInitializing `downsample_filter_type[sl]` per layer resolution in `av1_init_layer_context()` (or choosing the stage-1 filter from the `half` resolution `(cm-\u003ewidth \u003c\u003c 1) * (cm-\u003eheight \u003c\u003c 1) \u003c\u003d 320 * 240`, which also avoids needing `spatial_layer_id + 1 \u003c number_spatial_layers` in `is_quarter_scale()`) and checking the cached filter/phase in `scale_source()` would fix both.",
+      "isAi": true,
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c9c893d0_558b0274",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3025,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:55:30Z",
+      "side": 1,
+      "message": "`AV1/MetadataMultilayerEncodeTest.Test/0` fails with this change because OBU metadata (`cpi-\u003esource-\u003emetadata`) is lost on both SL0 and SL1:\n- In `scale_twostage()`, `unscaled-\u003emetadata` is never copied to `half`, so `av1_realloc_and_scale_if_required(cm, half, scaled, ...)` sees `half-\u003emetadata \u003d\u003d NULL` and drops metadata on SL0.\n- In `scale_source()`, returning `\u0026svc-\u003esource_half` on SL1 also has `metadata \u003d\u003d NULL`, and doesn\u0027t pick up per-layer metadata (`AOM_MIF_ANY_FRAME_LAYER_SPECIFIC`) from SL1\u0027s `unscaled` frame.\n\nPlease sync `metadata` from the current layer\u0027s `unscaled` onto `scaled` (in `scale_twostage`) and onto `\u0026svc-\u003esource_half` (when reused in `scale_source`), calling `aom_remove_metadata_from_frame_buffer()` first when `unscaled-\u003emetadata \u003d\u003d NULL` so stale metadata doesn\u0027t persist across superframes.",
+      "isAi": true,
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2ad4de87_4673d420",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3044,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-17T17:55:30Z",
+      "side": 1,
+      "message": "Nit: When WebRTC\u0027s `EncoderSpeedController` probes SL1 with `AOM_EFLAG_FREEZE_INTERNAL_STATE` (`cpi-\u003eppi-\u003eb_freeze_internal_state`) and internal denoising is off (`cpi-\u003eoxcf.noise_sensitivity \u003d\u003d 0`), clearing `svc-\u003esource_half_valid \u003d 0` during the frozen probe forces the subsequent real SL1 encode to re-scale 2:1 from scratch. Guarding `svc-\u003esource_half_valid \u003d 0` on `!(cpi-\u003eppi-\u003eb_freeze_internal_state \u0026\u0026 cpi-\u003eoxcf.noise_sensitivity \u003d\u003d 0)` would preserve the cache hit for the real encode.",
+      "isAi": true,
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
