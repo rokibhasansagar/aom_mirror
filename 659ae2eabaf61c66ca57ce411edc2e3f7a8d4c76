@@ -34,6 +34,24 @@
       "parentUuid": "0586d771_544e8115",
       "revId": "659ae2eabaf61c66ca57ce411edc2e3f7a8d4c76",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "20eec5fa_f85814e9",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 4644463
+      },
+      "writtenOn": "2026-11-17T11:03:17Z",
+      "side": 1,
+      "message": "Thank you Jerome! Can I already upload again in this CL for the error handling that the failing test showed? Goes before scale_twostage\u0027s return:\n```\n  aom_remove_metadata_from_frame_buffer(half);\n  if (unscaled-\u003emetadata \u0026\u0026\n      aom_copy_metadata_to_frame_buffer(half, unscaled-\u003emetadata)) {\n    aom_internal_error(cm-\u003eerror, AOM_CODEC_MEM_ERROR,\n                       \"Failed to copy source metadata to scaled frame\");\n  }\n```",
+      "parentUuid": "25e222d6_705ee1c6",
+      "revId": "659ae2eabaf61c66ca57ce411edc2e3f7a8d4c76",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
