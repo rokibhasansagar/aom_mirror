@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "1ce802b6_a775eb5f",
+        "filename": "av1/encoder/arm/intra_mode_search_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 22,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-17T05:32:05Z",
+      "side": 1,
+      "message": "So, `static_assert`?",
+      "revId": "4f766f3bbc02484e6a28f7ce7a5eee9c36716f0e",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
