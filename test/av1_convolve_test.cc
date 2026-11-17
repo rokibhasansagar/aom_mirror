@@ -493,7 +493,7 @@ class AV1ConvolveXIntraBCTest : public AV1ConvolveTest<convolve_x_func> {
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       av1_convolve_x_sr_intrabc_c(input, width, reference, kOutputStride, width,
-                                  height, filter_params_x, 0, &conv_params1);
+                                  height, filter_params_x, 8, &conv_params1);
     }
     aom_usec_timer_mark(&timer);
     const double time1 = static_cast<double>(aom_usec_timer_elapsed(&timer));
@@ -505,10 +505,12 @@ class AV1ConvolveXIntraBCTest : public AV1ConvolveTest<convolve_x_func> {
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       test_func(input, width, test, kOutputStride, width, height,
-                filter_params_x, 0, &conv_params2);
+                filter_params_x, 8, &conv_params2);
     }
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
+
+    AssertOutputBufferEq(reference, test, width, height);
 
     printf("%d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", filter, width, height, time1,
            time2, time1 / time2);
@@ -702,29 +704,31 @@ class AV1ConvolveXHighbdIntraBCTest
     const uint16_t *input = FirstRandomInput16(GetParam());
 
     ConvolveParams conv_params1 =
-        get_conv_params_no_round(0, 0, nullptr, 0, 0, 8);
+        get_conv_params_no_round(0, 0, nullptr, 0, 0, bit_depth);
     DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
     aom_usec_timer timer;
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       av1_highbd_convolve_x_sr_intrabc_c(input, width, reference, kOutputStride,
-                                         width, height, filter_params_x, 0,
+                                         width, height, filter_params_x, 8,
                                          &conv_params1, bit_depth);
     }
     aom_usec_timer_mark(&timer);
     const double time1 = static_cast<double>(aom_usec_timer_elapsed(&timer));
 
     ConvolveParams conv_params2 =
-        get_conv_params_no_round(0, 0, nullptr, 0, 0, 8);
+        get_conv_params_no_round(0, 0, nullptr, 0, 0, bit_depth);
     highbd_convolve_x_func test_func = GetParam().TestFunction();
     DECLARE_ALIGNED(32, uint16_t, test[MAX_SB_SQUARE]);
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       test_func(input, width, test, kOutputStride, width, height,
-                filter_params_x, 0, &conv_params2, bit_depth);
+                filter_params_x, 8, &conv_params2, bit_depth);
     }
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
+
+    AssertOutputBufferEq(reference, test, width, height);
 
     printf("%d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", filter, width, height, time1,
            time2, time1 / time2);
@@ -911,7 +915,7 @@ class AV1ConvolveYIntraBCTest : public AV1ConvolveTest<convolve_y_func> {
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       av1_convolve_y_sr_intrabc_c(input, width, reference, kOutputStride, width,
-                                  height, filter_params_y, 0);
+                                  height, filter_params_y, 8);
     }
     aom_usec_timer_mark(&timer);
     const double time1 = static_cast<double>(aom_usec_timer_elapsed(&timer));
@@ -921,10 +925,12 @@ class AV1ConvolveYIntraBCTest : public AV1ConvolveTest<convolve_y_func> {
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       test_func(input, width, test, kOutputStride, width, height,
-                filter_params_y, 0);
+                filter_params_y, 8);
     }
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
+
+    AssertOutputBufferEq(reference, test, width, height);
 
     printf("%d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", filter, width, height, time1,
            time2, time1 / time2);
@@ -1098,8 +1104,7 @@ class AV1ConvolveYHighbdIntraBCTest
     const int width = GetParam().Block().Width();
     const int height = GetParam().Block().Height();
     const int bit_depth = GetParam().BitDepth();
-    const InterpFilterParams *filter_params_y =
-        av1_get_interp_filter_params_with_block_size(filter, width);
+    const InterpFilterParams *filter_params_y = &av1_intrabc_filter_params;
     const uint16_t *input = FirstRandomInput16(GetParam());
 
     DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
@@ -1107,7 +1112,7 @@ class AV1ConvolveYHighbdIntraBCTest
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       av1_highbd_convolve_y_sr_intrabc_c(input, width, reference, kOutputStride,
-                                         width, height, filter_params_y, 0,
+                                         width, height, filter_params_y, 8,
                                          bit_depth);
     }
     aom_usec_timer_mark(&timer);
@@ -1118,10 +1123,12 @@ class AV1ConvolveYHighbdIntraBCTest
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       test_func(input, width, test, kOutputStride, width, height,
-                filter_params_y, 0, bit_depth);
+                filter_params_y, 8, bit_depth);
     }
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
+
+    AssertOutputBufferEq(reference, test, width, height);
 
     printf("%d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", filter, width, height, time1,
            time2, time1 / time2);
@@ -1560,6 +1567,8 @@ class AV1Convolve2DIntraBCTest : public AV1ConvolveTest<convolve_2d_func> {
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
 
+    AssertOutputBufferEq(reference, test, width, height);
+
     printf("%d - %d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", h_f, v_f, width, height,
            time1, time2, time1 / time2);
   }
@@ -1820,21 +1829,19 @@ class AV1Convolve2DHighbdIntraBCTest
     const int width = GetParam().Block().Width();
     const int height = GetParam().Block().Height();
     const int bit_depth = GetParam().BitDepth();
-    const InterpFilterParams *filter_params_x =
-        av1_get_interp_filter_params_with_block_size(h_f, width);
-    const InterpFilterParams *filter_params_y =
-        av1_get_interp_filter_params_with_block_size(v_f, height);
+    const InterpFilterParams *filter_params_x = &av1_intrabc_filter_params;
+    const InterpFilterParams *filter_params_y = &av1_intrabc_filter_params;
     const uint16_t *input = FirstRandomInput16(GetParam());
 
     DECLARE_ALIGNED(32, uint16_t, reference[MAX_SB_SQUARE]);
     ConvolveParams conv_params1 =
-        get_conv_params_no_round(0, 0, nullptr, 0, 0, 8);
+        get_conv_params_no_round(0, 0, nullptr, 0, 0, bit_depth);
     aom_usec_timer timer;
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       av1_highbd_convolve_2d_sr_intrabc_c(
           input, width, reference, kOutputStride, width, height,
-          filter_params_x, filter_params_y, 0, 0, &conv_params1, bit_depth);
+          filter_params_x, filter_params_y, 8, 8, &conv_params1, bit_depth);
     }
     aom_usec_timer_mark(&timer);
     const double time1 = static_cast<double>(aom_usec_timer_elapsed(&timer));
@@ -1842,15 +1849,17 @@ class AV1Convolve2DHighbdIntraBCTest
     DECLARE_ALIGNED(32, uint16_t, test[MAX_SB_SQUARE]);
     highbd_convolve_2d_func test_func = GetParam().TestFunction();
     ConvolveParams conv_params2 =
-        get_conv_params_no_round(0, 0, nullptr, 0, 0, 8);
+        get_conv_params_no_round(0, 0, nullptr, 0, 0, bit_depth);
     aom_usec_timer_start(&timer);
     for (int i = 0; i < kNumIters; ++i) {
       test_func(input, width, test, kOutputStride, width, height,
-                filter_params_x, filter_params_y, 0, 0, &conv_params2,
+                filter_params_x, filter_params_y, 8, 8, &conv_params2,
                 bit_depth);
     }
     aom_usec_timer_mark(&timer);
     const double time2 = static_cast<double>(aom_usec_timer_elapsed(&timer));
+
+    AssertOutputBufferEq(reference, test, width, height);
 
     printf("%d - %d %3dx%-3d:%7.2f/%7.2fus (%3.2f)\n", h_f, v_f, width, height,
            time1, time2, time1 / time2);
