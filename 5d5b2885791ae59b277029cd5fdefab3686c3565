@@ -19,6 +19,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "f6d89643_d29c80cc",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 161,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T18:24:16Z",
+      "side": 1,
+      "message": "Done. Folded eob down to 128 bits via LowerHalf/UpperHalf + hn::Max (BlockReduceMax) before hn::ReduceMax(uint16x8_tag, ...), and replaced the #if HWY_TARGET \u003c\u003d HWY_AVX3 check in GetMaxLaneEob with if constexpr on kLanes64 (8, 4, and 2).",
+      "parentUuid": "2bc0a007_40e12914",
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "f07f272c_289cb8df",
@@ -33,6 +51,24 @@
       "side": 1,
       "message": "A few C++ design, performance, and deduplication cleanups across `QuantizeFp*` and `QuantizeB*`:\n- **`if constexpr` \u0026 template `log_scale`**: Use `if constexpr` on `log_scale` in `QuantizeFpStep` (here) and `QuantizeBStep` (line 416) (removing the `kScale` workaround at line 421), and template `InitQpFp\u003clog_scale\u003e` / `LoadBValues\u003clog_scale\u003e` to use compile-time `ShiftRight\u003c...\u003e` instead of `ShiftRightSame`.\n- **Shared helpers**: Extract a `template \u003cint kShift\u003e IVec16 MulShift16(IVec16 a, IVec16 b)` helper for the 4 repeated `(MulHigh \u003c\u003c (16 - kShift)) | (Mul \u003e\u003e kShift)` blocks (lines 284–293, 422–431) and a `StoreZeroCoefficients(qcoeff_ptr, dqcoeff_ptr)` helper for the duplicated zero-store blocks (lines 303–308, 398–403).\n- **Redundant branch in `QuantizeBStep`** (line 440): Drop `if (!hn::AllFalse(int16xN_tag, nz_mask))` around `GetMaxLaneEob` (matching `QuantizeFpStep` line 301 and `aom_quantize_b_avx2`); `zbin_mask` already guards the all-zero path, and the extra `kortestd` branch adds misprediction risk to skip 3 masked instructions.\n- **Pass-through wrappers** (lines 352–383, 486–517): Delete the 6 forwarding functions (`QuantizeFp*`, `QuantizeB*`) and call `QuantizeFpTemplate\u003c0\u003e` / `QuantizeFpTemplate\u003c(w \u003d\u003d 32 ? 1 : 2)\u003e` (with `static_assert((w \u003d\u003d 32 \u0026\u0026 h \u003d\u003d 32) || (w \u003d\u003d 64 \u0026\u0026 h \u003d\u003d 64))`) directly from `MAKE_AV1_QUANTIZE_FP*` and `MAKE_AOM_QUANTIZE_B*`.",
       "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "2b8818bb_aab4d19f",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 268,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T18:24:16Z",
+      "side": 1,
+      "message": "Done:\n1) Switched QuantizeFpStep and QuantizeBStep to if constexpr on log_scale and templated InitQpFp\u003clog_scale\u003e / LoadBValues\u003clog_scale\u003e to use compile-time ShiftRight\u003c...\u003e.\n2) Extracted MulShift16\u003ckShift\u003e and StoreZeroCoefficients.\n3) Removed the redundant !hn::AllFalse(int16xN_tag, nz_mask) check in QuantizeBStep.\n4) Removed the 6 forwarding wrappers and called QuantizeFpTemplate / QuantizeBTemplate directly from MAKE_AV1_QUANTIZE_FP* and MAKE_AOM_QUANTIZE_B*.",
+      "parentUuid": "f07f272c_289cb8df",
       "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -55,6 +91,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "41417e26_4d4366c8",
+        "filename": "av1/encoder/av1_quantize_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 538,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T18:24:16Z",
+      "side": 1,
+      "message": "Done. BitCast err and sq_coeff to uint32xN_tag and promoted to uint64xN_tag so 0x80000000 is zero-extended, and replaced the target-guarded horizontal reduction with BlockReduceSum from aom_dsp/reduce_sum_hwy.h.",
+      "parentUuid": "5872dbde_ad926151",
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "3c095e7b_41482115",
@@ -69,6 +123,24 @@
       "side": 1,
       "message": "`ErrorBlockTest.ExtremeValues` (line 175) uses `max_val \u003d (1 \u003c\u003c msb) - 1` (`32767`), so `-max_val` only reaches `-32767` and misses `INT16_MIN` (`-32768`). Please extend `ExtremeValues` (or add a test case) to cover `-(1 \u003c\u003c msb)` (`-32768`) on adjacent lanes—and verify it fails before the `BlockError` zero-extension fix and passes with it.",
       "isAi": true,
+      "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "8bd6658b_802addc9",
+        "filename": "test/error_block_test.cc",
+        "patchSetId": 11
+      },
+      "lineNbr": 335,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-17T18:24:16Z",
+      "side": 1,
+      "message": "Done. Extended ErrorBlockTest.ExtremeValues to test -(1 \u003c\u003c msb) (-32768 for 8-bit) on adjacent lanes across all block sizes, and verified it failed prior to the BlockError zero-extension fix (-2147483648 vs 2147483648) and passes now.",
+      "parentUuid": "3c095e7b_41482115",
       "revId": "5d5b2885791ae59b277029cd5fdefab3686c3565",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
