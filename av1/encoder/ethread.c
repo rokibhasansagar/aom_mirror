@@ -639,9 +639,10 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
   const int mib_size_log2 = cm->seq_params->mib_size_log2;
   int cur_tile_id = enc_row_mt->thread_id_to_tile_id[thread_id];
 
-  // Preallocate the pc_tree for realtime coding to reduce the cost of memory
-  // allocation.
-  if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
+  // Preallocate the pc_tree for nonrd and variance-based partitioning to reduce
+  // the cost of memory allocation.
+  if (cpi->sf.rt_sf.use_nonrd_pick_mode ||
+      cpi->sf.part_sf.partition_search_type == VAR_BASED_PARTITION) {
     thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
     if (!thread_data->td->pc_root)
       aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
@@ -772,9 +773,10 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   }
   error_info->setjmp = 1;
 
-  // Preallocate the pc_tree for realtime coding to reduce the cost of memory
-  // allocation.
-  if (cpi->sf.rt_sf.use_nonrd_pick_mode) {
+  // Preallocate the pc_tree for nonrd and variance-based partitioning to reduce
+  // the cost of memory allocation.
+  if (cpi->sf.rt_sf.use_nonrd_pick_mode ||
+      cpi->sf.part_sf.partition_search_type == VAR_BASED_PARTITION) {
     thread_data->td->pc_root = av1_alloc_pc_tree_node(cm->seq_params->sb_size);
     if (!thread_data->td->pc_root)
       aom_internal_error(xd->error_info, AOM_CODEC_MEM_ERROR,
