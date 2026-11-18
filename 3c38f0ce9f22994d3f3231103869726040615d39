@@ -1,0 +1,22 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "31288092_30cea2f8",
+        "filename": "av1/common/cdef_block.h",
+        "patchSetId": 1
+      },
+      "lineNbr": 35,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:40Z",
+      "side": 1,
+      "message": "Same split-DSO visibility issue as CL 219197: please remove (or gate behind an opt-in CMake-only macro) `#pragma GCC visibility push(hidden)` here, as `cdef_block_avx2.c` and `av1/encoder/pickcdef.c` reference `cdef_directions`/`cdef_*_taps`/`av1_cdef_filter_fb` across split shared-library targets. Since `cdef_block_simd.h` already uses `static const` inline tables, removing this pragma should preserve the x86 speedup cleanly; all `sign_s16` and CDEF changes look good.",
+      "isAi": true,
+      "revId": "3c38f0ce9f22994d3f3231103869726040615d39",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
