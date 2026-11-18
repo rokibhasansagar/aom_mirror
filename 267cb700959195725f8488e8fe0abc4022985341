@@ -18,6 +18,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "7728a413_816f82cb",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T21:16:31Z",
+      "side": 1,
+      "message": "Done in PS3 (documented AV1_SET_REFERENCE, AV1_COPY_REFERENCE, and AV1_COPY_NEW_FRAME_IMAGE requirements in aom/aom.h).",
+      "parentUuid": "12b89434_2c72c0f7",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "dee0c7c5_8c0dcd5b",
@@ -35,6 +53,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "f99b5772_9c7b6515",
+        "filename": "av1/decoder/decoder.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 274,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T21:16:31Z",
+      "side": 1,
+      "message": "Done in PS3: image2yuvconfig() now verifies the backing buffer holds non-overlapping border space around every active plane, aom_yv12_same_size_and_format() / aom_yv12_same_dimensions_and_border() also validate plane pointers/strides, and AV1_COPY_NEW_FRAME_IMAGE syncs crop dimensions before extending borders.",
+      "parentUuid": "dee0c7c5_8c0dcd5b",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "cc8d210e_b0e38c51",
@@ -48,6 +84,24 @@
       "writtenOn": "2026-11-18T19:53:14Z",
       "side": 1,
       "message": "Consider adding a decoder test for the border case (`aom_img_alloc_with_border(..., 32, 1, 1)`) that also verifies the copied pixels.",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b1748886_311330cd",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 2
+      },
+      "lineNbr": 3282,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T21:16:31Z",
+      "side": 1,
+      "message": "Done in PS3: added EncodeAPI.DecoderCopyReferenceBorderAndPixels and EncodeAPI.CopyNewFrameImageRejectsInsufficientBorder.",
+      "parentUuid": "cc8d210e_b0e38c51",
       "revId": "267cb700959195725f8488e8fe0abc4022985341",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
