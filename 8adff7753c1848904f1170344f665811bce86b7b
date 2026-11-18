@@ -1,0 +1,22 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "00d7f2a1_a928727a",
+        "filename": "av1/encoder/av1_fwd_txfm1d.h",
+        "patchSetId": 16
+      },
+      "lineNbr": 22,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:36Z",
+      "side": 1,
+      "message": "Same split-DSO visibility issue as CL 219197: please remove (or gate behind an opt-in CMake-only macro) the unconditional `#pragma GCC visibility push(hidden)` pragmas across the 5 `av1/encoder/*.h` headers here (`av1_fwd_txfm1d.h` crosses `:av1` \u003c-\u003e `:av1_avx2_asm` in split-DSO builds). The `update_coeff_eob_facade` and `txb_common.h` optimizations themselves look good.",
+      "isAi": true,
+      "revId": "8adff7753c1848904f1170344f665811bce86b7b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
