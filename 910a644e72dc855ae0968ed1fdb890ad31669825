@@ -1,0 +1,22 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "dc40319d_e4135623",
+        "filename": "av1/encoder/rd.c",
+        "patchSetId": 15
+      },
+      "lineNbr": 223,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:42Z",
+      "side": 1,
+      "message": "Gating `tmp_pred_cost` on `cm-\u003eseg.enabled \u0026\u0026 cm-\u003efeatures.primary_ref_frame !\u003d PRIMARY_REF_NONE` can leave `tmp_pred_cost` all zeros when segmentation or a valid primary ref activates on frame 2+ while `av1_fill_mode_rates()` is skipped (`INTERNAL_COST_UPD_OFF` or `disable_cdf_update\u003d1` in RT/SVC/dynamic ROI/active-map modes). In that case `av1_update_state()` reads `0` instead of the `pred_cdf` bit cost, biasing `seg_tmp_pred_cost[1]` and flipping `cm-\u003eseg.temporal_update` (breaking bit-exactness, the same issue that prevented gating `spatial_pred_cost`). Please move this 3-context loop into the `if (!is_intra_only)` block at line 230 instead.",
+      "isAi": true,
+      "revId": "910a644e72dc855ae0968ed1fdb890ad31669825",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
