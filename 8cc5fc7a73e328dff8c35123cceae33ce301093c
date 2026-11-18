@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f45cc88a_be5b76f3",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 3
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:09Z",
+      "side": 1,
+      "message": "The trigger condition in the commit message is slightly off: `aomenc` defaults to two passes, and a one-pass encode hits this when `lag_in_frames \u003e\u003d kf_max_dist + 33` (e.g., `--passes\u003d1`, default lag 35, `--kf-max-dist` 1 or 2). Please update the description.",
+      "revId": "8cc5fc7a73e328dff8c35123cceae33ce301093c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c7e1f263_3f330f41",
+        "filename": "av1/encoder/firstpass.c",
+        "patchSetId": 3
+      },
+      "lineNbr": 909,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:09Z",
+      "side": 1,
+      "message": "`compact_lap_stats()` never runs: in LAP mode, the encode stage\u0027s `stats_in` is always at `stats_in_start` when the LAP stage writes (`input_stats_lap()` slides the buffer down after each frame), so `shift` is always 0. What fixes the bug is removing the old post-write compaction, so please drop `compact_lap_stats()` and keep only the bounds check, with a comment explaining why the window cannot grow past `num_lap_buffers + 1`.",
+      "revId": "8cc5fc7a73e328dff8c35123cceae33ce301093c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
