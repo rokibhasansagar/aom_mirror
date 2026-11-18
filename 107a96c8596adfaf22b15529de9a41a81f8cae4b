@@ -1,0 +1,94 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "474232d6_ef38f952",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 107,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T16:26:44Z",
+      "side": 1,
+      "message": "- **`memset@PLT` call \u0026 constant stride**: Clang lowers this pre-loop `do { hn::StoreU(...); } while (...)` into an external `callq memset@PLT`, spilling 5 callee-saved GPRs (`%rbx, %r12–%r15`) on every call, overlapping rows overwritten by the main loop, and blocking constant-stride propagation (`leaq` chains instead of immediate displacements). Zeroing the exact `TX_PAD_BOTTOM * kStride` trailing bytes (`48`, `80`, or `144` bytes) with fixed inline `hn::StoreU` calls after each height-specialized loop (with `constexpr ptrdiff_t kStride`, matching `av1_txb_init_levels_avx2`) eliminates `memset@PLT` and speeds up `TxbInitLevels` by ~1.4x–1.7x locally.\n- **Deduplication \u0026 `#if HWY_TARGET`** (lines 72–93, 115–238): Both `#if HWY_TARGET \u003c\u003d HWY_AVX3` and `#else` branches are identical once 64 coefficients are packed into two 32-byte vectors `(lv_lo, lv_hi)`. Please extract a `Pack64LevelsTo2x32` helper using `if constexpr (hn::MaxLanes(uint8xN_tag) \u003d\u003d 64)` to drop `#if HWY_TARGET \u003c\u003d HWY_AVX3`, `HWY_MAYBE_UNUSED`, and the ~65 lines of duplicated `height \u003d\u003d 32 / 16 / 8` loops (and add `assert(TX_PAD_HOR \u003d\u003d 4 \u0026\u0026 TX_PAD_BOTTOM \u003d\u003d 4)` plus per-height `width % ... \u003d\u003d 0` asserts).",
+      "isAi": true,
+      "revId": "107a96c8596adfaf22b15529de9a41a81f8cae4b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "7bfde58b_843faa8c",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 247,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T16:26:44Z",
+      "side": 1,
+      "message": "A few C++ design and deduplication cleanups in `GetNzMapContexts`:\n- **Avoid `#if HWY_TARGET` \u0026 `int8`/`uint8` `BitCast` churn** (lines 247–429): Replace the repeated `#if HWY_TARGET \u003c\u003d HWY_AVX3` blocks in `Vec64` and its helpers with `if constexpr` / a trait on `hn::MaxLanes(uint8xN_tag) \u003d\u003d 64`. Also store `uint8_t` instead of `int8_t` in `Vec64`—`levels` is `uint8_t` and context offsets (`[0, 36]`) are non-negative, which eliminates ~12 `uint8 \u003c-\u003e int8` `BitCast`s across `Load8bit*` and `GetCoeffContextsKernelVec` (casting to `int8_t` once in `StoreU64`).\n- **Deduplicate constant tables \u0026 height helpers** (lines 361–781): Hoist the 7 duplicated `kP0Eq..kP2Lt` tables (lines 545–566 and 667–688) and the duplicated `kP0` `Ver` table (lines 607–616 and 732–741) to shared `constexpr` arrays, and template `LoadLevels{8x8,16x4,32x2}x5`, `Get{8,16,32}CoeffContextsVer`, and `Get{8,16,32}CoeffContextsHor` on `\u003cint kHeight\u003e` (`kColsPerStep \u003d 64 / kHeight`, `kStride \u003d kHeight + TX_PAD_HOR`).\n- **`eob` parameter type** (lines 784, 787, 980): Accept `const int eob` directly in `GetNzMapContexts` (with `assert(eob \u003e 0)`) instead of casting `int -\u003e uint16_t -\u003e int`.",
+      "isAi": true,
+      "revId": "107a96c8596adfaf22b15529de9a41a81f8cae4b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3828136e_caaac0d4",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 866,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T16:26:44Z",
+      "side": 1,
+      "message": "`encodetxb` and `wedge_utils` are unrelated encoder modules with no shared helpers (`av1/common/reconinter.h` is only included for `WEDGE_WEIGHT_BITS`), and every other ISA (`c`, `sse2`, `avx2`, `neon`, `sve`) plus the unit tests keep them in separate files. Please split the wedge functions into `av1/encoder/wedge_utils_hwy.h` and `av1/encoder/x86/wedge_utils_hwy_avx512.cc`.",
+      "isAi": true,
+      "revId": "107a96c8596adfaf22b15529de9a41a81f8cae4b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e2819d1e_8076a4ad",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 904,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T16:26:44Z",
+      "side": 1,
+      "message": "- **Preconditions**: Tighten `assert(N % 64 \u003d\u003d 0)` to `assert(N \u003e 0 \u0026\u0026 N % 64 \u003d\u003d 0)` in all 3 wedge functions, and add a short comment on `WedgeComputeDeltaSquares` (line 942) noting the `b[i] !\u003d INT16_MIN` precondition (`SaturatedSub(0, -32768)` saturates to `32767`, matching SSE2/AVX2).\n- **`WedgeSignFromResiduals` accumulation \u0026 widening** (lines 916–927): Accumulating into a single `acc` serializes Clang\u0027s 4x unrolled `vpmaddwd + vpaddd` chain, and `PromoteEvenTo`/`PromoteOddTo(int64xN_tag, acc)` emits `vpsllq $32` + `2x vpsraq $32`. Stepping by `2 * kStep` with two `ReorderWidenMulAccumulate` (`vpdpwssd`) accumulators (adding the `sum1` outputs after the loop for non-VNNI targets) and widening via `PromoteLowerTo` + `PromoteUpperTo` (`vpmovsxdq`) improves `N \u003d 1024` throughput by ~1.7x locally.\n- **`HWY_INLINE` \u0026 `MAKE_*` macros** (lines 95, 783, 869, 904, 931, 961–1006): Add `HWY_INLINE` to the 5 namespace entry functions, and simplify `MAKE_*` to `extern \"C\" HWY_ATTR ...` without redundant local `extern \"C\"` forward declarations (relying on `config/av1_rtcd.h`, matching `av1_quantize_hwy.h`).",
+      "isAi": true,
+      "revId": "107a96c8596adfaf22b15529de9a41a81f8cae4b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2be4838f_60dd9899",
+        "filename": "test/encodetxb_test.cc",
+        "patchSetId": 10
+      },
+      "lineNbr": 239,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T16:26:44Z",
+      "side": 1,
+      "message": "`rnd.Rand16Signed()` with `ACMRandom::DeterministicSeed()` generates `0 / 567` values in `(-127, 127)` (and only `4 / 1024` overall), so 100% of lanes clamp to `127` (`INT8_MAX`) for all 17 `TX_SIZE`s with `width * height \u003c\u003d 512`—leaving lane-permutation (`kPermIdx16`) and row-ordering bugs undetected. Please also test inputs in `[-128, 128]` (e.g., an additional pass with `rnd(257) - 128`) so distinct non-saturated lane values are verified across all block sizes.",
+      "isAi": true,
+      "revId": "107a96c8596adfaf22b15529de9a41a81f8cae4b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
