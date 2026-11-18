@@ -1,0 +1,76 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9cd939e3_8ae6d33b",
+        "filename": "av1/common/reconintra.c",
+        "patchSetId": 18
+      },
+      "lineNbr": 1366,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:44Z",
+      "side": 1,
+      "message": "Unlike the `txwpx \u003d\u003d 4` and `txwpx \u003d\u003d 8` branches, `txwpx \u003d\u003d 16` copies directly from `above_ref` inside the loop; without `restrict`, both Clang and GCC reload `above_ref` from memory before every row store due to potential aliasing with `dst`. Copying `above_ref` once into a local `uint8_t v[16]` before the loop (with `assert(txwpx \u003d\u003d 16);`) keeps the row in a register across all iterations.",
+      "isAi": true,
+      "revId": "65453132f08ded66128ecde827265f2bce5471f9",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "881bdbfd_a87981c9",
+        "filename": "av1/common/reconintra.c",
+        "patchSetId": 18
+      },
+      "lineNbr": 1379,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:44Z",
+      "side": 1,
+      "message": "Calling `fill_intra_edge_lbd(..., txwpx)` inside the per-row loop leaves dead `32/64/128/else` branches and per-row width checks in Clang `-O3` codegen. Specializing `txwpx \u003d\u003d 4`, `txwpx \u003d\u003d 8`, and `else` (`assert(txwpx \u003d\u003d 16);`) outside the loop—matching `v_pred_direct_lbd`—avoids both the per-row branching and dead code bloat.",
+      "isAi": true,
+      "revId": "65453132f08ded66128ecde827265f2bce5471f9",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "6c146c9d_e069500d",
+        "filename": "av1/common/reconintra.c",
+        "patchSetId": 18
+      },
+      "lineNbr": 1925,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:44Z",
+      "side": 1,
+      "message": "Removing `dc_pred` unconditionally routes all 8-bit `DC_PRED` sizes (up to 64x64) to scalar C `predict_dc_block_lbd_c`, dropping existing NEON/LSX/MSA/VSX SIMD for all 19 TX sizes on non-x86 targets as well as 256-bit AVX2 predictors for `32x*`/`64x*` on x86-64 (even with SSE2-only follow-up CL 220841). Please keep the RTCD `dc_pred` path for `txwpx \u003e\u003d 32` (matching `V_PRED`/`H_PRED`) or gate the bypass so non-x86 and wide AVX2 DC prediction don\u0027t regress.",
+      "isAi": true,
+      "revId": "65453132f08ded66128ecde827265f2bce5471f9",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "0968db9c_86483ac7",
+        "filename": "av1/common/reconintra.h",
+        "patchSetId": 18
+      },
+      "lineNbr": 217,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T22:56:44Z",
+      "side": 1,
+      "message": "Specializing `txwpx \u003d\u003d 16`, `txwpx \u003d\u003d 32`, and `else` (`assert(txwpx \u003d\u003d 64)`) with compile-time-constant `memset(dst, val, 16/32/64)` lengths (matching the original `fill_block_lbd`) lets Clang and GCC emit inline vector stores per row. With runtime `txwpx`, both x86-64 (Clang/GCC) and AArch64 GCC emit an external `call memset@PLT` on every row for 16-, 32-, and 64-wide blocks.",
+      "isAi": true,
+      "revId": "65453132f08ded66128ecde827265f2bce5471f9",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
