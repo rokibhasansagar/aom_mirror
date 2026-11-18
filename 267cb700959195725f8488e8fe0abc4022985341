@@ -1,0 +1,55 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "12b89434_2c72c0f7",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:14Z",
+      "side": 1,
+      "message": "Please document in `aom/aom.h` that `AV1_SET_REFERENCE` now requires the image to match the 8-aligned frame size and that `AV1_COPY_REFERENCE` no longer fills the border.",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "dee0c7c5_8c0dcd5b",
+        "filename": "av1/decoder/decoder.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 274,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:14Z",
+      "side": 1,
+      "message": "`AV1_COPY_NEW_FRAME_IMAGE` has the same issue: `av1_copy_new_frame_dec()` and the encoder\u0027s copy still extend the border of the caller\u0027s image, and `equal_dimensions_and_border()` trusts the border that `image2yuvconfig()` guesses from the stride (e.g., `aom_img_alloc_with_border(I420, 64, 64, 32, 8, 49)` yields stride 192 and guessed border 64, writing past the image in `extend_plane`). Please fix that here or in a follow-up, and update the commit message.",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "cc8d210e_b0e38c51",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 2
+      },
+      "lineNbr": 3282,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:14Z",
+      "side": 1,
+      "message": "Consider adding a decoder test for the border case (`aom_img_alloc_with_border(..., 32, 1, 1)`) that also verifies the copied pixels.",
+      "revId": "267cb700959195725f8488e8fe0abc4022985341",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
