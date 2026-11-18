@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "88866609_e6412122",
+        "filename": "av1/encoder/firstpass.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 827,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-18T19:53:12Z",
+      "side": 1,
+      "message": "Besides the stride fix, `av1_setup_pre_planes()` also resets `pre[0].buf0`, which changes the output of normal 1-pass (with lag) and 2-pass encodes (on `main`, the first pass builds its LAST reconstruction from the golden/last2 buffer from frame 2 on). Please move that change into its own CL with BD-rate and speed numbers so this fix stays bit-exact for normal encodes.",
+      "revId": "3cb899d787829039132b6bfbfe37c1aafba8ded2",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
