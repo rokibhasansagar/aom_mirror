@@ -16,6 +16,24 @@
       "message": "`{}` should be enough in C++",
       "revId": "c1245f9113a28e6cdbb96258003fcfa9094d74db",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b9d97b65_0839b199",
+        "filename": "test/comp_mask_pred_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 146,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-18T15:17:10Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "50f889a0_a9bb0552",
+      "revId": "c1245f9113a28e6cdbb96258003fcfa9094d74db",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
