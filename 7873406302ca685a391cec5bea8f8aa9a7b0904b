@@ -1,0 +1,165 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c356e42d_b877f07a",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 5
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "Nice improvements! Curious that which optimization brings VMAF gain?",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "cb96886f_47972756",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 2505,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "Interesting. Does is_static_sc_kf_group discovers SC detection that isn\u0027t covered by second pass SC detection? Looks like is_static_sc_kf_group is mostly determined by motion vectors. How does this related to SC?",
+      "fixSuggestions": [
+        {
+          "fixId": "20e3a8cd_0809d190",
+          "description": "prompt_to_edit API",
+          "replacements": [
+            {
+              "path": "av1/encoder/encoder.c",
+              "range": {
+                "startLine": 2503,
+                "startChar": 0,
+                "endLine": 2511,
+                "endChar": 0
+              },
+              "replacement": ""
+            }
+          ]
+        }
+      ],
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "1683de1d_30c0b831",
+        "filename": "av1/encoder/motion_search_facade.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 1108,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "Define a speed feature for this?",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "642a782a_65e8d95d",
+        "filename": "av1/encoder/partition_strategy.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 583,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "same here.",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "41cb7a2c_a867fd4a",
+        "filename": "av1/encoder/rdopt.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 3251,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "There is a call to prune_modes_based_on_tpl_stats after this. Could these 2 calls be combined so that the logic is clear and simple?",
+      "range": {
+        "startLine": 3251,
+        "startChar": 10,
+        "endLine": 3251,
+        "endChar": 40
+      },
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "7186c58c_e818b24e",
+        "filename": "av1/encoder/speed_features.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 929,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "low_q and !boosted seem opposite? Do you know why this helps?",
+      "fixSuggestions": [
+        {
+          "fixId": "9ec5e751_37744b15",
+          "description": "prompt_to_edit API",
+          "replacements": [
+            {
+              "path": "av1/encoder/speed_features.c",
+              "range": {
+                "startLine": 929,
+                "startChar": 0,
+                "endLine": 930,
+                "endChar": 0
+              },
+              "replacement": "        !boosted ? 2 : 1;\n"
+            }
+          ]
+        }
+      ],
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "d7db95ad_d4085519",
+        "filename": "av1/encoder/tpl_model.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 2199,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T20:35:14Z",
+      "side": 1,
+      "message": "find_fractional_mv_step is defined in speedfeatures.c for regular motion search or tpl motion search (you can add more if needed). Is it possible to move the speed related define to speedfeatures.c for better readability? Same apply to temporal filter file.",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
