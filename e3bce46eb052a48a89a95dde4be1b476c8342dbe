@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "053f7743_637c4bb6",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 2
+      },
+      "lineNbr": 19,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-18T05:14:01Z",
+      "side": 1,
+      "message": "This redirects to some unrelated bug.",
+      "revId": "e3bce46eb052a48a89a95dde4be1b476c8342dbe",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e1d0a21a_f652c592",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-18T05:14:01Z",
+      "side": 1,
+      "message": "Jerome, a better policy for reviews will be to add me only after something becomes blocked. The team should try to be self-sufficient.",
+      "revId": "e3bce46eb052a48a89a95dde4be1b476c8342dbe",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
