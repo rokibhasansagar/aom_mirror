@@ -16,6 +16,23 @@
       "message": "This CL, tunes the sf \u0027skip_intra_in_interframe\u0027 for cpu 1 such that it is set to 2 except for the non-boosted frames for resolution \u003e\u003d 1080p.\n\nThis CL also cleans up the redundant setting of this sf in `set_good_speed_features_framesize_independent()` and moves the setting across speed presets to `set_good_speed_feature_framesize_dependent()`. \n\nThis change impacts cpu 1 and is bit-exact for all other speed presets. The results for different resolutions for cpu 1 are as follows:\n\n```\n                Encoder Instruction                  BD-Rate Loss(%)\ncpu   Resolution  Count Redn(%)      avg.psnr    ssim     vmaf   vmaf_neg  uvq_1p5  \n 1       LOWRES2    1.857             0.0187    0.0396  -0.1062  -0.0406    3.8216  \n 1       MIDRES2    1.487            -0.0231   -0.0149   0.0227   0.0256   -0.3669  \n 1    SHORTS608P    2.206             0.0214    0.0797   0.0858   0.0573   -0.5285  \n 1    SHORTS720P    2.093             0.0280    0.0609   0.0152   0.0261    0.3228  \n 1   SHORTS1080P    1.441             0.0215    0.0442   0.0454   0.0255    1.1119  \n 1        HDRES2    1.944             0.0339    0.0220   0.0113  -0.0031    0.1648  \n 1       Average    1.845             0.0174    0.0407   0.0157   0.0171    0.7132\n```\n\nThe instruction count reduction specified has been measured using command:\n`$ perf stat -e instructions:u ./aomenc …`\n\nPlease review.",
       "revId": "e07adbb1a401021ba31e80da3ebdc23023751798",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "0054711f_1d291d4c",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 3
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-18T17:35:31Z",
+      "side": 1,
+      "message": "Good speedup and nice tradeoff!",
+      "revId": "e07adbb1a401021ba31e80da3ebdc23023751798",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
