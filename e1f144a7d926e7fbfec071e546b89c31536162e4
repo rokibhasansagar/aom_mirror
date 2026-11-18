@@ -21,6 +21,24 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "a8f7110d_5f139f3f",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3020,
+      "author": {
+        "id": 4644463
+      },
+      "writtenOn": "2026-11-18T08:56:21Z",
+      "side": 1,
+      "message": "This required tweaking the tests from .80 to .79. Should work but CI might disagree/flake.\n\nlibvpx has the same issue apparently - amazing how one can port, find an issue and then the old code needs a fix too! (in addition to a 1080p perf fix)",
+      "parentUuid": "6ebf0dad_a87ca64b",
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "c9c893d0_558b0274",
         "filename": "av1/encoder/encoder.c",
         "patchSetId": 4
@@ -33,6 +51,24 @@
       "side": 1,
       "message": "`AV1/MetadataMultilayerEncodeTest.Test/0` fails with this change because OBU metadata (`cpi-\u003esource-\u003emetadata`) is lost on both SL0 and SL1:\n- In `scale_twostage()`, `unscaled-\u003emetadata` is never copied to `half`, so `av1_realloc_and_scale_if_required(cm, half, scaled, ...)` sees `half-\u003emetadata \u003d\u003d NULL` and drops metadata on SL0.\n- In `scale_source()`, returning `\u0026svc-\u003esource_half` on SL1 also has `metadata \u003d\u003d NULL`, and doesn\u0027t pick up per-layer metadata (`AOM_MIF_ANY_FRAME_LAYER_SPECIFIC`) from SL1\u0027s `unscaled` frame.\n\nPlease sync `metadata` from the current layer\u0027s `unscaled` onto `scaled` (in `scale_twostage`) and onto `\u0026svc-\u003esource_half` (when reused in `scale_source`), calling `aom_remove_metadata_from_frame_buffer()` first when `unscaled-\u003emetadata \u003d\u003d NULL` so stale metadata doesn\u0027t persist across superframes.",
       "isAi": true,
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "8f508613_a8e00ab2",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3025,
+      "author": {
+        "id": 4644463
+      },
+      "writtenOn": "2026-11-18T08:56:21Z",
+      "side": 1,
+      "message": "Done, a classic case where more realistic test data would have caught it upfront.",
+      "parentUuid": "c9c893d0_558b0274",
       "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -51,6 +87,24 @@
       "side": 1,
       "message": "Nit: When WebRTC\u0027s `EncoderSpeedController` probes SL1 with `AOM_EFLAG_FREEZE_INTERNAL_STATE` (`cpi-\u003eppi-\u003eb_freeze_internal_state`) and internal denoising is off (`cpi-\u003eoxcf.noise_sensitivity \u003d\u003d 0`), clearing `svc-\u003esource_half_valid \u003d 0` during the frozen probe forces the subsequent real SL1 encode to re-scale 2:1 from scratch. Guarding `svc-\u003esource_half_valid \u003d 0` on `!(cpi-\u003eppi-\u003eb_freeze_internal_state \u0026\u0026 cpi-\u003eoxcf.noise_sensitivity \u003d\u003d 0)` would preserve the cache hit for the real encode.",
       "isAi": true,
+      "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "a68c9981_50b03ea7",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 3044,
+      "author": {
+        "id": 4644463
+      },
+      "writtenOn": "2026-11-18T08:56:21Z",
+      "side": 1,
+      "message": "Done. I updated FreezeInternalStateSVC which at least covers the behavior. Can update it to match the WebRTC calling pattern too but that might be better as a separate test.",
+      "parentUuid": "2ad4de87_4673d420",
       "revId": "e1f144a7d926e7fbfec071e546b89c31536162e4",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
