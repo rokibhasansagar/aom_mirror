@@ -270,9 +270,24 @@ static inline int av1_is_fullmv_in_range(const FullMvLimits *mv_limits,
   return (mv.col >= mv_limits->col_min) && (mv.col <= mv_limits->col_max) &&
          (mv.row >= mv_limits->row_min) && (mv.row <= mv_limits->row_max);
 }
+
 // =============================================================================
 //  Subpixel Motion Search
 // =============================================================================
+enum {
+  // Default sub-pel search used in TPL, temporal filter, and non-RD pickmode.
+  SUBPEL_SEARCH_DEFAULT,
+  // Sub-pel search in single motion search.
+  SUBPEL_SEARCH_SINGLE,
+  // Sub-pel search in joint motion search and
+  // compound single motion search.
+  SUBPEL_SEARCH_COMPOUND,
+  // Sub-pel search in simple motion search of partition decision.
+  SUBPEL_SEARCH_SMS,
+  // All sub-pel search cases.
+  SUBPEL_SEARCH_CASES
+} UENUM1BYTE(SUBPEL_SEARCH_CASE);
+
 enum {
   EIGHTH_PEL,
   QUARTER_PEL,
@@ -308,7 +323,8 @@ typedef struct {
 void av1_make_default_subpel_ms_params(SUBPEL_MOTION_SEARCH_PARAMS *ms_params,
                                        const struct AV1_COMP *cpi,
                                        const MACROBLOCK *x, BLOCK_SIZE bsize,
-                                       const MV *ref_mv, const int *cost_list);
+                                       const MV *ref_mv, const int *cost_list,
+                                       SUBPEL_SEARCH_CASE search_case);
 
 typedef int(fractional_mv_step_fp)(MACROBLOCKD *xd, const AV1_COMMON *const cm,
                                    const SUBPEL_MOTION_SEARCH_PARAMS *ms_params,
