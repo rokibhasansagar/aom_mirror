@@ -18,6 +18,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "2d3e22b9_d56dd88a",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 5
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "It is mainly from adjusting trellis rdmult to favour chroma.",
+      "parentUuid": "c356e42d_b877f07a",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "cb96886f_47972756",
@@ -55,6 +73,24 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "76b012f2_909cff9c",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 2505,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "The default estimate_screen_content() misses static screen contents/slides with anti-aliased text or gradients type of contents. is_static_sc_kf_group is not motion-only, it also requires spatial flatness by checking mean_intra_skip, which separates flat screen content from static camera captured content with sensor noise. This condition is actually pretty tight, that only affects some corner-case ugc clips without impacting other natural contents.",
+      "parentUuid": "cb96886f_47972756",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "1683de1d_30c0b831",
         "filename": "av1/encoder/motion_search_facade.c",
         "patchSetId": 5
@@ -66,6 +102,24 @@
       "writtenOn": "2026-11-18T20:35:14Z",
       "side": 1,
       "message": "Define a speed feature for this?",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "fad931e2_cb1ba660",
+        "filename": "av1/encoder/motion_search_facade.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 1108,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "1683de1d_30c0b831",
       "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -87,6 +141,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "9b668a52_5f237e92",
+        "filename": "av1/encoder/partition_strategy.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 583,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "642a782a_65e8d95d",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "41cb7a2c_a867fd4a",
@@ -100,6 +172,30 @@
       "writtenOn": "2026-11-18T20:35:14Z",
       "side": 1,
       "message": "There is a call to prune_modes_based_on_tpl_stats after this. Could these 2 calls be combined so that the logic is clear and simple?",
+      "range": {
+        "startLine": 3251,
+        "startChar": 10,
+        "endLine": 3251,
+        "endChar": 40
+      },
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e3dac2ff_7a983fb2",
+        "filename": "av1/encoder/rdopt.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 3251,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "41cb7a2c_a867fd4a",
       "range": {
         "startLine": 3251,
         "startChar": 10,
@@ -147,6 +243,24 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "fc7187bc_d9cdba58",
+        "filename": "av1/encoder/speed_features.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 929,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "Because at low QP, blocks have many more non-zero coefficients, and pruning more aggressively on non-boosted frames gives large speedups with minimal quality impact while keeping boosted frames and higher-QP encodes conservative.",
+      "parentUuid": "7186c58c_e818b24e",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "d7db95ad_d4085519",
         "filename": "av1/encoder/tpl_model.c",
         "patchSetId": 5
@@ -158,6 +272,24 @@
       "writtenOn": "2026-11-18T20:35:14Z",
       "side": 1,
       "message": "find_fractional_mv_step is defined in speedfeatures.c for regular motion search or tpl motion search (you can add more if needed). Is it possible to move the speed related define to speedfeatures.c for better readability? Same apply to temporal filter file.",
+      "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "bb1866ec_76bd108a",
+        "filename": "av1/encoder/tpl_model.c",
+        "patchSetId": 5
+      },
+      "lineNbr": 2199,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-19T15:26:40Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "d7db95ad_d4085519",
       "revId": "7873406302ca685a391cec5bea8f8aa9a7b0904b",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
