@@ -3146,7 +3146,19 @@ void av1_set_rtc_reference_structure_one_layer(AV1_COMP *cpi, int gf_update) {
     if (cpi->sf.rt_sf.ref_frame_comp_nonrd[1])
       ext_flags->ref_frame_flags ^= AOM_LAST2_FLAG;
   }
-  const int sh = 6;
+  // The older LAST slots feed ALTREF, compound prediction and, with order
+  // hints, projected motion. Screen content turns ALTREF and compound off at
+  // every speed, so one slot is enough there and a new frame mostly gets the
+  // buffer of the frame before LAST, which leaves inactive superblocks little
+  // to copy. Decide only on key frames, which refresh every slot, so LAST
+  // never moves to a stale slot.
+  if (cpi->ppi->gf_group.frame_type[cpi->gf_frame_index] == KEY_FRAME) {
+    rtc_ref->one_last_slot = cpi->oxcf.tune_cfg.content == AOM_CONTENT_SCREEN &&
+                             !cpi->sf.rt_sf.use_nonrd_altref_frame &&
+                             !cpi->sf.rt_sf.use_comp_ref_nonrd &&
+                             !cm->seq_params->order_hint_info.enable_order_hint;
+  }
+  const int sh = rtc_ref->one_last_slot ? 1 : 6;
   // Moving index slot for last: 0 - (sh - 1).
   if (frame_number > 1) last_idx = ((frame_number - 1) % sh);
   // Moving index for refresh of last: one ahead for next frame.
@@ -3167,6 +3179,12 @@ void av1_set_rtc_reference_structure_one_layer(AV1_COMP *cpi, int gf_update) {
   }
   rtc_ref->ref_idx[3] = gld_idx;      // GOLDEN
   rtc_ref->ref_idx[6] = alt_ref_idx;  // ALT_REF
+  if (sh == 1) {
+    // Keep LAST2 and ALTREF off the LAST slot, so LAST stays the primary
+    // reference.
+    rtc_ref->ref_idx[1] = gld_idx;
+    rtc_ref->ref_idx[6] = gld_idx;
+  }
   // Refresh this slot, which will become LAST on next frame.
   rtc_ref->refresh[last_idx_refresh] = 1;
   // Update GOLDEN on period for fixed slot case.

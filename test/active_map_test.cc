@@ -514,7 +514,19 @@ class InactiveAreaTest
       encoder->Control(AV1E_SET_AQ_MODE, aq_mode_);
       encoder->Control(AV1E_SET_TUNE_CONTENT, content_);
       encoder->Control(AV1E_SET_ROW_MT, cfg_.g_threads > 1);
+      if (content_change_) encoder->Control(AV1E_SET_ENABLE_ORDER_HINT, 0);
       return;
+    }
+    if (content_change_) {
+      frame_flags_ = frame == kContentKeyFrame ? AOM_EFLAG_FORCE_KF : 0;
+      if (frame % kContentChangeInterval == 0) {
+        const int other_content = content_ == AOM_CONTENT_SCREEN
+                                      ? AOM_CONTENT_DEFAULT
+                                      : AOM_CONTENT_SCREEN;
+        const bool use_other = (frame / kContentChangeInterval) % 2 == 1;
+        encoder->Control(AV1E_SET_TUNE_CONTENT,
+                         use_other ? other_content : content_);
+      }
     }
     if (resize_ && frame == kResizeFrame) {
       aom_scaling_mode_t mode = { AOME_ONETWO, AOME_ONETWO };
@@ -562,7 +574,9 @@ class InactiveAreaTest
     // Only check that the encoder and decoder match.
     if (resize_) return;
     const int frame = static_cast<int>(pts);
-    if (frame > 0 && !skip_ref_golden_) {
+    // A key frame codes the inactive area again.
+    const bool key_frame = content_change_ && frame == kContentKeyFrame;
+    if (frame > 0 && !skip_ref_golden_ && !key_frame) {
       uint8_t map[kMapRows * kMapCols];
       BuildMap(frame, map);
       std::vector<uint8_t> near_active(kSrcWidth * kSrcHeight, 0);
@@ -629,9 +643,14 @@ class InactiveAreaTest
     ASSERT_NO_FATAL_FAILURE(RunLoop(&video));
   }
 
+  static constexpr int kContentChangeInterval = 10;
+  // Inside a stretch with the other content type.
+  static constexpr int kContentKeyFrame = 15;
+
   int cpu_used_;
   int aq_mode_;
   int content_;
+  bool content_change_ = false;
   bool use_roi_ = false;
   bool skip_ref_golden_ = false;
   bool map_once_ = false;
@@ -658,6 +677,15 @@ TEST_P(InactiveAreaTest, ActiveMapSetOnceResize) {
 // A new bitrate set with aom_codec_enc_config_set() keeps the map.
 TEST_P(InactiveAreaTest, ActiveMapSetOnceConfigChange) {
   DoTest(false, false, true, false, true);
+}
+
+// Switches between screen and camera content every few frames without order
+// hints, with a key frame in between, so the encoder may change which
+// reference slots it keeps. The inactive area must still show the previous
+// frame.
+TEST_P(InactiveAreaTest, ActiveMapContentChange) {
+  content_change_ = true;
+  DoTest(false);
 }
 
 AV1_INSTANTIATE_TEST_SUITE(
