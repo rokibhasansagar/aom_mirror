@@ -830,6 +830,86 @@ TEST(EncodeAPI, NonrdPickModeLargeFullPixelVariance) {
 TEST(EncodeAPI, NonrdPickModeLargeTxSizeVariance) {
   EncodeInvertedBinaryNoise(AOM_BITS_10, 128, AOM_SUPERBLOCK_SIZE_128X128);
 }
+
+#if CONFIG_AV1_DECODER
+// A flat 10 bit change whose 16x16 Hadamard DC does not fit in 16 bits must
+// still be coded by the nonrd mode search instead of being skipped.
+TEST(EncodeAPI, NonrdPickModeLargeHighbdResidual) {
+  constexpr int kSize = 128;
+  constexpr int kBlockSize = 64;
+  constexpr int kBackground = 64;
+  constexpr int kForeground = 400;
+  aom_codec_iface_t *iface = aom_codec_av1_cx();
+  aom_codec_enc_cfg_t cfg;
+  ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_REALTIME),
+            AOM_CODEC_OK);
+  cfg.g_w = kSize;
+  cfg.g_h = kSize;
+  cfg.g_bit_depth = AOM_BITS_10;
+  cfg.g_input_bit_depth = 10;
+  cfg.g_lag_in_frames = 0;
+  cfg.g_threads = 1;
+  cfg.rc_min_quantizer = 20;
+  cfg.rc_max_quantizer = 20;
+
+  aom_codec_ctx_t enc;
+  ASSERT_EQ(aom_codec_enc_init(&enc, iface, &cfg, AOM_CODEC_USE_HIGHBITDEPTH),
+            AOM_CODEC_OK);
+  ASSERT_EQ(aom_codec_control(&enc, AOME_SET_CPUUSED, 10), AOM_CODEC_OK);
+  aom_codec_ctx_t dec;
+  ASSERT_EQ(aom_codec_dec_init(&dec, aom_codec_av1_dx(), nullptr, 0),
+            AOM_CODEC_OK);
+
+  aom_image_t *img =
+      aom_img_alloc(nullptr, AOM_IMG_FMT_I42016, kSize, kSize, 1);
+  ASSERT_NE(img, nullptr);
+  for (int r = 0; r < kSize; ++r) {
+    Memset16(img->planes[0] + r * img->stride[0], kBackground, kSize);
+  }
+  for (int plane = 1; plane < 3; ++plane) {
+    for (int r = 0; r < kSize / 2; ++r) {
+      Memset16(img->planes[plane] + r * img->stride[plane], 512, kSize / 2);
+    }
+  }
+
+  for (int frame = 0; frame < 3; ++frame) {
+    if (frame == 1) {
+      for (int r = 0; r < kBlockSize; ++r) {
+        Memset16(img->planes[0] + r * img->stride[0], kForeground, kBlockSize);
+      }
+    }
+    ASSERT_EQ(aom_codec_encode(&enc, img, frame, 1, 0), AOM_CODEC_OK);
+    aom_codec_iter_t iter = nullptr;
+    while (const aom_codec_cx_pkt_t *pkt = aom_codec_get_cx_data(&enc, &iter)) {
+      if (pkt->kind != AOM_CODEC_CX_FRAME_PKT) continue;
+      ASSERT_EQ(aom_codec_decode(
+                    &dec, static_cast<const uint8_t *>(pkt->data.frame.buf),
+                    pkt->data.frame.sz, nullptr),
+                AOM_CODEC_OK);
+      aom_codec_iter_t dec_iter = nullptr;
+      const aom_image_t *decoded = aom_codec_get_frame(&dec, &dec_iter);
+      ASSERT_NE(decoded, nullptr);
+      ASSERT_EQ(decoded->fmt, AOM_IMG_FMT_I42016);
+      int64_t sse = 0;
+      for (int r = 0; r < kBlockSize; ++r) {
+        const uint16_t *src = reinterpret_cast<const uint16_t *>(
+            img->planes[0] + r * img->stride[0]);
+        const uint16_t *out = reinterpret_cast<const uint16_t *>(
+            decoded->planes[0] + r * decoded->stride[0]);
+        for (int c = 0; c < kBlockSize; ++c) {
+          const int diff = src[c] - out[c];
+          sse += diff * diff;
+        }
+      }
+      EXPECT_LT(sse, kBlockSize * kBlockSize * 16) << "frame " << frame;
+    }
+  }
+
+  aom_img_free(img);
+  ASSERT_EQ(aom_codec_destroy(&dec), AOM_CODEC_OK);
+  ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
+}
+#endif  // CONFIG_AV1_DECODER
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 
 aom_image_t *CreateGrayImage(aom_img_fmt_t fmt, unsigned int w,

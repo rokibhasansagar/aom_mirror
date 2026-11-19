@@ -83,24 +83,27 @@ static inline void aom_process_hadamard_lp_8x16(MACROBLOCK *x,
   tran_low_t *const qcoeff = qcoeff_buf; \
   tran_low_t *const dqcoeff = dqcoeff_buf;
 
+// The highbd Hadamard kernels order their output differently on each
+// platform, so count the nonzero coefficients instead of using the eob.
 static AOM_FORCE_INLINE void update_yrd_loop_vars_hbd(
-    MACROBLOCK *x, int *skippable, int step, int ncoeffs,
-    tran_low_t *const coeff, tran_low_t *const qcoeff,
-    tran_low_t *const dqcoeff, RD_STATS *this_rdc, int *eob_cost,
-    int tx_blk_id) {
+    MACROBLOCK *x, int *skippable, int step, int eob, tran_low_t *const coeff,
+    tran_low_t *const qcoeff, tran_low_t *const dqcoeff, RD_STATS *this_rdc,
+    int *eob_cost, int tx_blk_id) {
   const MACROBLOCKD *xd = &x->e_mbd;
+  const int num_coeffs = step << 4;
+  int ncoeffs = 0;
+  if (eob > 0) {
+    for (int i = 0; i < num_coeffs; ++i) ncoeffs += (qcoeff[i] != 0);
+  }
   const int is_txfm_skip = (ncoeffs == 0);
   *skippable &= is_txfm_skip;
   x->txfm_search_info.blk_skip[tx_blk_id] = is_txfm_skip;
   *eob_cost += get_msb(ncoeffs + 1);
 
   int64_t dummy;
-  if (ncoeffs == 1)
-    this_rdc->rate += (int)abs(qcoeff[0]);
-  else if (ncoeffs > 1)
-    this_rdc->rate += aom_satd(qcoeff, step << 4);
+  if (ncoeffs > 0) this_rdc->rate += aom_satd(qcoeff, num_coeffs);
   this_rdc->dist +=
-      av1_highbd_block_error(coeff, dqcoeff, step << 4, &dummy, xd->bd) >> 2;
+      av1_highbd_block_error(coeff, dqcoeff, num_coeffs, &dummy, xd->bd) >> 2;
 }
 #endif
 
@@ -201,15 +204,11 @@ void av1_block_yrd(MACROBLOCK *x, RD_STATS *this_rdc, int *skippable,
 #if CONFIG_AV1_HIGHBITDEPTH
         case TX_16X16:
           if (use_hbd) {
-            aom_hadamard_16x16(src_diff, diff_stride, coeff);
-            av1_quantize_fp(coeff, 16 * 16, p->zbin_QTX, p->round_fp_QTX,
-                            p->quant_fp_QTX, p->quant_shift_QTX, qcoeff,
-                            dqcoeff, p->dequant_QTX, eob,
-                            // default_scan_fp_16x16_transpose and
-                            // av1_default_iscan_fp_16x16_transpose have to be
-                            // used together.
-                            default_scan_fp_16x16_transpose,
-                            av1_default_iscan_fp_16x16_transpose);
+            aom_highbd_hadamard_16x16(src_diff, diff_stride, coeff);
+            av1_highbd_quantize_fp(coeff, 16 * 16, p->zbin_QTX, p->round_fp_QTX,
+                                   p->quant_fp_QTX, p->quant_shift_QTX, qcoeff,
+                                   dqcoeff, p->dequant_QTX, eob,
+                                   scan_order->scan, scan_order->iscan, 0);
           } else {
             aom_hadamard_lp_16x16(src_diff, diff_stride, low_coeff);
             av1_quantize_lp(low_coeff, 16 * 16, p->round_fp_QTX,
@@ -224,11 +223,11 @@ void av1_block_yrd(MACROBLOCK *x, RD_STATS *this_rdc, int *skippable,
           break;
         case TX_8X8:
           if (use_hbd) {
-            aom_hadamard_8x8(src_diff, diff_stride, coeff);
-            av1_quantize_fp(
-                coeff, 8 * 8, p->zbin_QTX, p->round_fp_QTX, p->quant_fp_QTX,
-                p->quant_shift_QTX, qcoeff, dqcoeff, p->dequant_QTX, eob,
-                default_scan_8x8_transpose, av1_default_iscan_8x8_transpose);
+            aom_highbd_hadamard_8x8(src_diff, diff_stride, coeff);
+            av1_highbd_quantize_fp(coeff, 8 * 8, p->zbin_QTX, p->round_fp_QTX,
+                                   p->quant_fp_QTX, p->quant_shift_QTX, qcoeff,
+                                   dqcoeff, p->dequant_QTX, eob,
+                                   scan_order->scan, scan_order->iscan, 0);
           } else {
             if (is_tx_8x8_dual_applicable) {
               // The coeffs are pre-computed for the whole block, so re-assign
@@ -248,15 +247,14 @@ void av1_block_yrd(MACROBLOCK *x, RD_STATS *this_rdc, int *skippable,
           break;
         default:
           assert(tx_size == TX_4X4);
-          // In tx_size=4x4 case, aom_fdct4x4 and aom_fdct4x4_lp generate
-          // normal coefficients order, so we don't need to change the scan
-          // order here.
+          // av1_fwd_txfm2d_4x4 and aom_fdct4x4_lp keep the normal coefficient
+          // order, so the scan order needs no change here.
           if (use_hbd) {
-            aom_fdct4x4(src_diff, coeff, diff_stride);
-            av1_quantize_fp(coeff, 4 * 4, p->zbin_QTX, p->round_fp_QTX,
-                            p->quant_fp_QTX, p->quant_shift_QTX, qcoeff,
-                            dqcoeff, p->dequant_QTX, eob, scan_order->scan,
-                            scan_order->iscan);
+            av1_fwd_txfm2d_4x4(src_diff, coeff, diff_stride, DCT_DCT, xd->bd);
+            av1_highbd_quantize_fp(coeff, 4 * 4, p->zbin_QTX, p->round_fp_QTX,
+                                   p->quant_fp_QTX, p->quant_shift_QTX, qcoeff,
+                                   dqcoeff, p->dequant_QTX, eob,
+                                   scan_order->scan, scan_order->iscan, 0);
           } else {
             aom_fdct4x4_lp(src_diff, low_coeff, diff_stride);
             av1_quantize_lp(low_coeff, 4 * 4, p->round_fp_QTX, p->quant_fp_QTX,
