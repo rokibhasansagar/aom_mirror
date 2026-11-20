@@ -16,6 +16,24 @@
       "message": "So, `static_assert`?",
       "revId": "4f766f3bbc02484e6a28f7ce7a5eee9c36716f0e",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "261dbfed_630a4659",
+        "filename": "av1/encoder/arm/intra_mode_search_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 22,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-20T21:17:46Z",
+      "side": 1,
+      "message": "Done. Looking closer, this struct-layout check (along with `#include \u003cstddef.h\u003e`) was left over from an earlier draft before `store_grad_info_8()` and `store_flat_grad_info_8()` switched to assigning `dst[k].abs_dx_abs_dy_sum` and `dst[k].hist_bin_idx` by member name, so nothing in this file relies on `PixelLevelGradientInfo`\u0027s size or field offsets anymore. Removed the unused `typedef` check and `#include \u003cstddef.h\u003e`.",
+      "parentUuid": "1ce802b6_a775eb5f",
+      "revId": "4f766f3bbc02484e6a28f7ce7a5eee9c36716f0e",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
