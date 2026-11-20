@@ -25,7 +25,8 @@ CYCLIC_REFRESH *av1_cyclic_refresh_alloc(int mi_rows, int mi_cols) {
   CYCLIC_REFRESH *const cr = aom_calloc(1, sizeof(*cr));
   if (cr == NULL) return NULL;
 
-  cr->map = aom_calloc(mi_rows * mi_cols, sizeof(*cr->map));
+  const size_t map_size = (size_t)mi_rows * mi_cols;
+  cr->map = aom_calloc(map_size, sizeof(*cr->map));
   cr->counter_encode_maxq_scene_change = 0;
   cr->percent_refresh_adjustment = 5;
   cr->rate_ratio_qdelta_adjustment = 0.25;
@@ -33,6 +34,7 @@ CYCLIC_REFRESH *av1_cyclic_refresh_alloc(int mi_rows, int mi_cols) {
     av1_cyclic_refresh_free(cr);
     return NULL;
   }
+  cr->map_size = map_size;
   return cr;
 }
 
@@ -304,6 +306,7 @@ static void cyclic_refresh_update_map(AV1_COMP *const cpi) {
   uint64_t thresh_sad = INT64_MAX;
   const int mi_rows = mi_params->mi_rows, mi_cols = mi_params->mi_cols;
   const int mi_stride = mi_cols;
+  assert(cr->map_size >= (size_t)mi_rows * mi_cols);
   // Don't set seg_map to 0 if active_maps is enabled. Active_maps will set
   // seg_map to either 7 or 0 (AM_SEGMENT_ID_INACTIVE/ACTIVE), and cyclic
   // refresh set below (segment 1 or 2) will only be set for ACTIVE blocks.
@@ -545,6 +548,7 @@ void av1_cyclic_refresh_update_parameters(AV1_COMP *const cpi) {
 static void cyclic_refresh_reset_resize(AV1_COMP *const cpi) {
   const AV1_COMMON *const cm = &cpi->common;
   CYCLIC_REFRESH *const cr = cpi->cyclic_refresh;
+  assert(cr->map_size >= (size_t)cm->mi_params.mi_rows * cm->mi_params.mi_cols);
   memset(cr->map, 0, cm->mi_params.mi_rows * cm->mi_params.mi_cols);
   cr->sb_index = 0;
   cr->last_sb_index = 0;
