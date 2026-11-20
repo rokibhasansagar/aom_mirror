@@ -5641,6 +5641,160 @@ TEST(EncodeAPI, VarBasedPart12BitVarianceOverflow) {
 }
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 
+// Reproduces b/588096335: non-reference frames at temporal_layer_id == 0
+// (via AV1E_SET_SVC_REF_FRAME_CONFIG or AOM_EFLAG_NO_UPD_*) must skip cyclic
+// refresh segmentation and avoid advancing the cyclic refresh cycle.
+TEST(EncodeAPI, CyclicRefreshSkippedOnNonReferenceFrames) {
+  constexpr unsigned int kWidth = 256;
+  constexpr unsigned int kHeight = 256;
+
+  auto init_encoder = [&](aom_codec_ctx_t *enc, unsigned int aq_mode) {
+    aom_codec_iface_t *const iface = aom_codec_av1_cx();
+    aom_codec_enc_cfg_t cfg;
+    ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_REALTIME),
+              AOM_CODEC_OK);
+    cfg.g_w = kWidth;
+    cfg.g_h = kHeight;
+    cfg.g_lag_in_frames = 0;
+    cfg.g_threads = 1;
+    cfg.rc_end_usage = AOM_Q;
+    cfg.rc_min_quantizer = 10;
+    cfg.rc_max_quantizer = 60;
+    cfg.use_fixed_qp_offsets = 2;
+    ASSERT_EQ(aom_codec_enc_init(enc, iface, &cfg, 0), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(enc, AOME_SET_CPUUSED, 10), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(enc, AOME_SET_CQ_LEVEL, 45), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(enc, AV1E_SET_ENABLE_ORDER_HINT, 0),
+              AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(enc, AV1E_SET_AQ_MODE, aq_mode), AOM_CODEC_OK);
+  };
+
+  struct EncodedFrame {
+    std::vector<uint8_t> bytes;
+    aom_codec_frame_flags_t flags = 0;
+  };
+
+  auto encode_frame = [](aom_codec_ctx_t *enc, aom_image_t *img,
+                         aom_codec_pts_t pts, aom_enc_frame_flags_t flags) {
+    EncodedFrame out;
+    EXPECT_EQ(aom_codec_encode(enc, img, pts, 1, flags), AOM_CODEC_OK);
+    aom_codec_iter_t iter = nullptr;
+    const aom_codec_cx_pkt_t *pkt = nullptr;
+    while ((pkt = aom_codec_get_cx_data(enc, &iter)) != nullptr) {
+      if (pkt->kind == AOM_CODEC_CX_FRAME_PKT) {
+        const uint8_t *const buf =
+            static_cast<const uint8_t *>(pkt->data.frame.buf);
+        out.bytes.insert(out.bytes.end(), buf, buf + pkt->data.frame.sz);
+        out.flags |= pkt->data.frame.flags;
+      }
+    }
+    return out;
+  };
+
+  aom_image_t *const img =
+      aom_img_alloc(nullptr, AOM_IMG_FMT_I420, kWidth, kHeight, 1);
+  ASSERT_NE(img, nullptr);
+  FillImageRandom(img);
+
+  // 1. AV1E_SET_SVC_REF_FRAME_CONFIG with no buffer slot refreshed.
+  {
+    aom_codec_ctx_t enc_aq3;
+    aom_codec_ctx_t enc_aq0;
+    ASSERT_NO_FATAL_FAILURE(init_encoder(&enc_aq3, 3));
+    ASSERT_NO_FATAL_FAILURE(init_encoder(&enc_aq0, 0));
+
+    aom_svc_ref_frame_config_t key_ref = {};
+    key_ref.refresh[0] = 1;
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq3, AV1E_SET_SVC_REF_FRAME_CONFIG, &key_ref),
+        AOM_CODEC_OK);
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq0, AV1E_SET_SVC_REF_FRAME_CONFIG, &key_ref),
+        AOM_CODEC_OK);
+    const EncodedFrame kf_aq3 =
+        encode_frame(&enc_aq3, img, 0, AOM_EFLAG_FORCE_KF);
+    const EncodedFrame kf_aq0 =
+        encode_frame(&enc_aq0, img, 0, AOM_EFLAG_FORCE_KF);
+    EXPECT_FALSE(kf_aq3.bytes.empty());
+    EXPECT_EQ(kf_aq3.bytes, kf_aq0.bytes);
+
+    // Non-reference delta frame pointing to slot 0 (no refresh[] entry set).
+    aom_svc_ref_frame_config_t nonref = {};
+    nonref.reference[0] = 1;
+    nonref.ref_idx[0] = 0;
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq3, AV1E_SET_SVC_REF_FRAME_CONFIG, &nonref),
+        AOM_CODEC_OK);
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq0, AV1E_SET_SVC_REF_FRAME_CONFIG, &nonref),
+        AOM_CODEC_OK);
+    const EncodedFrame nonref_aq3 = encode_frame(&enc_aq3, img, 1, 0);
+    const EncodedFrame nonref_aq0 = encode_frame(&enc_aq0, img, 1, 0);
+    EXPECT_NE(nonref_aq3.flags & AOM_FRAME_IS_DROPPABLE, 0u);
+    EXPECT_EQ(nonref_aq3.bytes, nonref_aq0.bytes);
+
+    // Stored reference delta frame: cyclic refresh should activate and spend
+    // extra bits relative to aq_mode=0 refreshing background blocks.
+    aom_svc_ref_frame_config_t ref_cfg = {};
+    ref_cfg.reference[0] = 1;
+    ref_cfg.ref_idx[0] = 0;
+    ref_cfg.refresh[0] = 1;
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq3, AV1E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
+        AOM_CODEC_OK);
+    ASSERT_EQ(
+        aom_codec_control(&enc_aq0, AV1E_SET_SVC_REF_FRAME_CONFIG, &ref_cfg),
+        AOM_CODEC_OK);
+    const EncodedFrame ref_aq3 = encode_frame(&enc_aq3, img, 2, 0);
+    const EncodedFrame ref_aq0 = encode_frame(&enc_aq0, img, 2, 0);
+    EXPECT_EQ(ref_aq3.flags & AOM_FRAME_IS_DROPPABLE, 0u);
+    EXPECT_GT(ref_aq3.bytes.size(), ref_aq0.bytes.size());
+
+    ASSERT_EQ(aom_codec_destroy(&enc_aq3), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_destroy(&enc_aq0), AOM_CODEC_OK);
+  }
+
+  // 2. AOM_EFLAG_NO_UPD_* flags inhibiting all reference slot updates (via
+  //    multi-layer spatial mode where internal single-layer ref config does
+  //    not overwrite ext_flags).
+  {
+    aom_codec_ctx_t enc_aq3;
+    aom_codec_ctx_t enc_aq0;
+    ASSERT_NO_FATAL_FAILURE(init_encoder(&enc_aq3, 3));
+    ASSERT_NO_FATAL_FAILURE(init_encoder(&enc_aq0, 0));
+    ASSERT_EQ(aom_codec_control(&enc_aq3, AOME_SET_NUMBER_SPATIAL_LAYERS, 2),
+              AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(&enc_aq0, AOME_SET_NUMBER_SPATIAL_LAYERS, 2),
+              AOM_CODEC_OK);
+
+    const EncodedFrame kf_aq3 =
+        encode_frame(&enc_aq3, img, 0, AOM_EFLAG_FORCE_KF);
+    const EncodedFrame kf_aq0 =
+        encode_frame(&enc_aq0, img, 0, AOM_EFLAG_FORCE_KF);
+    EXPECT_FALSE(kf_aq3.bytes.empty());
+    EXPECT_EQ(kf_aq3.bytes, kf_aq0.bytes);
+
+    const aom_enc_frame_flags_t no_upd_flags =
+        AOM_EFLAG_NO_UPD_LAST | AOM_EFLAG_NO_UPD_GF | AOM_EFLAG_NO_UPD_ARF;
+    const EncodedFrame nonref_aq3 =
+        encode_frame(&enc_aq3, img, 1, no_upd_flags);
+    const EncodedFrame nonref_aq0 =
+        encode_frame(&enc_aq0, img, 1, no_upd_flags);
+    EXPECT_NE(nonref_aq3.flags & AOM_FRAME_IS_DROPPABLE, 0u);
+    EXPECT_EQ(nonref_aq3.bytes, nonref_aq0.bytes);
+
+    const EncodedFrame ref_aq3 = encode_frame(&enc_aq3, img, 2, 0);
+    const EncodedFrame ref_aq0 = encode_frame(&enc_aq0, img, 2, 0);
+    EXPECT_EQ(ref_aq3.flags & AOM_FRAME_IS_DROPPABLE, 0u);
+    EXPECT_GT(ref_aq3.bytes.size(), ref_aq0.bytes.size());
+
+    ASSERT_EQ(aom_codec_destroy(&enc_aq3), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_destroy(&enc_aq0), AOM_CODEC_OK);
+  }
+
+  aom_img_free(img);
+}
+
 #if CONFIG_AV1_DECODER
 // Encodes a static screen in realtime mode, then fades a small flat area a
 // few levels per frame. Each frame changes less than one level per 64x64
