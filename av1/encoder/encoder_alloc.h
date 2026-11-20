@@ -105,6 +105,30 @@ static inline void alloc_mb_mode_info_buffers(AV1_COMP *const cpi) {
     alloc_context_buffers_ext(cm, &cpi->mbmi_ext_info);
 }
 
+static inline size_t get_cyclic_refresh_map_size(const AV1_COMP *cpi) {
+  const AV1_COMMON *const cm = &cpi->common;
+  const FrameDimensionCfg *const frm_dim_cfg = &cpi->oxcf.frm_dim_cfg;
+  int max_mi_cols =
+      AOMMAX(cm->mi_params.mi_cols, size_in_mi(frm_dim_cfg->width));
+  int max_mi_rows =
+      AOMMAX(cm->mi_params.mi_rows, size_in_mi(frm_dim_cfg->height));
+  if (cpi->data_alloc_width) {
+    max_mi_cols = AOMMAX(max_mi_cols, size_in_mi(cpi->data_alloc_width));
+  }
+  if (cpi->data_alloc_height) {
+    max_mi_rows = AOMMAX(max_mi_rows, size_in_mi(cpi->data_alloc_height));
+  }
+  if (frm_dim_cfg->forced_max_frame_width) {
+    max_mi_cols =
+        AOMMAX(max_mi_cols, size_in_mi(frm_dim_cfg->forced_max_frame_width));
+  }
+  if (frm_dim_cfg->forced_max_frame_height) {
+    max_mi_rows =
+        AOMMAX(max_mi_rows, size_in_mi(frm_dim_cfg->forced_max_frame_height));
+  }
+  return (size_t)max_mi_rows * max_mi_cols;
+}
+
 static inline void realloc_segmentation_maps(AV1_COMP *cpi) {
   AV1_COMMON *const cm = &cpi->common;
   CommonModeInfoParams *const mi_params = &cm->mi_params;
