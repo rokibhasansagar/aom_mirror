@@ -12,6 +12,8 @@
 #ifndef AOM_AV1_ENCODER_SVC_LAYERCONTEXT_H_
 #define AOM_AV1_ENCODER_SVC_LAYERCONTEXT_H_
 
+#include <stddef.h>
+
 #include "aom_scale/yv12config.h"
 #include "av1/encoder/aq_cyclicrefresh.h"
 #include "av1/encoder/encoder.h"
@@ -50,6 +52,10 @@ typedef struct {
    * Segmentation map
    */
   int8_t *map;
+  /*!
+   * Allocated element count of `map`.
+   */
+  size_t map_size;
   /*!
    * Number of blocks on segment 1
    */
