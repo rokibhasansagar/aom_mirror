@@ -20,6 +20,24 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "752ffdf9_544833e7",
+        "filename": "test/cnn_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 15,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-20T23:40:30Z",
+      "side": 1,
+      "message": "Done — moved `#include \u003cvector\u003e` into its own group below the C headers.",
+      "parentUuid": "25f1de58_eaf6d504",
+      "revId": "1b8523aa5b33ccbe01350f0582ea19565983f0a6",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "2322af5d_5def9daa",
         "filename": "test/cnn_test.cc",
         "patchSetId": 1
@@ -31,6 +49,24 @@
       "writtenOn": "2026-11-17T05:37:57Z",
       "side": 1,
       "message": "This all looks to be consistent with local style. Otherwise these could be static constexpr and name kDims, etc.",
+      "revId": "1b8523aa5b33ccbe01350f0582ea19565983f0a6",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "60732687_119b548c",
+        "filename": "test/cnn_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 2664,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-20T23:40:30Z",
+      "side": 1,
+      "message": "Updated these to `static constexpr` (`kDims`, `kActs`, `kChannels`) and `TEST(NEON, CNNAdd)` / `TEST(NEON, CNNActivate)` (with 4-wide tail dimensions included) while updating the `#include` group above.",
+      "parentUuid": "2322af5d_5def9daa",
       "revId": "1b8523aa5b33ccbe01350f0582ea19565983f0a6",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
