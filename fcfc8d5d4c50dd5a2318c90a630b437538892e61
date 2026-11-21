@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "1c838ca5_0cac12d5",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 1
+      },
+      "lineNbr": 21,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-21T23:26:25Z",
+      "side": 1,
+      "message": "Elsewhere, like in Chrome, these are stripped. I don\u0027t know how much value they\u0027ll have in the future.",
+      "revId": "fcfc8d5d4c50dd5a2318c90a630b437538892e61",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "12517c1e_cf2aa36d",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 1
+      },
+      "lineNbr": 22,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-21T23:26:25Z",
+      "side": 1,
+      "message": "This is quite a change-id.",
+      "revId": "fcfc8d5d4c50dd5a2318c90a630b437538892e61",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
