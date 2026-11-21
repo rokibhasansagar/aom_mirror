@@ -17,6 +17,24 @@
       "isAi": true,
       "revId": "8adff7753c1848904f1170344f665811bce86b7b",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "ed5c6a74_ef04ab14",
+        "filename": "av1/encoder/av1_fwd_txfm1d.h",
+        "patchSetId": 16
+      },
+      "lineNbr": 22,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-21T21:42:58Z",
+      "side": 1,
+      "message": "Done. Gated #pragma GCC visibility push(hidden)/pop across the 5 av1/encoder/*.h headers on defined(AOM_INTERNAL_HIDDEN_VISIBILITY) matching CL 219197 (placed below struct/enum/forward declarations so split-DSO builds keep default visibility across :av1 and :av1_*_asm). Also removed the now-unused get_lower_levels_ctx_fast helper in txb_common.h.",
+      "parentUuid": "00d7f2a1_a928727a",
+      "revId": "8adff7753c1848904f1170344f665811bce86b7b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
