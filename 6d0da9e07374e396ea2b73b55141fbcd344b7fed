@@ -89,6 +89,24 @@
       "isAi": true,
       "revId": "6d0da9e07374e396ea2b73b55141fbcd344b7fed",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "6aff8624_6547b80f",
+        "filename": "cmake/rtcd.pl",
+        "patchSetId": 16
+      },
+      "lineNbr": 256,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-21T18:37:52Z",
+      "side": 1,
+      "message": "Done. Added -DAOM_INTERNAL_HIDDEN_VISIBILITY in CMakeLists.txt (under if(NOT MSVC AND NOT APPLE AND NOT WIN32)) and gated #pragma GCC visibility push(hidden)/pop in cmake/rtcd.pl and all headers here on defined(AOM_INTERNAL_HIDDEN_VISIBILITY) so non-CMake split-DSO builds keep STV_DEFAULT visibility. Also moved push(hidden) below OD_MEASURE_EC_OVERHEAD and all struct/enum definitions (entenc.h, bitwriter.h, scan.h, txb_common.h, obsoleting follow-up CL 221061). Verified -DBUILD_SHARED_LIBS\u003d1 (-Werror\u003dattributes, GCC + Clang) and split-DSO compilation without AOM_INTERNAL_HIDDEN_VISIBILITY.",
+      "parentUuid": "dfd7ccda_710c334e",
+      "revId": "6d0da9e07374e396ea2b73b55141fbcd344b7fed",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
