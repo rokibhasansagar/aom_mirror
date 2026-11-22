@@ -19,6 +19,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "19256ec5_005db57f",
+        "filename": "av1/encoder/cnn.c",
+        "patchSetId": 16
+      },
+      "lineNbr": 1103,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-22T17:49:47Z",
+      "side": 1,
+      "message": "Done. Added pre-addition dimension/channel bounds guards (width \u003c\u003d 0, height \u003c\u003d 0, ext_* \u003c 0, ext_* \u003e (INT_MAX - dim) / 2, in_channels \u003c\u003d 0 || in_channels \u003e CNN_MAX_CHANNELS), SIZE_MAX multiplication overflow checks in size_t, size_t total_elems comparison against kCnnStackInputElems, and ptrdiff_t/size_t stride arithmetic. Also unstacked directly onto main.",
+      "parentUuid": "55df3006_9bb67d42",
+      "revId": "6307a4a5fd60f9c759ea24eae69e08c3c3b1d0ee",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "12684096_ceed0d77",
@@ -33,6 +51,24 @@
       "side": 1,
       "message": "Now that `prepare_weights_for_5x5_convolve()` only reads `weight[row][0..4]` (all unconditionally written before use), keeping `float weight[4][5][8] \u003d { { { 0 } } };` (and `weight[5][8] \u003d { { 0 } };` at line 404) prevents dead-store elimination and causes Clang `-O3 -mavx2` to emit `vzeroupper` + `call memset@PLT` (640 B, clobbering all YMM registers) and GCC to emit `rep stosq` on every 4-channel group. Please change `weight` to an uninitialized `float[5][5]` (or only output the 5 column-4 weights needed by the remainder loop).",
       "isAi": true,
+      "revId": "6307a4a5fd60f9c759ea24eae69e08c3c3b1d0ee",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "9d1b1e8e_27726633",
+        "filename": "av1/encoder/x86/cnn_avx2.c",
+        "patchSetId": 16
+      },
+      "lineNbr": 289,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-22T17:49:47Z",
+      "side": 1,
+      "message": "Done. Changed weight in cnn_convolve_no_maxpool_padding_valid_5x5_avx2() to uninitialized float weight[4][5][5] and float weight[5][5] (and updated prepare_weights_for_5x5_convolve() to float weight[5][5]), plus fixed row-4 past-the-end pointer advancement via base_ptr + (ptrdiff_t)row * in_stride and peeled row 0 in both the 4-channel and fallback loops. Verified via objdump -d (-O3 -mavx2 on GCC and Clang) that zero memset@PLT, zero rep stos, and zero weight-setup vzeroupper remain.",
+      "parentUuid": "12684096_ceed0d77",
       "revId": "6307a4a5fd60f9c759ea24eae69e08c3c3b1d0ee",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
