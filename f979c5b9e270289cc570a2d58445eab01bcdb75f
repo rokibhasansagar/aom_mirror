@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "4f6c6251_8c150027",
+        "filename": "av1/common/arm/highbd_convolve_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 2000,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-23T05:59:35Z",
+      "side": 1,
+      "message": "This loop could be more easily shifted to work on `h`. The ones starting at line 1899 are a little more involved due to the inner loop.",
+      "revId": "f979c5b9e270289cc570a2d58445eab01bcdb75f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b47a3e46_0eb9966a",
+        "filename": "av1/common/arm/highbd_convolve_neon.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 2006,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-23T05:59:35Z",
+      "side": 1,
+      "message": "This columnwise inner loop is unfortunate.",
+      "revId": "f979c5b9e270289cc570a2d58445eab01bcdb75f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
