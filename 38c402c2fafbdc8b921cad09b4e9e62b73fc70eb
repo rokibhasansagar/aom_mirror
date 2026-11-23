@@ -1,0 +1,22 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "31a68697_97a878fe",
+        "filename": "CMakeLists.txt",
+        "patchSetId": 19
+      },
+      "lineNbr": 89,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-23T18:23:49Z",
+      "side": 1,
+      "message": "Under `-DBUILD_SHARED_LIBS\u003d1`, defining `AOM_INTERNAL_HIDDEN_VISIBILITY` causes `test_aom_rc` to `SIGSEGV` at `0x0` in `build_non_directional_intra_predictors()` across GCC (`ld.bfd` and `ld.gold`) and Clang (baseline `d03d2c63a1` passes). Because `aom_av1_rc` links `aom_static` (`PUBLIC`, line 383) without hiding `libaom.a` exports (`aomedia:391715078`), hiding this subset of symbols drops `libaom_av1_rc.so`\u0027s `.dynsym` from 5,419 to 1,301 entries and forces `test_aom_rc` (`test/test.cmake:687`, which lacks `libaom.so`) to pull 195 extra duplicate objects (`1.4 MB` -\u003e `7.9 MB`) from `libaom.a`, so ELF interposition jumps into `test_aom_rc`\u0027s uninitialized `LOCAL` copies of `dc_pred` / RTCD pointers / `av1_cost_lut_low`. Please hide `aom_static` symbols inside `libaom_av1_rc.so` on ELF shared builds (e.g., `LINKER:--exclude-libs,libaom.a` or a version script exporting only `ratectrl_rtc` APIs) and also link `test_aom_rc` against `aom` in `test/test.cmake:687` (matching `svc_encoder_rtc`).",
+      "isAi": true,
+      "revId": "38c402c2fafbdc8b921cad09b4e9e62b73fc70eb",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
