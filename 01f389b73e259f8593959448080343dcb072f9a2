@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "4d32981e_2b64da42",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 31322
+      },
+      "writtenOn": "2026-11-23T12:12:20Z",
+      "side": 1,
+      "message": "Please check the encoder results for this patch tested w.r.t commit 12ad11e and TPL Sub-GOP decision disabled (`tpl_sf.gop_length_decision_method \u003d 2`)\n\n```\n                   Instruction Count\ncpu   Resolution     Reduction(%)\n 1       LOWRES2       -4.056\n 1       MIDRES2       -6.466\n 1    SHORTS608P       -4.167\n 1    SHORTS720P       -4.277\n 1   SHORTS1080P       -8.064\n 1        HDRES2       -6.188\n 1       Average       -5.533\n\n 2       LOWRES2       -1.314\n 2       MIDRES2       -2.503\n 2    SHORTS608P       -2.168\n 2    SHORTS720P       -2.552\n 2   SHORTS1080P       -8.459\n 2        HDRES2       -3.337\n 2       Average       -3.480\n\n 3       LOWRES2       -2.207\n 3       MIDRES2       -3.795\n 3    SHORTS608P       -2.940\n 3    SHORTS720P       -3.108\n 3   SHORTS1080P       -7.809\n 3        HDRES2       -4.375\n 3       Average       -4.092\n```\n\nThe instruction count reduction specified has been measured using command:\n`$ perf stat -e instructions:u ./aomenc`\n\nPlease review.",
+      "revId": "01f389b73e259f8593959448080343dcb072f9a2",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
