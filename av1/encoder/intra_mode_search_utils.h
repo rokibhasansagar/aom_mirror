@@ -17,9 +17,20 @@
 #ifndef AOM_AV1_ENCODER_INTRA_MODE_SEARCH_UTILS_H_
 #define AOM_AV1_ENCODER_INTRA_MODE_SEARCH_UTILS_H_
 
-#if defined(__SSE2__)
+#include "config/aom_config.h"
+#include "config/av1_rtcd.h"
+
+/*!\cond */
+#if HAVE_SSE2 &&                                  \
+    (defined(__SSE2__) || defined(_M_X64) ||      \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && \
+    (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT)
 #include <emmintrin.h>
+#define INTRA_MODE_SEARCH_UTILS_SSE2 1
+#else
+#define INTRA_MODE_SEARCH_UTILS_SSE2 0
 #endif
+/*!\endcond */
 
 #include "av1/common/enums.h"
 #include "av1/common/pred_common.h"
@@ -118,7 +129,7 @@ static inline int get_hist_bin_idx(int dx, int dy) {
     72336,    88392,   109364,  138593,  183191,  261638,  441831, INT32_MAX
   };
 
-#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+#if INTRA_MODE_SEARCH_UTILS_SSE2 && (defined(__GNUC__) || defined(__clang__))
   const int lo_idx = (ratio > -3194) << 4;
   const __m128i v_ratio = _mm_set1_epi32(ratio);
   const __m128i c0 = _mm_cmpgt_epi32(
@@ -323,20 +334,17 @@ static inline void highbd_compute_gradient_info_sb(MACROBLOCK *const x,
 }
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, unused))
-#endif
-static void generate_hog(const uint8_t *src8, int stride, int rows, int cols,
-                         float *hist, int highbd) {
+static inline void generate_hog(const uint8_t *src8, int stride, int rows,
+                                int cols, float *hist, int highbd) {
 #if CONFIG_AV1_HIGHBITDEPTH
   if (highbd) {
-    highbd_generate_hog(src8, stride, rows, cols, hist);
+    av1_highbd_generate_hog(src8, stride, rows, cols, hist);
     return;
   }
 #else
   (void)highbd;
 #endif  // CONFIG_AV1_HIGHBITDEPTH
-  lowbd_generate_hog(src8, stride, rows, cols, hist);
+  av1_lowbd_generate_hog(src8, stride, rows, cols, hist);
 }
 
 static inline void compute_gradient_info_sb(MACROBLOCK *const x,
@@ -344,11 +352,11 @@ static inline void compute_gradient_info_sb(MACROBLOCK *const x,
                                             PLANE_TYPE plane) {
 #if CONFIG_AV1_HIGHBITDEPTH
   if (is_cur_buf_hbd(&x->e_mbd)) {
-    highbd_compute_gradient_info_sb(x, sb_size, plane);
+    av1_highbd_compute_gradient_info_sb(x, sb_size, plane);
     return;
   }
 #endif  // CONFIG_AV1_HIGHBITDEPTH
-#if HAVE_AVX2
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
 #if CONFIG_RUNTIME_CPU_DETECT
   if (aom_satd == aom_satd_avx2)
 #endif
@@ -362,7 +370,7 @@ static inline void compute_gradient_info_sb(MACROBLOCK *const x,
     return;
   }
 #endif
-  lowbd_compute_gradient_info_sb(x, sb_size, plane);
+  av1_lowbd_compute_gradient_info_sb(x, sb_size, plane);
 }
 
 // Gradient caching at superblock level is allowed only if all of the following
@@ -436,7 +444,7 @@ static inline bool generate_hog_using_gradient_cache(const MACROBLOCK *x,
                                                 block_offset_in_grad_cache;
 
   DECLARE_ALIGNED(16, int32_t, int_hist[2][BINS + 4]);
-#if defined(__SSE2__)
+#if INTRA_MODE_SEARCH_UTILS_SSE2
   const __m128i zero = _mm_setzero_si128();
   for (int i = 0; i < 2; ++i) {
     _mm_store_si128((__m128i *)(int_hist[i] + 0), zero);
@@ -467,7 +475,7 @@ static inline bool generate_hog_using_gradient_cache(const MACROBLOCK *x,
       int_hist[0][(uint8_t)p[0].hist_bin_idx] += p[0].abs_dx_abs_dy_sum;
     }
   }
-#if defined(__SSE2__)
+#if INTRA_MODE_SEARCH_UTILS_SSE2
   __m128i v0 =
       _mm_add_epi32(_mm_load_si128((const __m128i *)(int_hist[0] + 0)),
                     _mm_load_si128((const __m128i *)(int_hist[1] + 0)));
@@ -551,7 +559,7 @@ static inline bool collect_hog_data(const MACROBLOCK *x, BLOCK_SIZE bsize,
 
   // If gradient data is already generated at SB level, reuse the cached data.
   // Otherwise, compute the data.
-  if (LIKELY(x->is_sb_gradient_cached[plane])) {
+  if (x->is_sb_gradient_cached[plane]) {
     if (!generate_hog_using_gradient_cache(x, rows, cols, sb_size, plane, hog))
       return false;
   } else {
@@ -564,9 +572,6 @@ static inline bool collect_hog_data(const MACROBLOCK *x, BLOCK_SIZE bsize,
   // Scale the hog so the luma and chroma are on the same scale
   if (plane != AOM_PLANE_Y && (ss_x | ss_y)) {
     const float scale = (float)((1 + ss_x) * (1 + ss_y));
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 2
-#endif
     for (int b = 0; b < BINS; ++b) {
       hog[b] *= scale;
     }
@@ -806,10 +811,10 @@ static int64_t intra_model_rd(const AV1_COMMON *cm, MACROBLOCK *const x,
 #else
   const int has_avx2_satd = 1;
 #endif
-  if (LIKELY(use_hadamard && !bd_info.use_highbitdepth_buf &&
-             (!do_border_pad ||
-              (x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0)) &&
-             has_avx2_satd)) {
+  if (use_hadamard && !bd_info.use_highbitdepth_buf && tx_size <= TX_32X32 &&
+      (!do_border_pad ||
+       (x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0)) &&
+      has_avx2_satd) {
     for (row = 0; row < max_blocks_high; row += stepr) {
       for (col = 0; col < max_blocks_wide; col += stepc) {
         av1_predict_intra_block_facade(cm, xd, plane, col, row, tx_size);

@@ -13,6 +13,7 @@
 #include "config/av1_rtcd.h"
 #include "config/aom_dsp_rtcd.h"
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/bitwriter.h"
 #include "aom_dsp/quantize.h"
 #include "aom_mem/aom_mem.h"
@@ -529,12 +530,10 @@ typedef struct encode_block_pass1_args {
   MACROBLOCK *x;
 } encode_block_pass1_args;
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void encode_block_pass1(int plane, int block, int blk_row, int blk_col,
-                               BLOCK_SIZE plane_bsize, TX_SIZE tx_size,
-                               void *arg) {
+// Keep out of line to limit caller frame size and icache pressure.
+static AOM_NOINLINE void encode_block_pass1(int plane, int block, int blk_row,
+                                            int blk_col, BLOCK_SIZE plane_bsize,
+                                            TX_SIZE tx_size, void *arg) {
   encode_block_pass1_args *args = (encode_block_pass1_args *)arg;
   AV1_COMP *cpi = args->cpi;
   AV1_COMMON *cm = &cpi->common;
@@ -656,11 +655,10 @@ struct intra_b_args {
   int use_trellis;
 };
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void encode_block_intra(struct intra_b_args *const args, int block,
-                               int blk_row, int blk_col) {
+// Keep out of line to limit caller frame size and icache pressure.
+static AOM_NOINLINE void encode_block_intra(struct intra_b_args *const args,
+                                            int block, int blk_row,
+                                            int blk_col) {
   const AV1_COMP *const cpi = args->cpi;
   const AV1_COMMON *const cm = &cpi->common;
   MACROBLOCK *const x = args->x;
