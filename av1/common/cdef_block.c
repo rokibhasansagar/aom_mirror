@@ -425,7 +425,7 @@ void av1_cdef_filter_fb(uint8_t *dst8, uint16_t *dst16, int dstride,
   }
 }
 
-#if HAVE_AVX2
+#if CONFIG_AV1_ENCODER && HAVE_AVX2 && (!defined(_MSC_VER) || defined(_M_X64))
 void av1_cdef_mse_calc_block_lvl4_luma_avx2(
     const uint16_t *in, const uint8_t *ref_buffer, int ref_stride, int row,
     int col, const cdef_list *dlist, int cdef_count,

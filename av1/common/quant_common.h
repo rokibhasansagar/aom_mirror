@@ -12,7 +12,10 @@
 #ifndef AOM_AV1_COMMON_QUANT_COMMON_H_
 #define AOM_AV1_COMMON_QUANT_COMMON_H_
 
+#include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include "config/aom_config.h"
 #include "aom/aom_codec.h"
 #include "av1/common/seg_common.h"
 #include "av1/common/enums.h"
@@ -174,12 +177,24 @@ static inline int aom_get_qmlevel_444_chroma(int qindex, int first, int last) {
 }
 
 #define QM_TOTAL_SIZE 3344
+#if CONFIG_QUANT_MATRIX || CONFIG_AV1_DECODER
 extern const qm_val_t av1_wt_matrix_ref[NUM_QM_LEVELS - 1][2][QM_TOTAL_SIZE];
 extern qm_val_t av1_wt_matrix_scan_ref[NUM_QM_LEVELS - 1][2][QM_TOTAL_SIZE];
+#endif
 
 static inline const qm_val_t *av1_get_qmatrix_scan(const qm_val_t *qmatrix) {
-  return &av1_wt_matrix_scan_ref[0][0][0] +
-         (qmatrix - &av1_wt_matrix_ref[0][0][0]);
+#if CONFIG_QUANT_MATRIX || CONFIG_AV1_DECODER
+  if (qmatrix == NULL) return NULL;
+  const uintptr_t base = (uintptr_t)av1_wt_matrix_ref;
+  const uintptr_t ptr = (uintptr_t)qmatrix;
+  assert(ptr >= base && ptr < base + sizeof(av1_wt_matrix_ref));
+  assert((ptr - base) % sizeof(qm_val_t) == 0);
+  return (const qm_val_t *)((const unsigned char *)av1_wt_matrix_scan_ref +
+                            (size_t)(ptr - base));
+#else
+  (void)qmatrix;
+  return NULL;
+#endif
 }
 
 // Initialize all global quant/dequant matrices.

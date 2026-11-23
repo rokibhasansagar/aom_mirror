@@ -12,9 +12,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <immintrin.h>
 
 #include "config/av1_rtcd.h"
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/encoder/block.h"
 #include "av1/encoder/ml.h"
 #include "av1/encoder/x86/ml_sse3.h"
@@ -148,10 +151,51 @@ static inline void compute_gradient_16_avx2(const uint8_t *row_above,
                       _mm256_permute2x128_si256(lo, hi, 0x31));
 }
 
+static inline int get_hist_bin_idx_scalar(int dx, int dy) {
+  if (dy == 0) return 16;
+  const int32_t ratio = (int32_t)(((int64_t)dy * (1 << 16)) / dx);
+  static const int32_t thresholds[32] = {
+    -1334015, -441798, -261605, -183158, -138560, -109331, -88359, -72303,
+    -59392,   -48579,  -39272,  -30982,  -23445,  -16400,  -9715,  -3194,
+    3227,     9748,    16433,   23478,   31015,   39305,   48611,  59425,
+    72336,    88392,   109364,  138593,  183191,  261638,  441831, INT32_MAX
+  };
+  int idx = (ratio > thresholds[15]) << 4;
+  idx += (ratio > thresholds[idx + 7]) << 3;
+  idx += (ratio > thresholds[idx + 3]) << 2;
+  idx += (ratio > thresholds[idx + 1]) << 1;
+  idx += (ratio > thresholds[idx]);
+  return idx;
+}
+
 void av1_lowbd_compute_gradient_info_sb_avx2(
     const uint8_t *src, int stride, PixelLevelGradientInfo *grad_info_sb,
     int sb_height, int sb_width) {
+  static_assert(sizeof(PixelLevelGradientInfo) == 4, "");
+  if (sb_height < 3 || sb_width < 3) return;
   src += stride;
+  if (sb_width < 18) {
+    for (int r = 1; r < sb_height - 1; ++r) {
+      const uint8_t *row_above = src - stride;
+      const uint8_t *row_cur = src;
+      const uint8_t *row_below = src + stride;
+      PixelLevelGradientInfo *const row_info = grad_info_sb + r * sb_width;
+      for (int c = 1; c < sb_width - 1; ++c) {
+        const int dx = (row_above[c + 1] + row_below[c + 1]) -
+                       (row_above[c - 1] + row_below[c - 1]) +
+                       2 * (row_cur[c + 1] - row_cur[c - 1]);
+        const int dy = (row_below[c - 1] + row_below[c + 1]) -
+                       (row_above[c - 1] + row_above[c + 1]) +
+                       2 * (row_below[c] - row_above[c]);
+        row_info[c].abs_dx_abs_dy_sum = (uint16_t)(abs(dx) + abs(dy));
+        row_info[c].hist_bin_idx =
+            (dx == 0) ? 32 : (int8_t)get_hist_bin_idx_scalar(dx, dy);
+        row_info[c].is_dx_zero = 0;
+      }
+      src += stride;
+    }
+    return;
+  }
   const int last_c = sb_width - 17;
   for (int r = 1; r < sb_height - 1; ++r) {
     const uint8_t *row_above = src - stride;
@@ -556,12 +600,10 @@ static AOM_FORCE_INLINE __m256 nn_layer_8to8_relu_avx2(__m256 inputs256,
                        _mm256_setzero_ps());
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void nn_predict_multi_layer_avx2(const float *input_nodes,
-                                        const NN_CONFIG *const nn_config,
-                                        int reduce_prec, float *const output) {
+// Keep the general multi-layer buffer out of specialized fast-path callers.
+static AOM_NOINLINE void nn_predict_multi_layer_avx2(
+    const float *input_nodes, const NN_CONFIG *const nn_config, int reduce_prec,
+    float *const output) {
   int num_inputs = nn_config->num_inputs;
   float buf[2][NN_MAX_NODES_PER_LAYER];
   int buf_index = 0;
@@ -830,9 +872,6 @@ void av1_nn_predict_avx2(const float *input_nodes,
                             _mm256_permute2f128_ps(hh0, hh1, 0x31)),
               _mm256_loadu_ps(b0));
           const __m128 z = _mm_setzero_ps();
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 3
-#endif
           for (int j = 0; j < 6; j += 2) {
             const __m256 p01 = _mm256_set_m128(
                 _mm_loadh_pi(_mm_loadl_pi(z, (const __m64 *)&r4[j + 8]),

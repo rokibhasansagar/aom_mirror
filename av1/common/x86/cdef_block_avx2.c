@@ -9,6 +9,9 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <string.h>
+
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/aom_simd.h"
 #define SIMD_FUNC(name) name##_avx2
 #include "av1/common/cdef_block_simd.h"
@@ -369,6 +372,13 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
   }
 }
 
+#if CONFIG_AV1_ENCODER && (!defined(_MSC_VER) || defined(_M_X64))
+static inline uint32_t load_u32_unaligned(const void *p) {
+  uint32_t v;
+  memcpy(&v, p, sizeof(v));
+  return v;
+}
+
 static inline __m256i constrain16_avx2(__m256i a, __m256i b,
                                        unsigned int threshold,
                                        unsigned int adjdamp) {
@@ -434,13 +444,10 @@ static inline uint64_t hsum_u32_avx2(__m256i v) {
   return (uint32_t)_mm_cvtsi128_si32(sum128);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_find_dir_list_avx2(const uint16_t *in, const cdef_list *dlist,
-                                    int cdef_count,
-                                    int dir[CDEF_NBLOCKS][CDEF_NBLOCKS],
-                                    int var[CDEF_NBLOCKS][CDEF_NBLOCKS]) {
+// Keep direction search loop separate to limit register pressure in caller.
+static AOM_NOINLINE void cdef_find_dir_list_avx2(
+    const uint16_t *in, const cdef_list *dlist, int cdef_count,
+    int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int var[CDEF_NBLOCKS][CDEF_NBLOCKS]) {
   int bi;
   for (bi = 0; bi < cdef_count - 1; bi += 2) {
     const int by = dlist[bi].by;
@@ -460,10 +467,8 @@ static void cdef_find_dir_list_avx2(const uint16_t *in, const cdef_list *dlist,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
+// Keep chroma 4x4 MSE loop separate from luma 8x8 loop to reduce YMM spills.
+static AOM_NOINLINE void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
     const uint16_t *in, const uint8_t *ref_buffer, int ref_stride, int row,
     int col, const cdef_list *dlist, int cdef_count,
     const int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int damping, int pli,
@@ -492,10 +497,10 @@ static void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
     if ((d & 3) == 0) {
       const __m256i r = load_tap_4x4(in_row);
       const __m256i ref16 = _mm256_cvtepu8_epi16(
-          v128_from_32(u32_load_aligned(&ref_row[0 * ref_stride]),
-                       u32_load_aligned(&ref_row[1 * ref_stride]),
-                       u32_load_aligned(&ref_row[2 * ref_stride]),
-                       u32_load_aligned(&ref_row[3 * ref_stride])));
+          v128_from_32(load_u32_unaligned(&ref_row[0 * ref_stride]),
+                       load_u32_unaligned(&ref_row[1 * ref_stride]),
+                       load_u32_unaligned(&ref_row[2 * ref_stride]),
+                       load_u32_unaligned(&ref_row[3 * ref_stride])));
       const __m256i diff0 = _mm256_sub_epi16(r, ref16);
       v_sse0 = _mm256_add_epi32(v_sse0, _mm256_madd_epi16(diff0, diff0));
 
@@ -544,10 +549,10 @@ static void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
 
       const __m256i r = load_tap_4x4(in_row);
       const __m256i ref16 = _mm256_cvtepu8_epi16(
-          v128_from_32(u32_load_aligned(&ref_row[0 * ref_stride]),
-                       u32_load_aligned(&ref_row[1 * ref_stride]),
-                       u32_load_aligned(&ref_row[2 * ref_stride]),
-                       u32_load_aligned(&ref_row[3 * ref_stride])));
+          v128_from_32(load_u32_unaligned(&ref_row[0 * ref_stride]),
+                       load_u32_unaligned(&ref_row[1 * ref_stride]),
+                       load_u32_unaligned(&ref_row[2 * ref_stride]),
+                       load_u32_unaligned(&ref_row[3 * ref_stride])));
       const __m256i diff0 = _mm256_sub_epi16(r, ref16);
       v_sse0 = _mm256_add_epi32(v_sse0, _mm256_madd_epi16(diff0, diff0));
 
@@ -676,6 +681,7 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
       cdef_mse_calc_block_lvl4_chroma_4x4_avx2(in, ref_buffer, ref_stride, row,
                                                col, dlist, cdef_count, dir,
                                                damping, pli, mse);
+      _mm256_zeroupper();
       return;
     }
     damping -= 1;
@@ -711,9 +717,6 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
 
     if (t == 0) {
       if ((d & 3) == 0) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int i = 0; i < 8;
              i += 2, in_row += 2 * CDEF_BSTRIDE, ref_row += 2 * ref_stride) {
           const __m256i r = load_u16_8x2(in_row);
@@ -754,9 +757,6 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
         const intptr_t s1o2 = cdef_directions_padded_inline[d + 4][1];
         const intptr_t s2o1 = cdef_directions_padded_inline[d][0];
         const intptr_t s2o2 = cdef_directions_padded_inline[d][1];
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int i = 0; i < 8;
              i += 2, in_row += 2 * CDEF_BSTRIDE, ref_row += 2 * ref_stride) {
           const __m256i r = load_u16_8x2(in_row);
@@ -825,9 +825,6 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
     const int t_odd = t & 1;
 
     if ((d & 3) == 0) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int i = 0; i < 8;
            i += 2, in_row += 2 * CDEF_BSTRIDE, ref_row += 2 * ref_stride) {
         const __m256i r = load_u16_8x2(in_row);
@@ -894,9 +891,6 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
       const intptr_t s1o2 = cdef_directions_padded_inline[d + 4][1];
       const intptr_t s2o1 = cdef_directions_padded_inline[d][0];
       const intptr_t s2o2 = cdef_directions_padded_inline[d][1];
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int i = 0; i < 8;
            i += 2, in_row += 2 * CDEF_BSTRIDE, ref_row += 2 * ref_stride) {
         const __m256i r = load_u16_8x2(in_row);
@@ -990,4 +984,6 @@ void av1_cdef_mse_calc_block_lvl4_luma_avx2(
     mse[2] += hsum_u32_avx2(v_sse2);
     mse[3] += hsum_u32_avx2(v_sse3);
   }
+  _mm256_zeroupper();
 }
+#endif  // CONFIG_AV1_ENCODER && (!defined(_MSC_VER) || defined(_M_X64))

@@ -18,6 +18,7 @@
 #include "config/aom_scale_rtcd.h"
 
 #include "aom/aom_integer.h"
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/reconinter.h"
 #include "av1/encoder/encoder.h"
@@ -83,12 +84,12 @@ static inline void get_cdef_filter_strengths(CDEF_PICK_METHOD pick_method,
 
 /* Search for the best strength to add as an option, knowing we
    already selected nb_strengths options. */
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint64_t search_one(int *lev, int nb_strengths,
-                           uint64_t mse[][TOTAL_STRENGTHS], int sb_count,
-                           CDEF_PICK_METHOD pick_method) {
+// Keep out of caller frame to prevent stack bloat and instruction cache
+// pressure.
+static AOM_NOINLINE uint64_t search_one(int *lev, int nb_strengths,
+                                        uint64_t mse[][TOTAL_STRENGTHS],
+                                        int sb_count,
+                                        CDEF_PICK_METHOD pick_method) {
   uint64_t tot_mse[TOTAL_STRENGTHS];
   const int total_strengths = nb_cdef_strengths[pick_method];
   int i, j;
@@ -123,12 +124,12 @@ static uint64_t search_one(int *lev, int nb_strengths,
 
 /* Search for the best luma+chroma strength to add as an option, knowing we
    already selected nb_strengths options. */
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint64_t search_one_dual(int *lev0, int *lev1, int nb_strengths,
-                                uint64_t (**mse)[TOTAL_STRENGTHS], int sb_count,
-                                CDEF_PICK_METHOD pick_method) {
+// Keep out of caller frame to prevent stack bloat across strength search paths.
+static AOM_NOINLINE uint64_t search_one_dual(int *lev0, int *lev1,
+                                             int nb_strengths,
+                                             uint64_t (**mse)[TOTAL_STRENGTHS],
+                                             int sb_count,
+                                             CDEF_PICK_METHOD pick_method) {
   int i, j;
   uint64_t best_tot_mse = (uint64_t)1 << 63;
   int best_id0 = 0;
@@ -376,10 +377,8 @@ static uint64_t compute_cdef_dist(void *dst, int dstride, uint16_t *src,
   return sum >> 2 * coeff_shift;
 }
 
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline))
-#endif
-static void fill_borders_for_fbs_on_frame_boundary_slow(
+// Keep rare frame-boundary padding cold out of the fast interior path.
+static AOM_NOINLINE void fill_borders_for_fbs_on_frame_boundary_slow(
     uint16_t *inbuf, int hfilt_size, int vfilt_size,
     bool is_fb_on_frm_left_boundary, bool is_fb_on_frm_right_boundary,
     bool is_fb_on_frm_top_boundary, bool is_fb_on_frm_bottom_boundary) {
@@ -472,7 +471,7 @@ static AOM_FORCE_INLINE int get_error_calc_width_in_filt_units(
   return 1;
 }
 
-#if HAVE_AVX2
+#if HAVE_AVX2 && (!defined(_MSC_VER) || defined(_M_X64))
 void av1_cdef_mse_calc_block_lvl4_luma(
     const uint16_t *in, const uint8_t *ref_buffer, int ref_stride, int row,
     int col, const cdef_list *dlist, int cdef_count,
@@ -597,13 +596,10 @@ static inline uint64_t get_filt_error(
 //   adaptive_cdef_mode: Speed feature to control CDEF adaptively.
 // Returns:
 //   Nothing will be returned. Contents of cdef_search_ctx will be modified.
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline))
-#endif
-void av1_cdef_mse_calc_block(CdefSearchCtx *cdef_search_ctx,
-                             struct aom_internal_error_info *error_info,
-                             int fbr, int fbc, int sb_count,
-                             int adaptive_cdef_mode) {
+// Keep large CDEF temporary buffers isolated from outer search callers.
+AOM_NOINLINE void av1_cdef_mse_calc_block(
+    CdefSearchCtx *cdef_search_ctx, struct aom_internal_error_info *error_info,
+    int fbr, int fbc, int sb_count, int adaptive_cdef_mode) {
   // TODO(aomedia:3276): Pass error_info to the low-level functions as required
   // in future to handle error propagation.
   (void)error_info;
@@ -660,9 +656,6 @@ void av1_cdef_mse_calc_block(CdefSearchCtx *cdef_search_ctx,
   const int yoff = CDEF_VBORDER * (!is_fb_on_frm_top_boundary);
   const int xoff = CDEF_HBORDER * (!is_fb_on_frm_left_boundary);
   int dirinit = 0;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int pli = 0; pli < cdef_search_ctx->num_planes; pli++) {
     // To disable CDEF filter of chroma, set MSE of chroma strength index 0 to
     // zero and all non-zero strength indices to 1, such that the joint
@@ -694,7 +687,7 @@ void av1_cdef_mse_calc_block(CdefSearchCtx *cdef_search_ctx,
         inbuf, hfilt_size, vfilt_size, is_fb_on_frm_left_boundary,
         is_fb_on_frm_right_boundary, is_fb_on_frm_top_boundary,
         is_fb_on_frm_bottom_boundary);
-#if HAVE_AVX2
+#if HAVE_AVX2 && (!defined(_MSC_VER) || defined(_M_X64))
 #if CONFIG_RUNTIME_CPU_DETECT
     const int use_avx2_find_dir = (cdef_find_dir == cdef_find_dir_avx2);
 #else
@@ -799,13 +792,12 @@ void av1_cdef_dealloc_data(CdefSearchCtx *cdef_search_ctx) {
 //   pick_method: Search method used to select CDEF parameters
 // Returns:
 //   Nothing will be returned. Contents of cdef_search_ctx will be modified.
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_params_init(const YV12_BUFFER_CONFIG *frame,
-                             const YV12_BUFFER_CONFIG *ref, AV1_COMMON *cm,
-                             MACROBLOCKD *xd, CdefSearchCtx *cdef_search_ctx,
-                             CDEF_PICK_METHOD pick_method) {
+// Keep one-time context initialization cold relative to block search loops.
+static AOM_NOINLINE void cdef_params_init(const YV12_BUFFER_CONFIG *frame,
+                                          const YV12_BUFFER_CONFIG *ref,
+                                          AV1_COMMON *cm, MACROBLOCKD *xd,
+                                          CdefSearchCtx *cdef_search_ctx,
+                                          CDEF_PICK_METHOD pick_method) {
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   const int num_planes = av1_num_planes(cm);
   cdef_search_ctx->mi_params = &cm->mi_params;

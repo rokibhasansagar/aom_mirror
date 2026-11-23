@@ -213,12 +213,7 @@ CDEF_INLINE v256 constrain16(v256 a, v256 b, unsigned int threshold,
   v256 diff = v256_abs_s16(raw_diff);
   const v256 s =
       v256_ssub_u16(v256_dup_16(threshold), v256_shr_u16(diff, adjdamp));
-#if defined(__AVX2__)
-  return _mm256_sign_epi16(v256_min_s16(diff, s), raw_diff);
-#else
-  const v256 sign = v256_shr_n_s16(raw_diff, 15);
-  return v256_xor(v256_add_16(sign, v256_min_s16(diff, s)), sign);
-#endif
+  return v256_sign_s16(v256_min_s16(diff, s), raw_diff);
 }
 
 #define CONSTRAIN_PAIR_16(t0, t1, row, threshold, adjdamp, is_lowbd, \
@@ -256,14 +251,11 @@ CDEF_INLINE v256 constrain16(v256 a, v256 b, unsigned int threshold,
 #pragma optimize("", off)
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void filter_block_4x4(const int is_lowbd, void *dest, int dstride,
-                             const uint16_t *in, int pri_strength,
-                             int sec_strength, int dir, int pri_damping,
-                             int sec_damping, int coeff_shift, int height,
-                             int enable_primary, int enable_secondary) {
+CDEF_INLINE void filter_block_4x4(const int is_lowbd, void *dest, int dstride,
+                                  const uint16_t *in, int pri_strength,
+                                  int sec_strength, int dir, int pri_damping,
+                                  int sec_damping, int coeff_shift, int height,
+                                  int enable_primary, int enable_secondary) {
   uint8_t *dst8 = (uint8_t *)dest;
   uint16_t *dst16 = (uint16_t *)dest;
   const int clipping_required = enable_primary && enable_secondary;

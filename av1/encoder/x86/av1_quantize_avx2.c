@@ -419,8 +419,7 @@ static AOM_FORCE_INLINE void quantize_fp_qm_8_avx2(
     const qm_val_t *iqm_ptr, const int16_t *iscan_ptr, tran_low_t *qcoeff_ptr,
     tran_low_t *dqcoeff_ptr, __m256i v_thresh_m1, __m256i v_round,
     __m256i v_quant_even, __m256i v_quant_odd, __m256i v_dequant_base,
-    __m128i v_log_scale, int is_highbd, int is_dc, int log_scale_zero,
-    __m256i *v_eobmax) {
+    __m128i v_log_scale, int is_highbd, int log_scale_zero, __m256i *v_eobmax) {
   const __m256i v_zero = _mm256_setzero_si256();
   const __m256i v_coeff = _mm256_loadu_si256((const __m256i *)coeff_ptr);
   const __m256i v_abs = _mm256_abs_epi32(v_coeff);
@@ -433,8 +432,7 @@ static AOM_FORCE_INLINE void quantize_fp_qm_8_avx2(
                 _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
   const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_thresh_m1);
 
-  if (is_dc ? _mm256_testz_si256(v_cond, v_cond)
-            : LIKELY(_mm256_testz_si256(v_cond, v_cond))) {
+  if (_mm256_testz_si256(v_cond, v_cond)) {
     _mm256_storeu_si256((__m256i *)qcoeff_ptr, v_zero);
     _mm256_storeu_si256((__m256i *)dqcoeff_ptr, v_zero);
   } else {
@@ -492,7 +490,7 @@ void av1_quantize_fp_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
       _mm256_cvtepi16_epi32(_mm_loadu_si128((const __m128i *)dequant_ptr));
   __m256i v_eobmax = _mm256_setzero_si256();
 
-  if (LIKELY(log_scale == 0)) {
+  if (log_scale == 0) {
     const __m128i v_zero_128 = _mm_setzero_si128();
     const __m256i v_round_dc = v_r_raw;
     const __m256i v_quant_dc =
@@ -507,14 +505,14 @@ void av1_quantize_fp_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
 
     quantize_fp_qm_8_avx2(coeff_ptr, qm_ptr, iqm_ptr, iscan, qcoeff_ptr,
                           dqcoeff_ptr, v_thresh_dc, v_round_dc, v_quant_dc,
-                          v_quant_ac, v_dequant_dc, v_zero_128, 0, 1, 1,
+                          v_quant_ac, v_dequant_dc, v_zero_128, 0, 1,
                           &v_eobmax);
     intptr_t rc = 8;
     do {
       quantize_fp_qm_8_avx2(coeff_ptr + rc, qm_ptr + rc, iqm_ptr + rc,
                             iscan + rc, qcoeff_ptr + rc, dqcoeff_ptr + rc,
                             v_thresh_ac, v_round_ac, v_quant_ac, v_quant_ac,
-                            v_dequant_ac, v_zero_128, 0, 0, 1, &v_eobmax);
+                            v_dequant_ac, v_zero_128, 0, 1, &v_eobmax);
       rc += 8;
     } while (rc < n_coeffs);
   } else {
@@ -538,14 +536,14 @@ void av1_quantize_fp_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
 
     quantize_fp_qm_8_avx2(coeff_ptr, qm_ptr, iqm_ptr, iscan, qcoeff_ptr,
                           dqcoeff_ptr, v_thresh_dc, v_round_dc, v_quant_dc,
-                          v_quant_ac, v_dequant_dc, v_log_scale, 0, 1, 0,
+                          v_quant_ac, v_dequant_dc, v_log_scale, 0, 0,
                           &v_eobmax);
     intptr_t rc = 8;
     do {
       quantize_fp_qm_8_avx2(coeff_ptr + rc, qm_ptr + rc, iqm_ptr + rc,
                             iscan + rc, qcoeff_ptr + rc, dqcoeff_ptr + rc,
                             v_thresh_ac, v_round_ac, v_quant_ac, v_quant_ac,
-                            v_dequant_ac, v_log_scale, 0, 0, 0, &v_eobmax);
+                            v_dequant_ac, v_log_scale, 0, 0, &v_eobmax);
       rc += 8;
     } while (rc < n_coeffs);
   }
@@ -590,7 +588,7 @@ void av1_highbd_quantize_fp_qm_avx2(
     quantize_fp_qm_8_avx2(coeff_ptr + rc, qm_ptr + rc, iqm_ptr + rc, iscan + rc,
                           qcoeff_ptr + rc, dqcoeff_ptr + rc, v_thresh, v_round,
                           v_quant_even, v_quant_ac, v_dequant, v_log_scale, 1,
-                          0, 0, &v_eobmax);
+                          0, &v_eobmax);
     v_thresh = _mm256_permute4x64_epi64(v_thresh, 0x55);
     v_round = _mm256_permute4x64_epi64(v_round, 0x55);
     v_quant_even = v_quant_ac;
@@ -612,7 +610,7 @@ static AOM_FORCE_INLINE void quantize_b_qm_8_avx2(
     tran_low_t *dqcoeff_ptr, __m256i v_zbin_m1, __m256i v_round,
     __m256i v_quant_even, __m256i v_quant_odd, __m256i v_quant_shift_even,
     __m256i v_quant_shift_odd, __m256i v_dequant_base, __m128i v_log_scale,
-    int is_highbd, int is_dc, int log_scale_zero, __m256i *v_eobmax) {
+    int is_highbd, int log_scale_zero, __m256i *v_eobmax) {
   const __m256i v_zero = _mm256_setzero_si256();
   const __m256i v_coeff = _mm256_loadu_si256((const __m256i *)coeff_ptr);
   const __m256i v_abs = _mm256_abs_epi32(v_coeff);
@@ -625,8 +623,7 @@ static AOM_FORCE_INLINE void quantize_b_qm_8_avx2(
                 _mm256_min_epi32(v_abs, _mm256_set1_epi32(INT16_MAX)), v_wt);
   const __m256i v_cond = _mm256_cmpgt_epi32(v_abs_wt, v_zbin_m1);
 
-  if (is_dc ? _mm256_testz_si256(v_cond, v_cond)
-            : LIKELY(_mm256_testz_si256(v_cond, v_cond))) {
+  if (_mm256_testz_si256(v_cond, v_cond)) {
     _mm256_storeu_si256((__m256i *)qcoeff_ptr, v_zero);
     _mm256_storeu_si256((__m256i *)dqcoeff_ptr, v_zero);
   } else {
@@ -697,7 +694,7 @@ void av1_quantize_b_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
   const __m256i v_quant_ac = _mm256_permute4x64_epi64(v_quant_dc, 0x55);
   __m256i v_eobmax = _mm256_setzero_si256();
 
-  if (LIKELY(log_scale == 0)) {
+  if (log_scale == 0) {
     const __m128i v_zero_128 = _mm_setzero_si128();
     const __m256i v_zbin_dc = _mm256_sub_epi32(
         _mm256_slli_epi32(v_z_raw, AOM_QM_BITS), _mm256_set1_epi32(1));
@@ -714,14 +711,14 @@ void av1_quantize_b_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
     quantize_b_qm_8_avx2(coeff_ptr, qm_ptr, iqm_ptr, iscan, qcoeff_ptr,
                          dqcoeff_ptr, v_zbin_dc, v_round_dc, v_quant_dc,
                          v_quant_ac, v_quant_shift_dc, v_quant_shift_ac,
-                         v_dequant_dc, v_zero_128, 0, 1, 1, &v_eobmax);
+                         v_dequant_dc, v_zero_128, 0, 1, &v_eobmax);
     intptr_t rc = 8;
     do {
       quantize_b_qm_8_avx2(coeff_ptr + rc, qm_ptr + rc, iqm_ptr + rc,
                            iscan + rc, qcoeff_ptr + rc, dqcoeff_ptr + rc,
                            v_zbin_ac, v_round_ac, v_quant_ac, v_quant_ac,
                            v_quant_shift_ac, v_quant_shift_ac, v_dequant_ac,
-                           v_zero_128, 0, 0, 1, &v_eobmax);
+                           v_zero_128, 0, 1, &v_eobmax);
       rc += 8;
     } while (rc < n_coeffs);
   } else {
@@ -750,7 +747,7 @@ void av1_quantize_b_qm_avx2(const tran_low_t *coeff_ptr, intptr_t n_coeffs,
                            iscan + rc, qcoeff_ptr + rc, dqcoeff_ptr + rc,
                            v_zbin, v_round, v_quant_even, v_quant_ac,
                            v_quant_shift_even, v_quant_shift_ac, v_dequant,
-                           v_log_scale, 0, 0, 0, &v_eobmax);
+                           v_log_scale, 0, 0, &v_eobmax);
       v_zbin = _mm256_permute4x64_epi64(v_zbin, 0x55);
       v_round = _mm256_permute4x64_epi64(v_round, 0x55);
       v_quant_even = v_quant_ac;
@@ -811,7 +808,7 @@ void av1_highbd_quantize_b_qm_avx2(
     quantize_b_qm_8_avx2(coeff_ptr + rc, qm_ptr + rc, iqm_ptr + rc, iscan + rc,
                          qcoeff_ptr + rc, dqcoeff_ptr + rc, v_zbin, v_round,
                          v_quant_even, v_quant_ac, v_quant_shift_even,
-                         v_quant_shift_ac, v_dequant, v_log_scale, 1, 0, 0,
+                         v_quant_shift_ac, v_dequant, v_log_scale, 1, 0,
                          &v_eobmax);
     v_zbin = _mm256_permute4x64_epi64(v_zbin, 0x55);
     v_round = _mm256_permute4x64_epi64(v_round, 0x55);

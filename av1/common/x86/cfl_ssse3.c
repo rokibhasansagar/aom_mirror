@@ -332,7 +332,7 @@ static inline void cfl_predict_lbd_ssse3(const int16_t *pred_buf_q3,
         _mm_storel_epi64((__m128i *)dst, res);
         _mm_storel_epi64((__m128i *)(dst + dst_stride), res_hi);
       }
-      dst += dst_stride << 1;
+      dst += dst_stride * 2;
     } while ((row += CFL_BUF_LINE_I128 << 1) < row_end);
     return;
   }
