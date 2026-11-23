@@ -42,10 +42,6 @@ extern "C" {
 void *aom_memalign(size_t align, size_t size);
 /** Allocates zero-initialized memory aligned to `align` bytes. */
 void *aom_memalign_zero(size_t align, size_t size);
-/** Allocates `size` bytes, requesting huge pages on Linux when large. */
-void *aom_memalign_huge(size_t size);
-/** Zero-initialized variant of aom_memalign_huge(). */
-void *aom_memalign_zero_huge(size_t size);
 void *aom_malloc(size_t size);
 void *aom_calloc(size_t num, size_t size);
 void aom_free(void *memblk);

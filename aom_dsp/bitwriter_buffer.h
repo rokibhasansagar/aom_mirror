@@ -21,10 +21,6 @@
 extern "C" {
 #endif
 
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility push(hidden)
-#endif
-
 struct aom_write_bit_buffer {
   uint8_t *bit_buffer;
   uint32_t bit_offset;
@@ -69,10 +65,6 @@ void aom_wb_write_uvlc(struct aom_write_bit_buffer *wb, uint32_t v);
 void aom_wb_write_signed_primitive_refsubexpfin(struct aom_write_bit_buffer *wb,
                                                 uint16_t n, uint16_t k,
                                                 int16_t ref, int16_t v);
-
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility pop
-#endif
 
 #ifdef __cplusplus
 }  // extern "C"

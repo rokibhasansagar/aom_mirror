@@ -14,6 +14,11 @@
 
 #include "config/aom_config.h"
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
 #include "av1/common/blockd.h"
 #include "av1/encoder/block.h"
 #include "av1/encoder/speed_features.h"
@@ -106,10 +111,14 @@ typedef struct PmcPoolHeader {
   uint8_t *slab_base;
   size_t slab_used;
   size_t slab_cap;
+  int ss_x;
+  int ss_y;
+  uint8_t sb_size;
+  uint8_t num_planes;
 #if UINTPTR_MAX == UINT64_MAX
-  uintptr_t pad[3];
+  uintptr_t pad[1];
 #else
-  uintptr_t pad[7];
+  uintptr_t pad[4];
 #endif
 } PmcPoolHeader;
 
@@ -121,6 +130,8 @@ static inline PmcPoolHeader *av1_pmc_pool(
 }
 /*!\endcond */
 
+bool av1_alloc_shared_coeff_buffer(const SequenceHeader *const seq_params,
+                                   PC_TREE_SHARED_BUFFERS *shared_bufs);
 void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
                                    PC_TREE_SHARED_BUFFERS *shared_bufs,
                                    struct aom_internal_error_info *error);

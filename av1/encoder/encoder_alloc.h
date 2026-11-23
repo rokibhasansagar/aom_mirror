@@ -549,7 +549,7 @@ static inline YV12_BUFFER_CONFIG *realloc_and_scale_source(AV1_COMP *cpi,
     return cpi->unscaled_source;
   }
 
-  if (aom_realloc_frame_buffer_huge(
+  if (aom_realloc_frame_buffer(
           &cpi->scaled_source, scaled_width, scaled_height,
           cm->seq_params->subsampling_x, cm->seq_params->subsampling_y,
           cm->seq_params->use_highbitdepth, AOM_BORDER_IN_PIXELS,

@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <limits.h>
 #include <float.h>
 #include <math.h>
@@ -706,6 +707,21 @@ static inline void encode_nonrd_sb(AV1_COMP *cpi, ThreadData *td,
 #endif
 }
 
+static inline void init_td_pc_root(const AV1_COMP *cpi, ThreadData *td,
+                                   BLOCK_SIZE bsize) {
+  assert(td != NULL);
+  if (td->pc_root != NULL) {
+    const PmcPoolHeader *const pool = av1_pmc_pool(&td->shared_coeff_buf);
+    const int prev_planes =
+        pool != NULL ? pool->num_planes : av1_num_planes(&cpi->common);
+    av1_free_pc_tree_recursive(td->pc_root, prev_planes, 0, 0,
+                               SEARCH_PARTITION);
+    td->pc_root = NULL;
+  }
+  av1_init_pc_tree_root(&td->pc_root_buf, bsize);
+  td->pc_root = &td->pc_root_buf;
+}
+
 // This function initializes the stats for encode_rd_sb.
 static inline void init_encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
                                      const TileDataEnc *tile_data,
@@ -863,8 +879,7 @@ static int sb_qp_sweep(AV1_COMP *const cpi, ThreadData *td,
     av1_restore_sb_state(sb_org_stats, cpi, td, tile_data, mi_row, mi_col);
     cm->mi_params.mi_alloc[alloc_mi_idx].current_qindex = backup_current_qindex;
 
-    av1_init_pc_tree_root(&td->pc_root_buf, bsize);
-    td->pc_root = &td->pc_root_buf;
+    init_td_pc_root(cpi, td, bsize);
     av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, bsize,
                           &cur_rdc, cur_rdc, td->pc_root, sms_tree, NULL,
                           SB_DRY_PASS, NULL);
@@ -920,8 +935,7 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
 #if CONFIG_COLLECT_COMPONENT_TIMING
     start_timing(cpi, rd_use_partition_time);
 #endif
-    av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-    td->pc_root = &td->pc_root_buf;
+    init_td_pc_root(cpi, td, sb_size);
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
@@ -938,8 +952,7 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
     const BLOCK_SIZE bsize =
         seg_skip ? sb_size : sf->part_sf.fixed_partition_size;
     av1_set_fixed_partitioning(cpi, tile_info, mi, mi_row, mi_col, bsize);
-    av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-    td->pc_root = &td->pc_root_buf;
+    init_td_pc_root(cpi, td, sb_size);
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
@@ -1009,15 +1022,13 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
         av1_rd_partition_search(cpi, td, tile_data, tp, sms_root, mi_row,
                                 mi_col, sb_size, &this_rdc);
       } else {
-        av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-        td->pc_root = &td->pc_root_buf;
+        init_td_pc_root(cpi, td, sb_size);
         av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                               &dummy_rdc, dummy_rdc, td->pc_root, sms_root,
                               NULL, SB_SINGLE_PASS, NULL);
       }
 #else
-      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-      td->pc_root = &td->pc_root_buf;
+      init_td_pc_root(cpi, td, sb_size);
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_SINGLE_PASS, NULL);
@@ -1029,8 +1040,7 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
           (SB_FIRST_PASS_STATS *)aom_malloc(sizeof(*td->mb.sb_fp_stats)));
       av1_backup_sb_state(td->mb.sb_fp_stats, cpi, td, tile_data, mi_row,
                           mi_col);
-      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-      td->pc_root = &td->pc_root_buf;
+      init_td_pc_root(cpi, td, sb_size);
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_DRY_PASS, NULL);
@@ -1044,8 +1054,7 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
       av1_restore_sb_state(td->mb.sb_fp_stats, cpi, td, tile_data, mi_row,
                            mi_col);
 
-      av1_init_pc_tree_root(&td->pc_root_buf, sb_size);
-      td->pc_root = &td->pc_root_buf;
+      init_td_pc_root(cpi, td, sb_size);
       av1_rd_pick_partition(cpi, td, tile_data, tp, mi_row, mi_col, sb_size,
                             &dummy_rdc, dummy_rdc, td->pc_root, sms_root, NULL,
                             SB_WET_PASS, NULL);
@@ -1428,7 +1437,9 @@ static inline void encode_sb_row(AV1_COMP *cpi, ThreadData *td,
 
 #if CONFIG_MULTITHREAD
     if (row_mt_enabled) {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
       const bool row_mt_exit =
           __atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE);
 #else
@@ -2408,7 +2419,8 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
       features->allow_warped_motion = 0;
   }
 
-  if (av1_use_hash_me(cpi)) {
+  if (!is_stat_generation_stage(cpi) && av1_use_hash_me(cpi) &&
+      (!cpi->sf.rt_sf.use_nonrd_pick_mode || cpi->sf.rt_sf.rt_use_intrabc)) {
     for (int j = 0; j < 2; ++j) {
       if (cpi->td.mb.intrabc_hash_info.hash_value_buffer[j] == NULL) {
         CHECK_MEM_ERROR(
@@ -2418,10 +2430,6 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
                 sizeof(*cpi->td.mb.intrabc_hash_info.hash_value_buffer[j])));
       }
     }
-  }
-
-  if (!is_stat_generation_stage(cpi) && av1_use_hash_me(cpi) &&
-      (!cpi->sf.rt_sf.use_nonrd_pick_mode || cpi->sf.rt_sf.rt_use_intrabc)) {
     // TODO(any): move this outside of the recoding loop to avoid recalculating
     // the hash table.
     // add to hash table
@@ -2654,9 +2662,13 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
       // memory allocation.
       const int use_nonrd_mode = cpi->sf.rt_sf.use_nonrd_pick_mode;
       if (use_nonrd_mode) {
-        av1_init_pc_tree_root(&td->pc_root_buf, cm->seq_params->sb_size);
-        td->pc_root = &td->pc_root_buf;
-      } else {
+        init_td_pc_root(cpi, td, cm->seq_params->sb_size);
+      } else if (td->pc_root != NULL) {
+        const PmcPoolHeader *const pool = av1_pmc_pool(&td->shared_coeff_buf);
+        const int prev_planes =
+            pool != NULL ? pool->num_planes : av1_num_planes(cm);
+        av1_free_pc_tree_recursive(td->pc_root, prev_planes, 0, 0,
+                                   SEARCH_PARTITION);
         td->pc_root = NULL;
       }
 

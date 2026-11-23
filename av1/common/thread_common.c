@@ -102,7 +102,9 @@ void av1_loop_filter_alloc(AV1LfSync *lf_sync, AV1_COMMON *cm, int rows,
                   aom_malloc(num_workers * sizeof(*(lf_sync->lfdata))));
   lf_sync->num_workers = num_workers;
 
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   const size_t sb_col_count = (size_t)rows * 2;
 #else
   const size_t sb_col_count = (size_t)rows;
@@ -111,7 +113,9 @@ void av1_loop_filter_alloc(AV1LfSync *lf_sync, AV1_COMMON *cm, int rows,
     CHECK_MEM_ERROR(
         cm, lf_sync->cur_sb_col[j],
         aom_malloc(sizeof(*(lf_sync->cur_sb_col[j])) * sb_col_count));
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     lf_sync->waiters[j] = lf_sync->cur_sb_col[j] + rows;
     lpf_sync_zero_waiters(lf_sync->waiters[j], rows);
 #endif
@@ -222,10 +226,12 @@ static inline void cdef_row_mt_sync_write(AV1CdefSync *const cdef_sync,
 // Returns true if the sync read is successful and the caller can continue.
 // Returns false if the caller should exit because a worker has encountered an
 // error.
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
-__attribute__((noinline)) static bool sync_read_slow(AV1LfSync *const lf_sync,
-                                                     int r, int c, int plane,
-                                                     int nsync) {
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
+// Keep cold mutex/condvar wait path out of sync_read() fast path.
+AOM_NOINLINE static bool sync_read_slow(AV1LfSync *const lf_sync, int r, int c,
+                                        int plane, int nsync) {
   int *const sb_col = &lf_sync->cur_sb_col[plane][r - 1];
   pthread_mutex_t *const mutex = &lf_sync->mutex_[plane][r - 1];
   int *const waiters = &lf_sync->waiters[plane][r - 1];
@@ -241,13 +247,14 @@ __attribute__((noinline)) static bool sync_read_slow(AV1LfSync *const lf_sync,
   return lf_mt_continue;
 }
 
-__attribute__((noinline)) static void sync_write_wake_slow(
-    AV1LfSync *const lf_sync, int r, int plane) {
+// Keep cold condvar broadcast out of sync_write() fast path.
+AOM_NOINLINE static void sync_write_wake_slow(AV1LfSync *const lf_sync, int r,
+                                              int plane) {
   pthread_mutex_lock(&lf_sync->mutex_[plane][r]);
   pthread_cond_broadcast(&lf_sync->cond_[plane][r]);
   pthread_mutex_unlock(&lf_sync->mutex_[plane][r]);
 }
-#endif  // CONFIG_MULTITHREAD && (__GNUC__ || __clang__)
+#endif  // CONFIG_MULTITHREAD && atomic CAS 1/4
 
 static inline bool sync_read(AV1LfSync *const lf_sync, int r, int c,
                              int plane) {
@@ -255,7 +262,9 @@ static inline bool sync_read(AV1LfSync *const lf_sync, int r, int c,
   const int nsync = lf_sync->sync_range;
 
   if (r && !(c & (nsync - 1))) {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     const int cur =
         __atomic_load_n(&lf_sync->cur_sb_col[plane][r - 1], __ATOMIC_ACQUIRE);
     if (LIKELY(c <= cur - nsync)) {
@@ -300,7 +309,9 @@ static inline void sync_write(AV1LfSync *const lf_sync, int r, int c,
   }
 
   if (sig) {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     int *const sb_col = &lf_sync->cur_sb_col[plane][r];
     int prev = __atomic_load_n(sb_col, __ATOMIC_SEQ_CST);
     // After an error cur_sb_col[plane][r] holds LF_SYNC_EXIT. CAS keeps it
@@ -428,7 +439,9 @@ void av1_set_vert_loop_filter_done(AV1_COMMON *cm, AV1LfSync *lf_sync,
   for (int sb_row = 0; sb_row < sb_rows; ++sb_row) {
     for (int plane = 0; plane < MAX_MB_PLANE; ++plane) {
       pthread_mutex_lock(&lf_sync->mutex_[plane][sb_row]);
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
       __atomic_store_n(&lf_sync->cur_sb_col[plane][sb_row], LF_SYNC_EXIT,
                        __ATOMIC_SEQ_CST);
 #else

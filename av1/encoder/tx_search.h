@@ -19,10 +19,6 @@
 extern "C" {
 #endif
 
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility push(hidden)
-#endif
-
 // Set this macro as 1 to collect data about tx size selection.
 #define COLLECT_TX_SIZE_DATA 0
 
@@ -202,10 +198,6 @@ int av1_txfm_search(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
 // subsampling.
 void av1_sby_cfl_finish_recon(MACROBLOCK *x);
 /*!\endcond */
-
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility pop
-#endif
 
 #ifdef __cplusplus
 }  // extern "C"

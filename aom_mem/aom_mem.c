@@ -9,21 +9,12 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-#if defined(__linux__)
-// Expose madvise() and MADV_HUGEPAGE under strict -std=c99/-std=c11.
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE
-#endif
-#endif
 #include "aom_mem.h"
 
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__linux__)
-#include <sys/mman.h>
-#endif
 #include "include/aom_mem_intrnl.h"
 #include "aom/aom_integer.h"
 
@@ -85,43 +76,6 @@ void *aom_memalign_zero(size_t align, size_t size) {
     SetActualMallocAddress(x, addr);
   }
   return x;
-}
-
-#if defined(__linux__) && defined(MADV_HUGEPAGE) && UINTPTR_MAX == UINT64_MAX
-static int can_use_huge_align(size_t size, size_t hp) {
-  if (size < hp) return 0;
-  const size_t pad = GetAllocationPaddingSize(hp);
-#if defined(AOM_MAX_ALLOCABLE_MEMORY)
-  if ((uint64_t)pad > (uint64_t)AOM_MAX_ALLOCABLE_MEMORY) return 0;
-  if ((uint64_t)size > (uint64_t)AOM_MAX_ALLOCABLE_MEMORY - pad) return 0;
-#endif
-  if (size > SIZE_MAX - pad) return 0;
-  return 1;
-}
-#endif
-
-void *aom_memalign_huge(size_t size) {
-#if defined(__linux__) && defined(MADV_HUGEPAGE) && UINTPTR_MAX == UINT64_MAX
-  const size_t hp = (size_t)2 << 20;
-  if (can_use_huge_align(size, hp)) {
-    void *x = aom_memalign(hp, size);
-    if (x) madvise(x, size, MADV_HUGEPAGE);
-    return x;
-  }
-#endif
-  return aom_memalign(64, size);
-}
-
-void *aom_memalign_zero_huge(size_t size) {
-#if defined(__linux__) && defined(MADV_HUGEPAGE) && UINTPTR_MAX == UINT64_MAX
-  const size_t hp = (size_t)2 << 20;
-  if (can_use_huge_align(size, hp)) {
-    void *x = aom_memalign_zero(hp, size);
-    if (x) madvise(x, size, MADV_HUGEPAGE);
-    return x;
-  }
-#endif
-  return aom_memalign_zero(64, size);
 }
 
 void *aom_malloc(size_t size) { return aom_memalign(DEFAULT_ALIGNMENT, size); }

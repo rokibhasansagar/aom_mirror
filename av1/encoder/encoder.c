@@ -878,6 +878,100 @@ void av1_change_config_seq(struct AV1_PRIMARY *ppi,
   set_primary_rc_buffer_sizes(oxcf, ppi);
 }
 
+static aom_codec_err_t refresh_td_shared_coeff_buf(
+    const AV1_COMP *cpi, ThreadData *td, const SequenceHeader *seq_params) {
+  if (td == NULL || td->shared_coeff_buf.coeff_buf[0] == NULL) {
+    return AOM_CODEC_OK;
+  }
+  PmcPoolHeader *const pool = av1_pmc_pool(&td->shared_coeff_buf);
+  const int want_planes = seq_params->monochrome ? 1 : MAX_MB_PLANE;
+  if (pool->sb_size == (uint8_t)seq_params->sb_size &&
+      pool->ss_x == seq_params->subsampling_x &&
+      pool->ss_y == seq_params->subsampling_y &&
+      pool->num_planes == (uint8_t)want_planes) {
+    return AOM_CODEC_OK;
+  }
+
+  PC_TREE_SHARED_BUFFERS new_bufs;
+  if (!av1_alloc_shared_coeff_buffer(seq_params, &new_bufs)) {
+    return AOM_CODEC_MEM_ERROR;
+  }
+  PICK_MODE_CONTEXT *new_fp_ctx = NULL;
+  if (td->firstpass_ctx != NULL) {
+    new_fp_ctx = av1_alloc_pmc_unpooled(cpi, BLOCK_16X16, &new_bufs);
+    if (new_fp_ctx == NULL) {
+      av1_free_shared_coeff_buffer(&new_bufs);
+      return AOM_CODEC_MEM_ERROR;
+    }
+  }
+
+  if (td->pc_root != NULL) {
+    av1_free_pc_tree_recursive(td->pc_root, pool->num_planes, 0, 0,
+                               SEARCH_PARTITION);
+    td->pc_root = NULL;
+  }
+  if (td->firstpass_ctx != NULL) {
+    av1_free_pmc(td->firstpass_ctx, pool->num_planes);
+  }
+  av1_free_shared_coeff_buffer(&td->shared_coeff_buf);
+  td->shared_coeff_buf = new_bufs;
+  td->firstpass_ctx = new_fp_ctx;
+  return AOM_CODEC_OK;
+}
+
+static aom_codec_err_t refresh_comp_shared_coeff_buffers(
+    AV1_COMP *comp, const SequenceHeader *seq_params) {
+  if (comp == NULL) return AOM_CODEC_OK;
+  aom_codec_err_t err =
+      refresh_td_shared_coeff_buf(comp, &comp->td, seq_params);
+  if (err != AOM_CODEC_OK) return err;
+  const MultiThreadInfo *const mt_info = &comp->mt_info;
+  if (mt_info->tile_thr_data != NULL) {
+    for (int t = 0; t < mt_info->num_workers; ++t) {
+      ThreadData *const td = mt_info->tile_thr_data[t].original_td;
+      if (td != NULL && td != &comp->td) {
+        err = refresh_td_shared_coeff_buf(comp, td, seq_params);
+        if (err != AOM_CODEC_OK) return err;
+      }
+    }
+  }
+  return AOM_CODEC_OK;
+}
+
+static aom_codec_err_t refresh_shared_coeff_buffers(AV1_COMP *cpi) {
+  AV1_PRIMARY *const ppi = cpi->ppi;
+  const SequenceHeader *const seq_params = cpi->common.seq_params;
+  AV1_COMP *const main_cpi = ppi->cpi != NULL ? ppi->cpi : cpi;
+  aom_codec_err_t err = refresh_comp_shared_coeff_buffers(cpi, seq_params);
+  if (err != AOM_CODEC_OK) return err;
+  if (main_cpi != cpi) {
+    err = refresh_comp_shared_coeff_buffers(main_cpi, seq_params);
+    if (err != AOM_CODEC_OK) return err;
+  }
+  const PrimaryMultiThreadInfo *const p_mt_info = &ppi->p_mt_info;
+  if (p_mt_info->tile_thr_data != NULL) {
+    for (int t = 1; t < p_mt_info->num_workers; ++t) {
+      ThreadData *const td = p_mt_info->tile_thr_data[t].original_td;
+      if (td != NULL && td != &main_cpi->td) {
+        err = refresh_td_shared_coeff_buf(main_cpi, td, seq_params);
+        if (err != AOM_CODEC_OK) return err;
+      }
+    }
+  }
+  for (int i = 0; i < MAX_PARALLEL_FRAMES; ++i) {
+    AV1_COMP *const other = ppi->parallel_cpi[i];
+    if (other != NULL && other != cpi && other != main_cpi) {
+      err = refresh_comp_shared_coeff_buffers(other, seq_params);
+      if (err != AOM_CODEC_OK) return err;
+    }
+  }
+  if (ppi->cpi_lap != NULL && ppi->cpi_lap != cpi && ppi->cpi_lap != main_cpi) {
+    err = refresh_comp_shared_coeff_buffers(ppi->cpi_lap, seq_params);
+    if (err != AOM_CODEC_OK) return err;
+  }
+  return AOM_CODEC_OK;
+}
+
 void av1_change_config(struct AV1_COMP *cpi, const AV1EncoderConfig *oxcf,
                        bool is_sb_size_changed) {
   AV1_COMMON *const cm = &cpi->common;
@@ -1051,9 +1145,14 @@ void av1_change_config(struct AV1_COMP *cpi, const AV1EncoderConfig *oxcf,
 
   if (cm->width > cpi->data_alloc_width ||
       cm->height > cpi->data_alloc_height || is_sb_size_changed) {
-    av1_free_pc_tree_recursive(cpi->td.pc_root, av1_num_planes(cm), 0, 0,
-                               cpi->sf.part_sf.partition_search_type);
-    cpi->td.pc_root = NULL;
+    if (cpi->td.pc_root != NULL) {
+      const PmcPoolHeader *const pool = av1_pmc_pool(&cpi->td.shared_coeff_buf);
+      const int prev_planes =
+          pool != NULL ? pool->num_planes : av1_num_planes(cm);
+      av1_free_pc_tree_recursive(cpi->td.pc_root, prev_planes, 0, 0,
+                                 SEARCH_PARTITION);
+      cpi->td.pc_root = NULL;
+    }
     av1_free_context_buffers(cm);
     av1_free_shared_coeff_buffer(&cpi->td.shared_coeff_buf);
     av1_free_sms_tree(&cpi->td);
@@ -1069,6 +1168,11 @@ void av1_change_config(struct AV1_COMP *cpi, const AV1EncoderConfig *oxcf,
                                  ? oxcf->frm_dim_cfg.forced_max_frame_height
                                  : cm->height;
     cpi->frame_size_related_setup_done = false;
+  }
+  const aom_codec_err_t err = refresh_shared_coeff_buffers(cpi);
+  if (err != AOM_CODEC_OK) {
+    aom_internal_error(cm->error, err,
+                       "Failed to allocate shared coeff buffer");
   }
   av1_update_frame_size(cpi);
 
@@ -2813,9 +2917,16 @@ aom_codec_err_t av1_check_initial_width(AV1_COMP *cpi, int use_highbitdepth,
       seq_params->use_highbitdepth != use_highbitdepth ||
       seq_params->subsampling_x != subsampling_x ||
       seq_params->subsampling_y != subsampling_y) {
+    const bool subsampling_changed =
+        seq_params->subsampling_x != subsampling_x ||
+        seq_params->subsampling_y != subsampling_y;
     seq_params->subsampling_x = subsampling_x;
     seq_params->subsampling_y = subsampling_y;
     seq_params->use_highbitdepth = use_highbitdepth;
+    if (subsampling_changed) {
+      const aom_codec_err_t err = refresh_shared_coeff_buffers(cpi);
+      if (err != AOM_CODEC_OK) return err;
+    }
 
     av1_set_speed_features_framesize_independent(cpi, cpi->oxcf.speed);
     av1_set_speed_features_framesize_dependent(cpi, cpi->oxcf.speed);
@@ -2946,7 +3057,7 @@ void av1_set_frame_size(AV1_COMP *cpi, int width, int height) {
       cm->seq_params->sb_size);
 
   // Reset the frame pointers to the current frame size.
-  if (aom_realloc_frame_buffer_huge(
+  if (aom_realloc_frame_buffer(
           &cm->cur_frame->buf, cm->width, cm->height, seq_params->subsampling_x,
           seq_params->subsampling_y, seq_params->use_highbitdepth,
           cpi->oxcf.border_in_pixels, cm->features.byte_alignment, NULL, NULL,

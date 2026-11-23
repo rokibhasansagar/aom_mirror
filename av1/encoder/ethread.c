@@ -11,6 +11,7 @@
 
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "aom_util/aom_pthread.h"
 
@@ -122,7 +123,9 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
     const int min_finished = c + row_mt_sync->sync_range +
                              row_mt_sync->intrabc_extra_top_right_sb_delay;
     int *const finished_col = &row_mt_sync->num_finished_cols[r - 1];
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     if (LIKELY(__atomic_load_n(finished_col, __ATOMIC_ACQUIRE) >=
                min_finished)) {
       return;
@@ -171,7 +174,9 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
   }
 
   if (sig) {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     int *const finished_col = &row_mt_sync->num_finished_cols[r];
     int prev = __atomic_load_n(finished_col, __ATOMIC_SEQ_CST);
     while (prev < cur) {
@@ -211,7 +216,9 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
 #endif  // CONFIG_MULTITHREAD
 }
 
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
 static inline void enc_sync_zero_waiters(int *waiters, int count) {
   for (int k = 0; k < count; ++k) {
     __atomic_store_n(&waiters[k], 0, __ATOMIC_RELAXED);
@@ -242,7 +249,9 @@ static void row_mt_sync_mem_alloc(AV1EncRowMultiThreadSync *row_mt_sync,
   }
 #endif  // CONFIG_MULTITHREAD
 
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   const size_t cols_count = (size_t)rows * 2;
 #else
   const size_t cols_count = (size_t)rows;
@@ -250,7 +259,9 @@ static void row_mt_sync_mem_alloc(AV1EncRowMultiThreadSync *row_mt_sync,
   CHECK_MEM_ERROR(
       cm, row_mt_sync->num_finished_cols,
       aom_malloc(sizeof(*row_mt_sync->num_finished_cols) * cols_count));
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   row_mt_sync->waiters = row_mt_sync->num_finished_cols + rows;
   enc_sync_zero_waiters(row_mt_sync->waiters, rows);
 #endif
@@ -380,7 +391,9 @@ static inline int get_next_job(TileDataEnc *const tile_data,
 
   if (row_mt_sync->next_mi_row < mi_row_end) {
     *current_mi_row = row_mt_sync->next_mi_row;
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_add_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
 #else
     row_mt_sync->num_threads_working++;
@@ -425,7 +438,9 @@ static inline void switch_tile_and_get_next_job(
 #endif
       int theoretical_limit_on_threads =
           AOMMIN((num_b_cols_in_tile + 1) >> 1, num_b_rows_in_tile);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
       int num_threads_working =
           __atomic_load_n(&row_mt_sync->num_threads_working, __ATOMIC_ACQUIRE);
 #else
@@ -571,7 +586,9 @@ static int fp_enc_row_mt_worker_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_sub_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
 #else
     row_mt_sync->num_threads_working--;
@@ -606,7 +623,9 @@ static void launch_loop_filter_rows(AV1_COMMON *cm, EncWorkerData *thread_data,
     const int next_sb_row = AOMMIN(sb_rows - 1, cur_sb_row + 1);
     // Wait for current and next superblock row to finish encoding.
     pthread_mutex_lock(enc_row_mt_mutex_);
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     while (!__atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE) &&
            (enc_row_mt->num_tile_cols_done[cur_sb_row] < cm->tiles.cols ||
             enc_row_mt->num_tile_cols_done[next_sb_row] < cm->tiles.cols)) {
@@ -692,7 +711,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     error_info->setjmp = 0;
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) &&   \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_store_n(&enc_row_mt->row_mt_exit, true, __ATOMIC_RELEASE);
 #else
     enc_row_mt->row_mt_exit = true;
@@ -715,7 +736,7 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     }
     if (thread_data->td != NULL && thread_data->td->pc_root != NULL) {
       av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm),
-                                 0, 0, cpi->sf.part_sf.partition_search_type);
+                                 0, 0, SEARCH_PARTITION);
       thread_data->td->pc_root = NULL;
     }
     return 0;
@@ -751,7 +772,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     row_mt_exit = __atomic_load_n(&enc_row_mt->row_mt_exit, __ATOMIC_ACQUIRE);
 #else
     row_mt_exit = enc_row_mt->row_mt_exit;
@@ -774,6 +797,11 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     // When row_mt_exit is set to true, other workers need not pursue any
     // further jobs.
     if (row_mt_exit) {
+      if (thread_data->td != NULL && thread_data->td->pc_root != NULL) {
+        av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm),
+                                   0, 0, SEARCH_PARTITION);
+        thread_data->td->pc_root = NULL;
+      }
       error_info->setjmp = 0;
       return 1;
     }
@@ -827,7 +855,9 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     pthread_mutex_lock(enc_row_mt_mutex_);
 #endif
     this_tile->abs_sum_level += td->abs_sum_level;
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_sub_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELEASE);
 #else
     row_mt_sync->num_threads_working--;
@@ -874,6 +904,11 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   // setjmp(). Therefore, this function must reset the 'setjmp' field to 0
   // before it returns.
   if (setjmp(error_info->jmp)) {
+    if (thread_data->td != NULL && thread_data->td->pc_root != NULL) {
+      av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm),
+                                 0, 0, SEARCH_PARTITION);
+      thread_data->td->pc_root = NULL;
+    }
     error_info->setjmp = 0;
     return 0;
   }
@@ -1077,21 +1112,7 @@ void av1_init_tile_thread_data(AV1_PRIMARY *ppi, int is_first_pass) {
     if (i > 0) {
       // Allocate thread data.
       ThreadData *td;
-      AOM_CHECK_MEM_ERROR(&ppi->error, td, aom_memalign(32, sizeof(*td)));
-      const size_t mb_end = offsetof(ThreadData, mv_costs_alloc);
-      assert(mb_end >= offsetof(ThreadData, mb) + sizeof(td->mb));
-      td->mb.txfm_search_info.mb_rd_record = NULL;
-      td->mb.inter_modes_info = NULL;
-      for (int p = 0; p < MAX_MB_PLANE; ++p) td->mb.plane[p].src_diff = NULL;
-      td->mb.e_mbd.seg_mask = NULL;
-      td->mb.winner_mode_stats = NULL;
-      td->mb.dqcoeff_buf = NULL;
-      td->mb.sb_stats_cache = NULL;
-      td->mb.sb_fp_stats = NULL;
-#if CONFIG_PARTITION_SEARCH_ORDER
-      td->mb.rdcost = NULL;
-#endif
-      memset((uint8_t *)td + mb_end, 0, sizeof(*td) - mb_end);
+      AOM_CHECK_MEM_ERROR(&ppi->error, td, aom_memalign_zero(32, sizeof(*td)));
       thread_data->original_td = thread_data->td = td;
 
       // Set up shared coeff buffers.
@@ -1695,8 +1716,11 @@ static inline void prepare_enc_workers(AV1_COMP *cpi, AVxWorkerHook hook,
     if (td) {
       av1_dealloc_mb_data(&td->mb, av1_num_planes(cm));
       if (td->pc_root != NULL) {
-        av1_free_pc_tree_recursive(td->pc_root, av1_num_planes(cm), 0, 0,
-                                   cpi->sf.part_sf.partition_search_type);
+        const PmcPoolHeader *const pool = av1_pmc_pool(&td->shared_coeff_buf);
+        const int prev_planes =
+            pool != NULL ? pool->num_planes : av1_num_planes(cm);
+        av1_free_pc_tree_recursive(td->pc_root, prev_planes, 0, 0,
+                                   SEARCH_PARTITION);
         td->pc_root = NULL;
       }
     }
@@ -1733,7 +1757,9 @@ static inline void prepare_enc_workers(AV1_COMP *cpi, AVxWorkerHook hook,
       thread_data->td->rd_counts = cpi->td.rd_counts;
       thread_data->td->mb.obmc_buffer = thread_data->td->obmc_buffer;
 
-      if (av1_use_hash_me(cpi)) {
+      if (!is_stat_generation_stage(cpi) && av1_use_hash_me(cpi) &&
+          (!cpi->sf.rt_sf.use_nonrd_pick_mode ||
+           cpi->sf.rt_sf.rt_use_intrabc)) {
         for (int x = 0; x < 2; x++) {
           if (thread_data->td->hash_value_buffer[x] == NULL) {
             CHECK_MEM_ERROR(
@@ -2103,7 +2129,9 @@ void av1_encode_tiles_row_mt(AV1_COMP *cpi) {
          sizeof(*thread_id_to_tile_id) * MAX_NUM_THREADS);
   memset(enc_row_mt->num_tile_cols_done, 0,
          sizeof(*enc_row_mt->num_tile_cols_done) * sb_rows_in_frame);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   __atomic_store_n(&enc_row_mt->row_mt_exit, false, __ATOMIC_RELEASE);
 #else
   enc_row_mt->row_mt_exit = false;
@@ -2118,7 +2146,9 @@ void av1_encode_tiles_row_mt(AV1_COMP *cpi) {
       // Initialize num_finished_cols to -1 for all rows.
       memset(row_mt_sync->num_finished_cols, -1,
              sizeof(*row_mt_sync->num_finished_cols) * max_sb_rows_in_tile);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
       enc_sync_zero_waiters(row_mt_sync->waiters, max_sb_rows_in_tile);
       __atomic_store_n(&row_mt_sync->num_threads_working, 0, __ATOMIC_RELAXED);
 #else
@@ -2203,7 +2233,9 @@ void av1_fp_encode_tiles_row_mt(AV1_COMP *cpi) {
       // Initialize num_finished_cols to -1 for all rows.
       memset(row_mt_sync->num_finished_cols, -1,
              sizeof(*row_mt_sync->num_finished_cols) * max_mb_rows);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
       enc_sync_zero_waiters(row_mt_sync->waiters, max_mb_rows);
       __atomic_store_n(&row_mt_sync->num_threads_working, 0, __ATOMIC_RELAXED);
 #else
@@ -2884,7 +2916,9 @@ static inline int get_next_job_allintra(
     int *current_mi_row, int mib_size) {
   if (row_mt_sync->next_mi_row < mi_row_end) {
     *current_mi_row = row_mt_sync->next_mi_row;
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_add_fetch(&row_mt_sync->num_threads_working, 1, __ATOMIC_RELAXED);
 #else
     row_mt_sync->num_threads_working++;
@@ -3009,7 +3043,9 @@ static int cal_mb_wiener_var_hook(void *arg1, void *unused) {
 #if CONFIG_MULTITHREAD
     pthread_mutex_lock(enc_row_mt_mutex);
 #endif
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     __atomic_sub_fetch(&intra_row_mt_sync->num_threads_working, 1,
                        __ATOMIC_RELAXED);
 #else
@@ -3058,7 +3094,9 @@ void av1_calc_mb_wiener_var_mt(AV1_COMP *cpi, int num_workers,
   intra_row_mt_sync->next_mi_row = 0;
   memset(intra_row_mt_sync->num_finished_cols, -1,
          sizeof(*intra_row_mt_sync->num_finished_cols) * mi_rows);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   __atomic_store_n(&intra_row_mt_sync->num_threads_working, num_workers,
                    __ATOMIC_RELAXED);
   enc_sync_zero_waiters(intra_row_mt_sync->waiters, mi_rows);

@@ -1420,7 +1420,9 @@ typedef struct {
    * encoding in the ith superblock row.
    */
   int *num_finished_cols;
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   /*!
    * Number of worker threads currently waiting on each superblock row's
    * condvar.
@@ -1470,7 +1472,10 @@ typedef struct TileDataEnc {
 } TileDataEnc;
 
 #if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
-    (defined(__x86_64__) || AOM_ARCH_AARCH64 || defined(_WIN64))
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8) &&                     \
+    (AOM_ARCH_X86_64 || AOM_ARCH_AARCH64 || defined(_WIN64))
 #define AV1_TILE_ABS_SUM_ATOMIC 1
 #else
 #define AV1_TILE_ABS_SUM_ATOMIC 0
@@ -1513,9 +1518,6 @@ typedef struct RD_COUNTS {
 
 typedef struct ThreadData {
   MACROBLOCK mb;
-  // av1_init_tile_thread_data() zeroes from mv_costs_alloc to the end of
-  // ThreadData and explicitly initializes pointer fields inside mb; keep
-  // mv_costs_alloc immediately after mb (see av1_dealloc_mb_data()).
   MvCosts *mv_costs_alloc;
   IntraBCMVCosts *dv_costs_alloc;
   RD_COUNTS rd_counts;

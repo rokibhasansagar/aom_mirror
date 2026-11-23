@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -22,6 +23,8 @@
 
 #include "config/aom_config.h"
 #include "config/av1_rtcd.h"
+
+#include "aom_mem/aom_mem.h"
 
 #include "aom_ports/aom_timer.h"
 #include "av1/common/cdef_block.h"
@@ -609,7 +612,12 @@ TEST_P(CDEFFindDirDualTest, TestSIMDNoMismatch) {
 
 TEST_P(CDEFFindDirDualTest, TestCdefBStride) {
   ACMRandom rnd(ACMRandom::DeterministicSeed());
-  DECLARE_ALIGNED(32, uint16_t, inbuf[CDEF_INBUF_SIZE]);
+  std::unique_ptr<uint16_t, decltype(&aom_free)> inbuf_guard(
+      static_cast<uint16_t *>(
+          aom_memalign(32, CDEF_INBUF_SIZE * sizeof(uint16_t))),
+      &aom_free);
+  ASSERT_NE(inbuf_guard, nullptr);
+  uint16_t *const inbuf = inbuf_guard.get();
   struct BlockPair {
     int r1, c1, r2, c2;
   };
@@ -760,7 +768,12 @@ void CalcMseLvl4Ref(const uint16_t *in, const uint8_t *ref_buf, int ref_stride,
 TEST_P(CDEFMseCalcBlockLvl4Test, TestSIMDNoMismatch) {
   const int damping = GetParam();
   ACMRandom rnd(ACMRandom::DeterministicSeed() + damping);
-  DECLARE_ALIGNED(32, uint16_t, inbuf[CDEF_INBUF_SIZE]);
+  std::unique_ptr<uint16_t, decltype(&aom_free)> inbuf_guard(
+      static_cast<uint16_t *>(
+          aom_memalign(32, CDEF_INBUF_SIZE * sizeof(uint16_t))),
+      &aom_free);
+  ASSERT_NE(inbuf_guard, nullptr);
+  uint16_t *const inbuf = inbuf_guard.get();
   uint16_t *const in = inbuf + CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER;
   constexpr int kRefStride = 197;
   constexpr int kRefRows = 160;
@@ -885,7 +898,12 @@ TEST_P(CDEFMseCalcBlockLvl4Test, TestSIMDNoMismatch) {
 TEST_P(CDEFMseCalcBlockLvl4Test, TestCoverageAndAlignments) {
   const int damping = GetParam();
   ACMRandom rnd(ACMRandom::DeterministicSeed() + 77 + damping);
-  DECLARE_ALIGNED(32, uint16_t, inbuf[CDEF_INBUF_SIZE]);
+  std::unique_ptr<uint16_t, decltype(&aom_free)> inbuf_guard(
+      static_cast<uint16_t *>(
+          aom_memalign(32, CDEF_INBUF_SIZE * sizeof(uint16_t))),
+      &aom_free);
+  ASSERT_NE(inbuf_guard, nullptr);
+  uint16_t *const inbuf = inbuf_guard.get();
   uint16_t *const in = inbuf + CDEF_VBORDER * CDEF_BSTRIDE + CDEF_HBORDER;
   constexpr int kRefStride = 197;
   constexpr int kRefRows = 160;

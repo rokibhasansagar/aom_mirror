@@ -9,11 +9,12 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
-#include "aom_mem/aom_mem.h"
-
-#include <cstdio>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
 
+#include "aom_mem/aom_mem.h"
 #include "gtest/gtest.h"
 
 TEST(AomMemTest, Overflow) {
@@ -26,6 +27,27 @@ TEST(AomMemTest, Overflow) {
   ASSERT_EQ(aom_memalign(64, SIZE_MAX), nullptr);
   ASSERT_EQ(aom_memalign(64, SIZE_MAX - 64), nullptr);
   ASSERT_EQ(aom_memalign(64, SIZE_MAX - 64 - sizeof(size_t) + 2), nullptr);
+  ASSERT_EQ(aom_memalign_zero(1, SIZE_MAX), nullptr);
+  ASSERT_EQ(aom_memalign_zero(64, SIZE_MAX), nullptr);
+  ASSERT_EQ(aom_memalign_zero(64, SIZE_MAX - 64), nullptr);
+  ASSERT_EQ(aom_memalign_zero(64, SIZE_MAX - 64 - sizeof(size_t) + 2), nullptr);
+}
+
+TEST(AomMemTest, MemalignZero) {
+  static constexpr size_t kAligns[] = { 1, 16, 32, 64 };
+  static constexpr size_t kSizes[] = { 1, 17, 256, 4097 };
+  for (size_t align : kAligns) {
+    for (size_t size : kSizes) {
+      void *const p = aom_memalign_zero(align, size);
+      ASSERT_NE(p, nullptr);
+      std::unique_ptr<void, decltype(&aom_free)> guard(p, &aom_free);
+      EXPECT_EQ(reinterpret_cast<uintptr_t>(p) & (align - 1), 0u);
+      const uint8_t *const bytes = static_cast<const uint8_t *>(p);
+      for (size_t i = 0; i < size; ++i) {
+        ASSERT_EQ(bytes[i], 0u) << "align=" << align << " i=" << i;
+      }
+    }
+  }
 }
 
 TEST(AomMemTest, NullParams) {

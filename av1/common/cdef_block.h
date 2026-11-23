@@ -37,10 +37,6 @@
 extern "C" {
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility push(hidden)
-#endif
-
 extern const int cdef_pri_taps[2][2];
 extern const int cdef_sec_taps[2];
 extern const int (*const cdef_directions)[2];
@@ -88,10 +84,6 @@ void av1_cdef_mse_calc_block_lvl4_avx2(
     int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int var[CDEF_NBLOCKS][CDEF_NBLOCKS],
     int damping, int pli, int mi_wide_l2, uint64_t mse[4]);
 #endif  // CONFIG_AV1_ENCODER && HAVE_AVX2
-
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility pop
-#endif
 
 #ifdef __cplusplus
 }  // extern "C"

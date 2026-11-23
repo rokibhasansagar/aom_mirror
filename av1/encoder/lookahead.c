@@ -77,7 +77,7 @@ struct lookahead_ctx *av1_lookahead_init(
     ctx->buf = calloc(depth, sizeof(*ctx->buf));
     if (!ctx->buf) goto fail;
     for (int i = 0; i < depth; i++) {
-      if (aom_realloc_frame_buffer_huge(
+      if (aom_realloc_frame_buffer(
               &ctx->buf[i].img, width, height, subsampling_x, subsampling_y,
               use_highbitdepth, border_in_pixels, byte_alignment, NULL, NULL,
               NULL, alloc_pyramid, 0)) {
@@ -124,10 +124,10 @@ int av1_lookahead_push(struct lookahead_ctx *ctx, const YV12_BUFFER_CONFIG *src,
                    uv_height != buf->img.uv_crop_height;
 
   if (new_dimensions) {
-    if (aom_realloc_frame_buffer_huge(&buf->img, width, height, subsampling_x,
-                                      subsampling_y, use_highbitdepth,
-                                      AOM_BORDER_IN_PIXELS, 0, NULL, NULL, NULL,
-                                      alloc_pyramid, 0))
+    if (aom_realloc_frame_buffer(&buf->img, width, height, subsampling_x,
+                                 subsampling_y, use_highbitdepth,
+                                 AOM_BORDER_IN_PIXELS, 0, NULL, NULL, NULL,
+                                 alloc_pyramid, 0))
       return 1;
   }
   av1_copy_and_extend_frame(src, &buf->img);

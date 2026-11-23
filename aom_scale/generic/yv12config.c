@@ -63,7 +63,7 @@ static int realloc_frame_buffer_aligned(
     const uint64_t uvplane_size, const int aligned_width,
     const int aligned_height, const int uv_width, const int uv_height,
     const int uv_stride, const int uv_border_w, const int uv_border_h,
-    bool alloc_pyramid, int alloc_y_plane_only, bool use_hugepage) {
+    bool alloc_pyramid, int alloc_y_plane_only) {
   if (ybf) {
     const int aom_byte_align = (byte_alignment == 0) ? 1 : byte_alignment;
     const uint64_t frame_size =
@@ -129,9 +129,7 @@ static int realloc_frame_buffer_aligned(
 
       if (frame_size != (size_t)frame_size) return AOM_CODEC_MEM_ERROR;
 
-      ybf->buffer_alloc = use_hugepage
-                              ? (uint8_t *)aom_memalign_huge((size_t)frame_size)
-                              : (uint8_t *)aom_memalign(32, (size_t)frame_size);
+      ybf->buffer_alloc = (uint8_t *)aom_memalign(32, (size_t)frame_size);
       if (!ybf->buffer_alloc) return AOM_CODEC_MEM_ERROR;
 
       ybf->buffer_alloc_sz = (size_t)frame_size;
@@ -235,12 +233,12 @@ static int calc_stride_and_planesize(
   return 0;
 }
 
-static int realloc_frame_buffer_with_hugepage(
-    YV12_BUFFER_CONFIG *ybf, int width, int height, int ss_x, int ss_y,
-    int use_highbitdepth, int border, int byte_alignment,
-    aom_codec_frame_buffer_t *fb, aom_get_frame_buffer_cb_fn_t cb,
-    void *cb_priv, bool alloc_pyramid, int alloc_y_plane_only,
-    bool use_hugepage) {
+int aom_realloc_frame_buffer(YV12_BUFFER_CONFIG *ybf, int width, int height,
+                             int ss_x, int ss_y, int use_highbitdepth,
+                             int border, int byte_alignment,
+                             aom_codec_frame_buffer_t *fb,
+                             aom_get_frame_buffer_cb_fn_t cb, void *cb_priv,
+                             bool alloc_pyramid, int alloc_y_plane_only) {
   if (ybf) {
     int y_stride = 0;
     int uv_stride = 0;
@@ -262,31 +260,9 @@ static int realloc_frame_buffer_with_hugepage(
         ybf, width, height, ss_x, ss_y, use_highbitdepth, border,
         byte_alignment, fb, cb, cb_priv, y_stride, yplane_size, uvplane_size,
         aligned_width, aligned_height, uv_width, uv_height, uv_stride,
-        uv_border_w, uv_border_h, alloc_pyramid, alloc_y_plane_only,
-        use_hugepage);
+        uv_border_w, uv_border_h, alloc_pyramid, alloc_y_plane_only);
   }
   return AOM_CODEC_MEM_ERROR;
-}
-
-int aom_realloc_frame_buffer(YV12_BUFFER_CONFIG *ybf, int width, int height,
-                             int ss_x, int ss_y, int use_highbitdepth,
-                             int border, int byte_alignment,
-                             aom_codec_frame_buffer_t *fb,
-                             aom_get_frame_buffer_cb_fn_t cb, void *cb_priv,
-                             bool alloc_pyramid, int alloc_y_plane_only) {
-  return realloc_frame_buffer_with_hugepage(
-      ybf, width, height, ss_x, ss_y, use_highbitdepth, border, byte_alignment,
-      fb, cb, cb_priv, alloc_pyramid, alloc_y_plane_only, false);
-}
-
-int aom_realloc_frame_buffer_huge(
-    YV12_BUFFER_CONFIG *ybf, int width, int height, int ss_x, int ss_y,
-    int use_highbitdepth, int border, int byte_alignment,
-    aom_codec_frame_buffer_t *fb, aom_get_frame_buffer_cb_fn_t cb,
-    void *cb_priv, bool alloc_pyramid, int alloc_y_plane_only) {
-  return realloc_frame_buffer_with_hugepage(
-      ybf, width, height, ss_x, ss_y, use_highbitdepth, border, byte_alignment,
-      fb, cb, cb_priv, alloc_pyramid, alloc_y_plane_only, true);
 }
 
 int aom_alloc_frame_buffer(YV12_BUFFER_CONFIG *ybf, int width, int height,

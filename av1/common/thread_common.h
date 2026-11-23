@@ -40,7 +40,9 @@ typedef struct AV1LfSyncData {
 #endif
   // Allocate memory to store the loop-filtered superblock index in each row.
   int *cur_sb_col[MAX_MB_PLANE];
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
   // Active waiter count per (plane, row) for waiter-gated wakeup.
   int *waiters[MAX_MB_PLANE];
 #endif
@@ -266,7 +268,9 @@ static inline void enqueue_lf_jobs(AV1LfSync *lf_sync, int start, int stop,
   }
 }
 
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
 static inline void lpf_sync_zero_waiters(int *waiters, int count) {
   for (int k = 0; k < count; ++k) {
     __atomic_store_n(&waiters[k], 0, __ATOMIC_RELAXED);
@@ -293,7 +297,9 @@ static inline void loop_filter_frame_mt_init(
   for (int i = 0; i < MAX_MB_PLANE; i++) {
     memset(lf_sync->cur_sb_col[i], -1,
            sizeof(*(lf_sync->cur_sb_col[i])) * sb_rows);
-#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__))
+#if CONFIG_MULTITHREAD && (defined(__GNUC__) || defined(__clang__)) && \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1) &&                     \
+    defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     lpf_sync_zero_waiters(lf_sync->waiters[i], sb_rows);
 #endif
   }

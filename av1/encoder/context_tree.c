@@ -15,7 +15,9 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/bitops.h"
+#include "aom_ports/sanitizer.h"
 #include "av1/encoder/encoder.h"
 #include "av1/encoder/rd.h"
 
@@ -67,14 +69,15 @@ void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,
   dst_ctx->rd_mode_is_ready = src_ctx->rd_mode_is_ready;
 }
 
-void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
-                                   PC_TREE_SHARED_BUFFERS *shared_bufs,
-                                   struct aom_internal_error_info *error) {
+bool av1_alloc_shared_coeff_buffer(const SequenceHeader *const seq_params,
+                                   PC_TREE_SHARED_BUFFERS *shared_bufs) {
+  memset(shared_bufs, 0, sizeof(*shared_bufs));
   const int num_planes = seq_params->monochrome ? 1 : MAX_MB_PLANE;
   const int max_sb_square_y = 1 << num_pels_log2_lookup[seq_params->sb_size];
   const int max_sb_square_uv = max_sb_square_y >> (seq_params->subsampling_x +
                                                    seq_params->subsampling_y);
-  static_assert((sizeof(PmcPoolHeader) & 31) == 0, "");
+  static_assert(sizeof(PmcPoolHeader) % 32 == 0,
+                "PmcPoolHeader must be 32-byte aligned");
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC unroll 1
 #endif
@@ -82,25 +85,70 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
     const int max_num_pix =
         (i == AOM_PLANE_Y) ? max_sb_square_y : max_sb_square_uv;
     const size_t extra = (i == AOM_PLANE_Y) ? sizeof(PmcPoolHeader) : 0;
-    AOM_CHECK_MEM_ERROR(
-        error, shared_bufs->coeff_buf[i],
-        aom_memalign(32, extra + max_num_pix * sizeof(tran_low_t)));
-    if (i == AOM_PLANE_Y) {
-      memset(shared_bufs->coeff_buf[0], 0, sizeof(PmcPoolHeader));
-      PmcPoolHeader *const pool = (PmcPoolHeader *)shared_bufs->coeff_buf[0];
-      const size_t slab_cap =
-          (seq_params->sb_size == BLOCK_128X128) ? (512u << 10) : (320u << 10);
-      pool->slab_base = (uint8_t *)aom_memalign(32, slab_cap);
-      if (pool->slab_base != NULL) {
-        pool->slab_cap = slab_cap;
-        pool->slab_used = 0;
-      }
-      shared_bufs->coeff_buf[0] =
-          (tran_low_t *)((uint8_t *)shared_bufs->coeff_buf[0] +
-                         sizeof(PmcPoolHeader));
+    uint8_t *const raw =
+        (uint8_t *)aom_memalign(32, extra + max_num_pix * sizeof(tran_low_t));
+    if (raw == NULL) {
+      av1_free_shared_coeff_buffer(shared_bufs);
+      return false;
     }
-    AOM_CHECK_MEM_ERROR(error, shared_bufs->dqcoeff_buf[i],
-                        aom_memalign(32, max_num_pix * sizeof(tran_low_t)));
+    if (i == AOM_PLANE_Y) {
+      memset(raw, 0, sizeof(PmcPoolHeader));
+      PmcPoolHeader *const pool = (PmcPoolHeader *)raw;
+      pool->ss_x = seq_params->subsampling_x;
+      pool->ss_y = seq_params->subsampling_y;
+      pool->sb_size = (uint8_t)seq_params->sb_size;
+      pool->num_planes = (uint8_t)num_planes;
+#if defined(AOM_ADDRESS_SANITIZER)
+      // ASan uses per-PMC heap allocations for redzone checks.
+      const bool use_pmc_slab = false;
+#else
+      const bool use_pmc_slab = true;
+#endif
+      if (use_pmc_slab && pool->ss_x == 1 && pool->ss_y == 1) {
+        pool->slab_cap = (seq_params->sb_size == BLOCK_128X128) ? (512u << 10)
+                                                                : (320u << 10);
+      }
+      shared_bufs->coeff_buf[0] = (tran_low_t *)(raw + sizeof(PmcPoolHeader));
+    } else {
+      shared_bufs->coeff_buf[i] = (tran_low_t *)raw;
+    }
+    shared_bufs->dqcoeff_buf[i] =
+        (tran_low_t *)aom_memalign(32, max_num_pix * sizeof(tran_low_t));
+    if (shared_bufs->dqcoeff_buf[i] == NULL) {
+      av1_free_shared_coeff_buffer(shared_bufs);
+      return false;
+    }
+  }
+  return true;
+}
+
+void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
+                                   PC_TREE_SHARED_BUFFERS *shared_bufs,
+                                   struct aom_internal_error_info *error) {
+  av1_free_shared_coeff_buffer(shared_bufs);
+  if (!av1_alloc_shared_coeff_buffer(seq_params, shared_bufs)) {
+    aom_internal_error(error, AOM_CODEC_MEM_ERROR,
+                       "Failed to allocate shared coeff buffer");
+  }
+}
+
+// Keep cold freelist flush out of av1_alloc_pmc().
+static AOM_NOINLINE void flush_pmc_free_list(PmcPoolHeader *pool) {
+  uint8_t *const slab_base = pool->slab_base;
+  const size_t slab_cap = pool->slab_cap;
+  for (int pal = 0; pal < 2; ++pal) {
+    for (int idx = 0; idx < 11; ++idx) {
+      PICK_MODE_CONTEXT *cur = pool->pmc_free[pal][idx];
+      while (cur != NULL) {
+        PICK_MODE_CONTEXT *next = pmc_get_next_free(cur);
+        if (slab_base == NULL || (uintptr_t)cur < (uintptr_t)slab_base ||
+            (uintptr_t)cur - (uintptr_t)slab_base >= slab_cap) {
+          aom_free(cur);
+        }
+        cur = next;
+      }
+      pool->pmc_free[pal][idx] = NULL;
+    }
   }
 }
 
@@ -108,20 +156,7 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
   if (shared_bufs->coeff_buf[0] != NULL) {
     PmcPoolHeader *pool = (PmcPoolHeader *)shared_bufs->coeff_buf[0] - 1;
     uint8_t *const slab_base = pool->slab_base;
-    const size_t slab_cap = pool->slab_cap;
-    for (int pal = 0; pal < 2; ++pal) {
-      for (int idx = 0; idx < 11; ++idx) {
-        PICK_MODE_CONTEXT *cur = pool->pmc_free[pal][idx];
-        while (cur != NULL) {
-          PICK_MODE_CONTEXT *next = pmc_get_next_free(cur);
-          if (slab_base == NULL || (uintptr_t)cur < (uintptr_t)slab_base ||
-              (uintptr_t)cur - (uintptr_t)slab_base >= slab_cap) {
-            aom_free(cur);
-          }
-          cur = next;
-        }
-      }
-    }
+    flush_pmc_free_list(pool);
     aom_free(slab_base);
     aom_free(pool);
     shared_bufs->coeff_buf[0] = NULL;
@@ -138,16 +173,20 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
 
 static inline void free_pmc_inline(PICK_MODE_CONTEXT *ctx) {
   PmcPoolHeader *pool = (PmcPoolHeader *)ctx->coeff[0] - 1;
+  if (UNLIKELY((pool->ss_x != 1 || pool->ss_y != 1) &&
+               pool->slab_base != NULL) &&
+      (uintptr_t)ctx >= (uintptr_t)pool->slab_base &&
+      (uintptr_t)ctx - (uintptr_t)pool->slab_base < pool->slab_cap) {
+    return;
+  }
   const int use_pal = (ctx->color_index_map[0] != NULL);
   const int idx = pmc_size_idx(ctx->num_4x4_blk);
   pmc_set_next_free(ctx, pool->pmc_free[use_pal][idx]);
   pool->pmc_free[use_pal][idx] = ctx;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static PICK_MODE_CONTEXT *av1_alloc_pmc_slow_impl(
+// Keep cold PMC slab/heap allocation out of av1_alloc_pmc() freelist pop.
+AOM_NOINLINE static PICK_MODE_CONTEXT *av1_alloc_pmc_slow_impl(
     int num_pix, int num_blk, bool use_palette,
     PC_TREE_SHARED_BUFFERS *shared_bufs, bool allow_slab) {
   assert(num_pix > 0 && num_blk > 0 && shared_bufs != NULL);
@@ -162,22 +201,37 @@ static PICK_MODE_CONTEXT *av1_alloc_pmc_slow_impl(
   const size_t pal_sz =
       use_palette ? ((num_pix * sizeof(uint8_t) + 31) & ~(size_t)31) : 0;
   const size_t tx_type_sz = num_blk * sizeof(uint8_t);
-  // Each context keeps its own quantized coefficients (no plane block is
-  // larger than the luma block), so the OUTPUT_ENABLED encode can reuse the
-  // ones its last dry run left (see mark_output_reuse()).
-  const size_t qcoeff_sz =
-      ((size_t)num_pix * sizeof(tran_low_t) + 31) & ~(size_t)31;
-
-  const size_t total_sz =
-      ctx_sz + (size_t)num_planes * (eob_sz + txb_ctx_sz + qcoeff_sz) +
-      2 * pal_sz + tx_type_sz;
-  uint8_t *raw = NULL;
+  // Each context keeps its own quantized coefficients so the OUTPUT_ENABLED
+  // encode can reuse the ones its last dry run left (see mark_output_reuse()).
+  // Sub-8px dimensions clamp chroma to >= 4px (4x16/16x4 -> 4x8/8x4 in 4:2:0,
+  // 4x8 -> 4x8 in 4:2:2), so blocks <= 64 px lose at most one shift.
   PmcPoolHeader *const pool = (PmcPoolHeader *)shared_bufs->coeff_buf[0] - 1;
-  if (allow_slab && LIKELY(pool->slab_base != NULL)) {
-    const size_t aligned_sz = (total_sz + 31) & ~(size_t)31;
-    if (LIKELY(pool->slab_cap - pool->slab_used >= aligned_sz)) {
-      raw = pool->slab_base + pool->slab_used;
-      pool->slab_used += aligned_sz;
+  const size_t qcoeff_y_sz =
+      ((size_t)num_pix * sizeof(tran_low_t) + 31) & ~(size_t)31;
+  const int uv_shift = (num_pix <= 64) ? AOMMAX(pool->ss_x + pool->ss_y - 1, 0)
+                                       : (pool->ss_x + pool->ss_y);
+  const int uv_pix = AOMMAX(num_pix >> uv_shift, 16);
+  const size_t qcoeff_uv_sz =
+      ((size_t)uv_pix * sizeof(tran_low_t) + 31) & ~(size_t)31;
+  const size_t qcoeff_total_sz =
+      (num_planes > 1) ? (qcoeff_y_sz + 2 * qcoeff_uv_sz) : qcoeff_y_sz;
+
+  const size_t total_sz = ctx_sz + (size_t)num_planes * (eob_sz + txb_ctx_sz) +
+                          qcoeff_total_sz + 2 * pal_sz + tx_type_sz;
+  uint8_t *raw = NULL;
+  if (allow_slab && pool->slab_cap > 0 && pool->ss_x == 1 && pool->ss_y == 1) {
+    if (UNLIKELY(pool->slab_base == NULL)) {
+      pool->slab_base = (uint8_t *)aom_memalign(32, pool->slab_cap);
+      if (pool->slab_base == NULL) {
+        pool->slab_cap = 0;
+      }
+    }
+    if (LIKELY(pool->slab_base != NULL)) {
+      const size_t aligned_sz = (total_sz + 31) & ~(size_t)31;
+      if (LIKELY(pool->slab_cap - pool->slab_used >= aligned_sz)) {
+        raw = pool->slab_base + pool->slab_used;
+        pool->slab_used += aligned_sz;
+      }
     }
   }
   if (!raw) {
@@ -193,6 +247,7 @@ static PICK_MODE_CONTEXT *av1_alloc_pmc_slow_impl(
 
   uint8_t *ptr = raw + ctx_sz;
   for (int i = 0; i < num_planes; ++i) {
+    const size_t qcoeff_sz = (i == AOM_PLANE_Y) ? qcoeff_y_sz : qcoeff_uv_sz;
     ctx->coeff[i] = shared_bufs->coeff_buf[i];
     ctx->qcoeff[i] = (tran_low_t *)ptr;
     assert(((uintptr_t)ctx->qcoeff[i] & 31) == 0);
@@ -226,6 +281,12 @@ PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
   const bool use_palette = (num_pix <= MAX_PALETTE_SQUARE) &&
                            cm->features.allow_screen_content_tools;
   PmcPoolHeader *const pool = (PmcPoolHeader *)shared_bufs->coeff_buf[0] - 1;
+  if (UNLIKELY(pool->ss_x != cm->seq_params->subsampling_x ||
+               pool->ss_y != cm->seq_params->subsampling_y)) {
+    flush_pmc_free_list(pool);
+    pool->ss_x = cm->seq_params->subsampling_x;
+    pool->ss_y = cm->seq_params->subsampling_y;
+  }
   const int idx = pmc_size_idx(num_blk);
   PICK_MODE_CONTEXT *ctx = pool->pmc_free[use_palette][idx];
   if (LIKELY(ctx != NULL)) {

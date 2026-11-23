@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/aom_simd.h"
 #include "aom_ports/bitops.h"
 #define SIMD_FUNC(name) name##_avx2
@@ -306,7 +307,7 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
       const uint8_t *s = src + j;
       uint16_t *d = dst + j;
       int h = height;
-      do {
+      for (;;) {
         const __m128i r00 = _mm_loadu_si128((const __m128i *)(s + 0));
         const __m128i r01 = _mm_loadu_si128((const __m128i *)(s + 16));
         const __m128i r02 = _mm_loadu_si128((const __m128i *)(s + 32));
@@ -326,10 +327,10 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
                             _mm256_cvtepu8_epi16(r12));
         _mm256_storeu_si256((__m256i *)(d + ds + 48),
                             _mm256_cvtepu8_epi16(r13));
+        if ((h -= 2) == 0) break;
         s += ss2;
         d += ds2;
-        h -= 2;
-      } while (h > 0);
+      }
       j += 64;
     } while (j <= width - 64);
   }
@@ -338,7 +339,7 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       const __m128i r00 = _mm_loadu_si128((const __m128i *)(s + 0));
       const __m128i r01 = _mm_loadu_si128((const __m128i *)(s + 16));
       const __m128i r10 = _mm_loadu_si128((const __m128i *)(s + ss + 0));
@@ -347,10 +348,10 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
       _mm256_storeu_si256((__m256i *)(d + 16), _mm256_cvtepu8_epi16(r01));
       _mm256_storeu_si256((__m256i *)(d + ds + 0), _mm256_cvtepu8_epi16(r10));
       _mm256_storeu_si256((__m256i *)(d + ds + 16), _mm256_cvtepu8_epi16(r11));
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
     j += 32;
   }
 
@@ -358,15 +359,15 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       const __m128i r0 = _mm_loadu_si128((const __m128i *)s);
       const __m128i r1 = _mm_loadu_si128((const __m128i *)(s + ss));
       _mm256_storeu_si256((__m256i *)d, _mm256_cvtepu8_epi16(r0));
       _mm256_storeu_si256((__m256i *)(d + ds), _mm256_cvtepu8_epi16(r1));
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
     j += 16;
   }
 
@@ -374,15 +375,15 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       const __m128i r0 = _mm_loadl_epi64((const __m128i *)s);
       const __m128i r1 = _mm_loadl_epi64((const __m128i *)(s + ss));
       _mm_storeu_si128((__m128i *)d, _mm_cvtepu8_epi16(r0));
       _mm_storeu_si128((__m128i *)(d + ds), _mm_cvtepu8_epi16(r1));
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
     j += 8;
   }
 
@@ -390,17 +391,17 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       int32_t v0, v1;
       memcpy(&v0, s, 4);
       memcpy(&v1, s + ss, 4);
       _mm_storel_epi64((__m128i *)d, _mm_cvtepu8_epi16(_mm_cvtsi32_si128(v0)));
       _mm_storel_epi64((__m128i *)(d + ds),
                        _mm_cvtepu8_epi16(_mm_cvtsi32_si128(v1)));
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
     j += 4;
   }
 
@@ -408,7 +409,7 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       uint16_t v0, v1;
       memcpy(&v0, s, 2);
       memcpy(&v1, s + ss, 2);
@@ -416,10 +417,10 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
       const uint32_t u1 = (v1 & 0xffu) | ((uint32_t)(v1 & 0xff00u) << 8);
       memcpy(d, &u0, 4);
       memcpy(d + ds, &u1, 4);
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
     j += 2;
   }
 
@@ -427,13 +428,13 @@ void cdef_copy_rect8_8bit_to_16bit_avx2(uint16_t *dst, int dstride,
     const uint8_t *s = src + j;
     uint16_t *d = dst + j;
     int h = height;
-    do {
+    for (;;) {
       d[0] = s[0];
       d[ds] = s[ss];
+      if ((h -= 2) == 0) break;
       s += ss2;
       d += ds2;
-      h -= 2;
-    } while (h > 0);
+    }
   }
 }
 
@@ -562,10 +563,8 @@ static inline void cdef_find_dir_list_avx2(
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
+// Keep chroma 4x4 kernel out-of-line to avoid register spills in dispatcher.
+AOM_NOINLINE static void cdef_mse_calc_block_lvl4_chroma_4x4_avx2(
     const uint16_t *in, const uint8_t *ref_base, int ref_stride,
     const cdef_list *dlist, int cdef_count,
     const int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int damping, int pli,
@@ -1421,10 +1420,8 @@ static inline __m256i combine_pri_even_odd_i8(__m256i pn, __m256i pf,
   return _mm256_add_epi8(s, s);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_mse_calc_block_lvl4_chroma_8x8_fast_avx2(
+// Keep chroma 8x8 fast kernel out-of-line to limit code size and spills.
+AOM_NOINLINE static void cdef_mse_calc_block_lvl4_chroma_8x8_fast_avx2(
     const uint16_t *in, const uint8_t *ref_base, int ref_stride,
     const cdef_list *dlist, int cdef_count,
     const int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int sec_damp_val, int pli,
@@ -1558,10 +1555,8 @@ static void cdef_mse_calc_block_lvl4_chroma_8x8_fast_avx2(
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_mse_calc_block_lvl4_8x8_cold_avx2(
+// Keep cold 16-bit fallback kernel out-of-line from fast 8-bit paths.
+AOM_NOINLINE static void cdef_mse_calc_block_lvl4_8x8_cold_avx2(
     const uint16_t *in, const uint8_t *ref_base, int ref_stride,
     const cdef_list *dlist, int cdef_count,
     const int dir[CDEF_NBLOCKS][CDEF_NBLOCKS],
@@ -1679,10 +1674,8 @@ static void cdef_mse_calc_block_lvl4_8x8_cold_avx2(
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cdef_mse_calc_block_lvl4_luma_core_avx2(
+// Keep luma 8x8 core out-of-line to preserve register allocation per damping.
+AOM_NOINLINE static void cdef_mse_calc_block_lvl4_luma_core_avx2(
     const uint16_t *in, const uint8_t *ref_base, int ref_stride,
     const cdef_list *dlist, int cdef_count,
     const int dir[CDEF_NBLOCKS][CDEF_NBLOCKS],

@@ -176,12 +176,6 @@ int aom_realloc_frame_buffer(YV12_BUFFER_CONFIG *ybf, int width, int height,
                              aom_get_frame_buffer_cb_fn_t cb, void *cb_priv,
                              bool alloc_pyramid, int alloc_y_plane_only);
 
-int aom_realloc_frame_buffer_huge(
-    YV12_BUFFER_CONFIG *ybf, int width, int height, int ss_x, int ss_y,
-    int use_highbitdepth, int border, int byte_alignment,
-    aom_codec_frame_buffer_t *fb, aom_get_frame_buffer_cb_fn_t cb,
-    void *cb_priv, bool alloc_pyramid, int alloc_y_plane_only);
-
 int aom_free_frame_buffer(YV12_BUFFER_CONFIG *ybf);
 
 /*!\endcond */
