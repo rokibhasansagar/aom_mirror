@@ -12,7 +12,9 @@
 #ifndef AOM_AV1_ENCODER_RD_H_
 #define AOM_AV1_ENCODER_RD_H_
 
+#include <assert.h>
 #include <limits.h>
+#include <string.h>
 
 #include "aom/aomcx.h"
 #include "av1/common/blockd.h"

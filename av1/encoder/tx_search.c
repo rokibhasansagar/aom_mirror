@@ -9,17 +9,22 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <inttypes.h>
+#include <string.h>
 
 #include "config/aom_config.h"
 
-#if HAVE_SSE2 && (defined(__SSE2__) || defined(_M_X64) || \
-                  (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
 #include <emmintrin.h>
 #define TX_SEARCH_SSE2 1
 #else
 #define TX_SEARCH_SSE2 0
 #endif
+
+#include "aom_dsp/aom_dsp_common.h"
 
 #include "av1/common/cfl.h"
 #include "av1/common/reconintra.h"
@@ -1108,11 +1113,10 @@ static inline void get_txb_ctx_fast(const BLOCK_SIZE plane_bsize,
 }
 
 #if CONFIG_AV1_HIGHBITDEPTH
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t dist_block_px_domain_hbd(const AV1_COMP *cpi, MACROBLOCK *x,
-                                        uint64_t blk_pack) {
+// Keep rare HBD pixel-domain fallback out of the hot transform RD loop.
+static AOM_NOINLINE int64_t dist_block_px_domain_hbd(const AV1_COMP *cpi,
+                                                     MACROBLOCK *x,
+                                                     uint64_t blk_pack) {
   const int block = (uint16_t)blk_pack;
   const int blk_row = (uint8_t)(blk_pack >> 16);
   const int blk_col = (uint8_t)(blk_pack >> 24);
@@ -1146,11 +1150,10 @@ static int64_t dist_block_px_domain_hbd(const AV1_COMP *cpi, MACROBLOCK *x,
 }
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t dist_block_px_domain_64(const AV1_COMP *cpi, MACROBLOCK *x,
-                                       uint64_t blk_pack) {
+// Keep 64-pt pixel-domain fallback out of the hot transform RD loop.
+static AOM_NOINLINE int64_t dist_block_px_domain_64(const AV1_COMP *cpi,
+                                                    MACROBLOCK *x,
+                                                    uint64_t blk_pack) {
   const int block = (uint16_t)blk_pack;
   const int blk_row = (uint8_t)(blk_pack >> 16);
   const int blk_col = (uint8_t)(blk_pack >> 24);
@@ -1181,11 +1184,10 @@ static int64_t dist_block_px_domain_64(const AV1_COMP *cpi, MACROBLOCK *x,
                                      bsh, blk_row, blk_col, plane_bsize);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t dist_block_px_domain(const AV1_COMP *cpi, MACROBLOCK *x,
-                                    uint64_t blk_pack) {
+// Keep pixel-domain distortion fallback out of the fast coeff-domain path.
+static AOM_NOINLINE int64_t dist_block_px_domain(const AV1_COMP *cpi,
+                                                 MACROBLOCK *x,
+                                                 uint64_t blk_pack) {
 #if CONFIG_AV1_HIGHBITDEPTH
   if (UNLIKELY((int64_t)blk_pack < 0)) {
     return dist_block_px_domain_hbd(cpi, x, blk_pack);
@@ -1336,24 +1338,30 @@ int64_t av1_block_error_qm_c(const tran_low_t *coeff, const tran_low_t *dqcoeff,
 
 static inline int64_t block_error_qm_fast(
     const tran_low_t *coeff, const tran_low_t *dqcoeff, intptr_t block_size,
-    const qm_val_t *qmatrix, const int16_t *scan, int64_t *ssz, int bd) {
-#if HAVE_AVX2
+    const qm_val_t *qmatrix, const qm_val_t *qmatrix_scan, const int16_t *scan,
+    int64_t *ssz, int bd) {
+#if HAVE_AVX2 && (CONFIG_QUANT_MATRIX || CONFIG_AV1_DECODER)
 #if CONFIG_RUNTIME_CPU_DETECT
   const int has_avx2_blk_err = (av1_block_error == av1_block_error_avx2);
 #else
   const int has_avx2_blk_err = 1;
 #endif
   if (ssz == NULL && has_avx2_blk_err) {
-    const qm_val_t *const qmatrix_scan = av1_get_qmatrix_scan(qmatrix);
-    int64_t error =
-        av1_block_error_qm_dist_avx2(coeff, dqcoeff, block_size, qmatrix_scan);
-    if (bd > 8) {
-      const int shift = 2 * (bd - 8);
-      const int rounding = (1 << shift) >> 1;
-      error = (error + rounding) >> shift;
+    const qm_val_t *const qm_scan =
+        qmatrix_scan ? qmatrix_scan : av1_get_qmatrix_scan(qmatrix);
+    if (qm_scan != NULL) {
+      int64_t error =
+          av1_block_error_qm_dist_avx2(coeff, dqcoeff, block_size, qm_scan);
+      if (bd > 8) {
+        const int shift = 2 * (bd - 8);
+        const int rounding = (1 << shift) >> 1;
+        error = (error + rounding) >> shift;
+      }
+      return error;
     }
-    return error;
   }
+#else
+  (void)qmatrix_scan;
 #endif
   int64_t dummy_ssz = 0;
   return av1_block_error_qm(coeff, dqcoeff, block_size, qmatrix, scan,
@@ -1400,7 +1408,7 @@ static inline void dist_block_tx_domain(MACROBLOCK *x, int plane, int block,
     } else {
       const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
       *out_dist = block_error_qm_fast(coeff, dqcoeff, buffer_length, qmatrix,
-                                      scan, sse_ptr, xd->bd);
+                                      NULL, scan, sse_ptr, xd->bd);
     }
   } else {
 #endif
@@ -1410,7 +1418,7 @@ static inline void dist_block_tx_domain(MACROBLOCK *x, int plane, int block,
     } else {
       const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
       *out_dist = block_error_qm_fast(coeff, dqcoeff, buffer_length, qmatrix,
-                                      scan, sse_ptr, 8);
+                                      NULL, scan, sse_ptr, 8);
     }
 #if CONFIG_AV1_HIGHBITDEPTH
   }
@@ -1420,10 +1428,8 @@ static inline void dist_block_tx_domain(MACROBLOCK *x, int plane, int block,
   if (out_sse) *out_sse = RIGHT_SIGNED_SHIFT(this_sse, shift);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint16_t prune_txk_type_separ(
+// Keep heavy separable tx-type pruning out of search_tx_type.
+static AOM_NOINLINE uint16_t prune_txk_type_separ(
     const AV1_COMP *cpi, MACROBLOCK *x, int plane, int block, TX_SIZE tx_size,
     int blk_row, int blk_col, BLOCK_SIZE plane_bsize, int *txk_map,
     int16_t allowed_tx_mask, int prune_factor, const TXB_CTX *const txb_ctx,
@@ -1561,15 +1567,12 @@ static uint16_t prune_txk_type_separ(
   return prune;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint16_t prune_txk_type(const AV1_COMP *cpi, MACROBLOCK *x, int plane,
-                               int block, TX_SIZE tx_size, int blk_row,
-                               int blk_col, BLOCK_SIZE plane_bsize,
-                               int *txk_map, uint16_t allowed_tx_mask,
-                               int prune_factor, const TXB_CTX *const txb_ctx,
-                               int reduced_tx_set_used) {
+// Keep estimated-RD tx-type pruning out of search_tx_type.
+static AOM_NOINLINE uint16_t prune_txk_type(
+    const AV1_COMP *cpi, MACROBLOCK *x, int plane, int block, TX_SIZE tx_size,
+    int blk_row, int blk_col, BLOCK_SIZE plane_bsize, int *txk_map,
+    uint16_t allowed_tx_mask, int prune_factor, const TXB_CTX *const txb_ctx,
+    int reduced_tx_set_used) {
   const AV1_COMMON *cm = &cpi->common;
   MACROBLOCKD *xd = &x->e_mbd;
   int tx_type;
@@ -1825,13 +1828,13 @@ static inline void unset_bit_mask(uint16_t *mask, int val) {
   *mask &= ~(1 << val);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void prune_tx_2D(MACROBLOCK *x, BLOCK_SIZE bsize, TX_SIZE tx_size,
-                        int blk_row, int blk_col, TxSetType tx_set_type,
-                        TX_TYPE_PRUNE_MODE prune_2d_txfm_mode, int *txk_map,
-                        uint16_t *allowed_tx_mask, int *is_txk_map_populated) {
+// Keep 2D tx-type pruning out of the hot transform type search loop.
+static AOM_NOINLINE void prune_tx_2D(MACROBLOCK *x, BLOCK_SIZE bsize,
+                                     TX_SIZE tx_size, int blk_row, int blk_col,
+                                     TxSetType tx_set_type,
+                                     TX_TYPE_PRUNE_MODE prune_2d_txfm_mode,
+                                     int *txk_map, uint16_t *allowed_tx_mask,
+                                     int *is_txk_map_populated) {
   // This table is used because the search order is different from the enum
   // order.
   static const int tx_type_table_2D[16] = {
@@ -2082,9 +2085,6 @@ typedef struct {
   int num_candidates;
 } TxMaskOrder;
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
 static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
                             uint64_t blk_pack, const TXB_CTX *const txb_ctx,
                             int64_t ref_best_rd, TxMaskOrder *order_out) {
@@ -2112,13 +2112,12 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
     // tx_type of PLANE_TYPE_UV should be the same as PLANE_TYPE_Y
     txk_allowed = uv_tx_type;
   } else if ((!is_inter && txfm_params->use_default_intra_tx_type) ||
-             (UNLIKELY(is_inter) &&
+             (is_inter &&
               txfm_params->default_inter_tx_type_prob_thresh == 0)) {
     txk_allowed =
         get_default_tx_type(0, xd, tx_size, cpi->use_screen_content_tools);
-  } else if (UNLIKELY(is_inter &&
-                      txfm_params->default_inter_tx_type_prob_thresh !=
-                          INT_MAX)) {
+  } else if (is_inter &&
+             txfm_params->default_inter_tx_type_prob_thresh != INT_MAX) {
     const FRAME_UPDATE_TYPE update_type =
         get_frame_update_type(&cpi->ppi->gf_group, cpi->gf_frame_index);
     const int *const tx_type_probs =
@@ -2273,8 +2272,7 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
         }
         is_txk_map_populated = 1;
       }
-    } else if (UNLIKELY(txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 &&
-                        is_inter)) {
+    } else if (txfm_params->prune_2d_txfm_mode >= TX_TYPE_PRUNE_1 && is_inter) {
 #if defined(__GNUC__) || defined(__clang__)
       num_allowed = __builtin_popcount(allowed_tx_mask);
 #else
@@ -2301,9 +2299,6 @@ static uint32_t get_tx_mask(const AV1_COMP *cpi, MACROBLOCK *x,
   } else if (UNLIKELY(is_txk_map_populated)) {
     uint64_t order = 0;
     int shift = 0;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int idx = 0; idx < TX_TYPES; ++idx) {
       const int tx_type = txk_map[idx];
       if (tx_type != TX_TYPE_INVALID &&
@@ -2410,10 +2405,10 @@ static inline int predict_dc_only_block(
     // the  normalized block variance is less than ac qstep, then the block is
     // assumed to be a skip block and its rdcost is updated accordingly.
 #if CONFIG_RD_DEBUG
-    av1_invalid_rd_stats(best_rd_stats);
-#else
-    best_rd_stats->zero_rate = 0;
+    memset(best_rd_stats->txb_coeff_cost, 0,
+           sizeof(best_rd_stats->txb_coeff_cost));
 #endif
+    best_rd_stats->zero_rate = 0;
     best_rd_stats->skip_txfm = 1;
 
     x->plane[plane].eobs[block] = 0;
@@ -2455,7 +2450,6 @@ static inline void dist_block_tx_domain_fast(
     int buffer_length, int shift, int is_hbd, TX_SIZE tx_size, TX_TYPE tx_type,
     const qm_val_t *qmatrix, const qm_val_t *qmatrix_scan, int64_t *out_dist,
     int64_t *out_sse) {
-  (void)qmatrix_scan;
   int64_t this_sse;
   int64_t *const sse_ptr = out_sse ? &this_sse : NULL;
 #if CONFIG_AV1_HIGHBITDEPTH
@@ -2467,7 +2461,7 @@ static inline void dist_block_tx_domain_fast(
     } else {
       const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
       *out_dist = block_error_qm_fast(coeff, dqcoeff, buffer_length, qmatrix,
-                                      scan, sse_ptr, xd->bd);
+                                      qmatrix_scan, scan, sse_ptr, xd->bd);
     }
   } else
 #else
@@ -2480,7 +2474,7 @@ static inline void dist_block_tx_domain_fast(
     } else {
       const int16_t *const scan = get_scan(tx_size, tx_type)->scan;
       *out_dist = block_error_qm_fast(coeff, dqcoeff, buffer_length, qmatrix,
-                                      scan, sse_ptr, 8);
+                                      qmatrix_scan, scan, sse_ptr, 8);
     }
   }
 
@@ -2496,13 +2490,9 @@ static AOM_FORCE_INLINE void quantize_lbd_fast(
     TX_SIZE tx_size) {
 #if USE_B_QUANT_NO_TRELLIS
   if (this_skip_trellis) {
+#if !CONFIG_REALTIME_ONLY
     const int quant_b_adapt = cpi->oxcf.q_cfg.quant_b_adapt;
-    if (LIKELY(!quant_b_adapt) && qm_ptr != NULL && iqm_ptr != NULL) {
-      av1_quantize_b_qm(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_QTX,
-                        p->quant_QTX, p->quant_shift_QTX, qcoeff_ptr,
-                        dqcoeff_ptr, p->dequant_QTX, eob_ptr, sc->scan,
-                        sc->iscan, qm_ptr, iqm_ptr, log_scale);
-    } else {
+    if (quant_b_adapt) {
       QUANT_PARAM qparam;
       qparam.log_scale = log_scale;
       qparam.tx_size = tx_size;
@@ -2513,6 +2503,32 @@ static AOM_FORCE_INLINE void quantize_lbd_fast(
       qparam.xform_quant_idx = AV1_XFORM_QUANT_B;
       av1_quantize_b_facade(coeff_ptr, n_coeffs, p, qcoeff_ptr, dqcoeff_ptr,
                             eob_ptr, sc, &qparam);
+      return;
+    }
+#else
+    (void)cpi;
+    (void)tx_size;
+#endif
+    if (qm_ptr != NULL && iqm_ptr != NULL) {
+      av1_quantize_b_qm(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_QTX,
+                        p->quant_QTX, p->quant_shift_QTX, qcoeff_ptr,
+                        dqcoeff_ptr, p->dequant_QTX, eob_ptr, sc->scan,
+                        sc->iscan, qm_ptr, iqm_ptr, log_scale);
+    } else if (log_scale == 0) {
+      aom_quantize_b(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_QTX,
+                     p->quant_QTX, p->quant_shift_QTX, qcoeff_ptr, dqcoeff_ptr,
+                     p->dequant_QTX, eob_ptr, sc->scan, sc->iscan);
+    } else if (log_scale == 1) {
+      aom_quantize_b_32x32(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_QTX,
+                           p->quant_QTX, p->quant_shift_QTX, qcoeff_ptr,
+                           dqcoeff_ptr, p->dequant_QTX, eob_ptr, sc->scan,
+                           sc->iscan);
+    } else {
+      assert(log_scale == 2);
+      aom_quantize_b_64x64(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_QTX,
+                           p->quant_QTX, p->quant_shift_QTX, qcoeff_ptr,
+                           dqcoeff_ptr, p->dequant_QTX, eob_ptr, sc->scan,
+                           sc->iscan);
     }
     return;
   }
@@ -2525,7 +2541,7 @@ static AOM_FORCE_INLINE void quantize_lbd_fast(
     av1_quantize_fp_qm(coeff_ptr, n_coeffs, p->round_fp_QTX, p->quant_fp_QTX,
                        qcoeff_ptr, dqcoeff_ptr, p->dequant_QTX, eob_ptr,
                        sc->scan, sc->iscan, qm_ptr, iqm_ptr, log_scale);
-  } else if (LIKELY(log_scale == 0)) {
+  } else if (log_scale == 0) {
     av1_quantize_fp(coeff_ptr, n_coeffs, p->zbin_QTX, p->round_fp_QTX,
                     p->quant_fp_QTX, p->quant_shift_QTX, qcoeff_ptr,
                     dqcoeff_ptr, p->dequant_QTX, eob_ptr, sc->scan, sc->iscan);
@@ -2599,7 +2615,7 @@ static void search_tx_type(const AV1_COMP *cpi, MACROBLOCK *x,
                        best_tx_type, cpi->do_border_pad);
   }
 
-  if (LIKELY(predict_dc_block)) {
+  if (predict_dc_block) {
     if (UNLIKELY(predict_dc_only_block(x, plane, plane_bsize, tx_size, block,
                                        blk_row, blk_col, qstep, is_hbd,
                                        best_rd_stats, &block_sse, &block_mse_q8,
@@ -2631,7 +2647,7 @@ static void search_tx_type(const AV1_COMP *cpi, MACROBLOCK *x,
     txk_order = DCT_DCT;
     num_tx_candidates = 1;
   } else if (plane) {
-    if (LIKELY(uv_tx_type == DCT_DCT)) {
+    if (uv_tx_type == DCT_DCT) {
       txk_allowed = DCT_DCT;
       tx_mask = 1 << DCT_DCT;
       txk_order = DCT_DCT;
@@ -2740,16 +2756,19 @@ static void search_tx_type(const AV1_COMP *cpi, MACROBLOCK *x,
   txfm_param.is_hbd = is_hbd;
   txfm_param.tx_set_type = EXT_TX_SET_ALL16;
 
-  const bool use_qmatrix =
-      cm->quant_params.using_qmatrix && !lossless && !check_satd_skip_trellis;
+  const bool use_qmatrix = cm->quant_params.using_qmatrix && !lossless;
   const qm_val_t *const seg_qmatrix =
       use_qmatrix ? xd->plane[plane].seg_qmatrix[seg_id][tx_size] : NULL;
   const qm_val_t *const seg_iqmatrix =
       use_qmatrix ? xd->plane[plane].seg_iqmatrix[seg_id][tx_size] : NULL;
+#if CONFIG_QUANT_MATRIX || CONFIG_AV1_DECODER
   const qm_val_t *const seg_qmatrix_scan =
       (use_qmatrix && txfm_params->use_qm_dist_metric && seg_qmatrix != NULL)
           ? av1_get_qmatrix_scan(seg_qmatrix)
           : NULL;
+#else
+  const qm_val_t *const seg_qmatrix_scan = NULL;
+#endif
 
   if (num_tx_candidates == 0) {
     if ((allowed_tx_mask & (allowed_tx_mask - 1)) == 0) {
@@ -2762,9 +2781,6 @@ static void search_tx_type(const AV1_COMP *cpi, MACROBLOCK *x,
     } else {
       uint32_t mask = allowed_tx_mask;
       int shift = 0;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         txk_order |= (uint64_t)
 #if defined(__GNUC__) || defined(__clang__)
@@ -3021,7 +3037,8 @@ static void search_tx_type(const AV1_COMP *cpi, MACROBLOCK *x,
   assert(best_rd != INT64_MAX);
 
 #if CONFIG_RD_DEBUG
-  av1_invalid_rd_stats(best_rd_stats);
+  memset(best_rd_stats->txb_coeff_cost, 0,
+         sizeof(best_rd_stats->txb_coeff_cost));
 #endif
   best_rd_stats->rate = best_rate;
   best_rd_stats->dist = best_dist;
@@ -3115,6 +3132,7 @@ static inline void tx_type_rd(const AV1_COMP *cpi, MACROBLOCK *x,
                               int64_t ref_rdcost) {
   assert(is_inter_block(x->e_mbd.mi[0]));
   RD_STATS this_rd_stats;
+  av1_init_rd_stats(&this_rd_stats);
   search_tx_type(cpi, x,
                  pack_tx_blk_args(block, blk_row, blk_col, 0,
                                   (BLOCK_SIZE)plane_bsize, tx_size, ftxs_mode),
@@ -3204,6 +3222,7 @@ static inline void try_tx_block_split(
       if (offsetc >= max_blocks_wide) continue;
 
       RD_STATS this_rd_stats;
+      av1_init_rd_stats(&this_rd_stats);
       int this_cost_valid = 1;
       select_tx_block(cpi, x, offsetr, offsetc, block, sub_txs, depth + 1,
                       plane_bsize, ta, tl, tx_above, tx_left, &this_rd_stats,
@@ -3540,12 +3559,12 @@ static inline void choose_smallest_tx_size(const AV1_COMP *const cpi,
 }
 
 #if !CONFIG_REALTIME_ONLY
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void ml_predict_intra_tx_depth_prune(MACROBLOCK *x, int blk_row,
-                                            int blk_col, BLOCK_SIZE bsize,
-                                            TX_SIZE tx_size) {
+// Keep ML tx-depth feature extraction out of the recursive split caller.
+static AOM_NOINLINE void ml_predict_intra_tx_depth_prune(MACROBLOCK *x,
+                                                         int blk_row,
+                                                         int blk_col,
+                                                         BLOCK_SIZE bsize,
+                                                         TX_SIZE tx_size) {
   // Currently NN model based pruning is supported only when largest transform
   // size is 8x8 and matches the current block size in 8-bit non-lossless mode.
   if (tx_size != TX_8X8 || bsize != BLOCK_8X8) return;
@@ -3761,6 +3780,7 @@ static inline void choose_tx_size_type_from_rd(const AV1_COMP *const cpi,
     }
 
     RD_STATS this_rd_stats;
+    av1_init_rd_stats(&this_rd_stats);
     // When the speed feature use_rd_based_breakout_for_intra_tx_search is
     // enabled, use the known minimum best_rd for early termination.
     const int64_t rd_thresh =
@@ -3830,6 +3850,7 @@ static inline void block_rd_txfm_multi(
   get_txb_ctx_fast(plane_bsize, tx_size, plane, pta, ptl, &txb_ctx);
 
   RD_STATS this_rd_stats;
+  av1_init_rd_stats(&this_rd_stats);
   const uint64_t blk_pack = pack_hi | (uint16_t)block |
                             ((uint32_t)(uint8_t)blk_row << 16) |
                             ((uint32_t)(uint8_t)blk_col << 24);
@@ -4454,6 +4475,7 @@ int av1_txfm_uvrd(const AV1_COMP *const cpi, MACROBLOCK *x, RD_STATS *rd_stats,
   int is_cost_valid = 1;
   for (int plane = 1; plane < MAX_MB_PLANE; ++plane) {
     RD_STATS this_rd_stats;
+    av1_init_rd_stats(&this_rd_stats);
     int64_t chroma_ref_best_rd = ref_best_rd;
     // For inter blocks, refined ref_best_rd is used for early exit
     // For intra blocks, even though current rd crosses ref_best_rd, early
@@ -4514,6 +4536,7 @@ void av1_txfm_rd_in_plane(MACROBLOCK *x, const AV1_COMP *cpi,
   const uint64_t pack_hi =
       pack_tx_blk_args(0, 0, 0, plane, plane_bsize, plane_tx_size, ftxs_mode);
 
+  av1_init_rd_stats(rd_stats);
   if (plane_bsize == tx_bsize) {
     if (!is_inter) {
       av1_predict_intra_block_facade(cm, xd, plane, 0, 0, plane_tx_size);
@@ -4561,7 +4584,6 @@ void av1_txfm_rd_in_plane(MACROBLOCK *x, const AV1_COMP *cpi,
 
   ENTROPY_CONTEXT t_above[MAX_MIB_SIZE];
   ENTROPY_CONTEXT t_left[MAX_MIB_SIZE];
-  av1_init_rd_stats(rd_stats);
   av1_get_entropy_contexts(plane_bsize, pd, t_above, t_left);
   const uint8_t txw_unit = tx_size_wide_unit[plane_tx_size];
   const uint8_t txh_unit = tx_size_high_unit[plane_tx_size];

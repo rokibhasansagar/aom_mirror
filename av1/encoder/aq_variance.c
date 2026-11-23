@@ -23,12 +23,12 @@
 #include "av1/encoder/segmentation.h"
 #include "av1/encoder/dwt.h"
 #include "config/aom_config.h"
+
+#if !CONFIG_REALTIME_ONLY
 #if HAVE_AVX2 && (defined(__GNUC__) || defined(__clang__)) && \
     (defined(__x86_64__) || defined(__i386__))
 #include <immintrin.h>
 #endif
-
-#if !CONFIG_REALTIME_ONLY
 static const double rate_ratio[MAX_SEGMENTS] = { 2.2, 1.7, 1.3, 1.0,
                                                  0.9, .8,  .7,  .6 };
 
@@ -266,6 +266,7 @@ __attribute__((target("avx2"))) static unsigned int get_variance_boost_avx2(
     variances[j] = v;
   }
 
+  _mm256_zeroupper();
   return (variances[31] + (variances[39] * 2) + variances[47] + 2) / 4;
 }
 #endif

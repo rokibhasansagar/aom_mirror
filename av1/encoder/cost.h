@@ -12,6 +12,8 @@
 #ifndef AOM_AV1_ENCODER_COST_H_
 #define AOM_AV1_ENCODER_COST_H_
 
+#include <assert.h>
+
 #include "aom_dsp/entcode.h"
 #include "aom_dsp/prob.h"
 #include "aom/aom_integer.h"
@@ -50,29 +52,8 @@ static inline int av1_cost_symbol(aom_cdf_prob p15) {
   return av1_cost_symbol_clamped(clamped);
 }
 
-static inline void av1_cost_tokens_from_cdf(int *costs, const aom_cdf_prob *cdf,
-                                            const int *inv_map) {
-  int prev_icdf = CDF_PROB_TOP;
-  if (inv_map) {
-    for (int i = 0;; ++i) {
-      const int cur_icdf = cdf[i];
-      const int p15 =
-          clamp(prev_icdf - cur_icdf, EC_MIN_PROB, CDF_PROB_TOP - 1);
-      prev_icdf = cur_icdf;
-      costs[inv_map[i]] = av1_cost_symbol_clamped(p15);
-      if (cur_icdf == 0) break;
-    }
-  } else {
-    for (int i = 0;; ++i) {
-      const int cur_icdf = cdf[i];
-      const int p15 =
-          clamp(prev_icdf - cur_icdf, EC_MIN_PROB, CDF_PROB_TOP - 1);
-      prev_icdf = cur_icdf;
-      costs[i] = av1_cost_symbol_clamped(p15);
-      if (cur_icdf == 0) break;
-    }
-  }
-}
+void av1_cost_tokens_from_cdf(int *costs, const aom_cdf_prob *cdf,
+                              const int *inv_map);
 
 #ifdef __cplusplus
 }  // extern "C"

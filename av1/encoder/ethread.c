@@ -122,15 +122,21 @@ void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
     const int min_finished = c + row_mt_sync->sync_range +
                              row_mt_sync->intrabc_extra_top_right_sb_delay;
     const int *const finished_col = &row_mt_sync->num_finished_cols[r - 1];
+#if defined(__ATOMIC_ACQUIRE) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
     if (LIKELY(__atomic_load_n(finished_col, __ATOMIC_ACQUIRE) >=
                min_finished)) {
       return;
     }
+#endif
     pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r - 1];
     pthread_cond_t *const cond = &row_mt_sync->cond_[r - 1];
     pthread_mutex_lock(mutex);
 
+#if defined(__ATOMIC_ACQUIRE) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
+    while (__atomic_load_n(finished_col, __ATOMIC_RELAXED) < min_finished) {
+#else
     while (*finished_col < min_finished) {
+#endif
       pthread_cond_wait(cond, mutex);
     }
     pthread_mutex_unlock(mutex);
@@ -166,9 +172,16 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
     // num_finished_cols[r] is not overwritten with a smaller value thus
     // preventing the infinite waiting of threads in the relevant sync_read()
     // function.
-    const int next_cols = AOMMAX(row_mt_sync->num_finished_cols[r], cur);
+#if defined(__ATOMIC_ACQUIRE) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
+    const int prev_cols =
+        __atomic_load_n(&row_mt_sync->num_finished_cols[r], __ATOMIC_RELAXED);
+    const int next_cols = AOMMAX(prev_cols, cur);
     __atomic_store_n(&row_mt_sync->num_finished_cols[r], next_cols,
                      __ATOMIC_RELEASE);
+#else
+    const int next_cols = AOMMAX(row_mt_sync->num_finished_cols[r], cur);
+    row_mt_sync->num_finished_cols[r] = next_cols;
+#endif
 
     pthread_cond_signal(&row_mt_sync->cond_[r]);
     pthread_mutex_unlock(mutex);

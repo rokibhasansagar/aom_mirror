@@ -22,6 +22,16 @@
 
 #include "av1/common/scale.h"
 #include "config/aom_config.h"
+
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#include <emmintrin.h>
+#define ENCODER_DILATE_SSE2 1
+#else
+#define ENCODER_DILATE_SSE2 0
+#endif
+
 #include "config/aom_dsp_rtcd.h"
 
 #include "aom/aomcx.h"
@@ -37,6 +47,7 @@
 #include "aom_dsp/ssim.h"
 #endif
 #include "aom_ports/aom_timer.h"
+#include "aom_ports/bitops.h"
 #include "aom_ports/mem.h"
 #include "aom_util/aom_pthread.h"
 #if CONFIG_BITSTREAM_DEBUG
@@ -2086,10 +2097,6 @@ static void estimate_screen_content(AV1_COMP *cpi, FeatureFlags *features) {
                                   counts_2 * kBlockArea * 30 > area);
 }
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 // Macro that helps debug the screen content mode 2 mechanism
 // #define OUTPUT_SCR_DET_MODE2_STATS
 
@@ -2142,7 +2149,7 @@ uint8_t av1_find_dominant_value(const uint8_t *src, int stride, int rows,
  */
 void av1_dilate_block(const uint8_t *src, int src_stride, uint8_t *dilated,
                       int dilated_stride, int rows, int cols) {
-#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+#if ENCODER_DILATE_SSE2
   if (LIKELY(rows == 16 && cols == 16)) {
     DECLARE_ALIGNED(16, uint8_t, value_count[256]);
     const __m128i zero = _mm_setzero_si128();
@@ -2157,7 +2164,12 @@ void av1_dilate_block(const uint8_t *src, int src_stride, uint8_t *dilated,
       const uint8_t b0 = row[0];
       const int m =
           _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8((char)b0)));
+#if defined(__GNUC__) || defined(__clang__)
       int c = __builtin_ctz(~(unsigned int)m);
+#else
+      const unsigned int inv_m = ~(unsigned int)m;
+      int c = get_msb(inv_m ^ (inv_m - 1));
+#endif
       uint32_t cnt = (value_count[b0] = (uint8_t)(value_count[b0] + c));
       if (cnt > dominant_value_count) {
         dominant_value = b0;

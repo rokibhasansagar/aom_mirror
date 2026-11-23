@@ -9,12 +9,24 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <float.h>
 #include <inttypes.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "config/aom_config.h"
 
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#include <emmintrin.h>
+#define PARTITION_SEARCH_SSE2 1
+#else
+#define PARTITION_SEARCH_SSE2 0
+#endif
+
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/txfm_common.h"
 #include "aom_ports/bitops.h"
 
@@ -42,13 +54,6 @@
 
 #if CONFIG_TUNE_VMAF
 #include "av1/encoder/tune_vmaf.h"
-#endif
-
-#if HAVE_SSE2 && (defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64))
-#include <emmintrin.h>
-#define PARTITION_SEARCH_SSE2 1
-#else
-#define PARTITION_SEARCH_SSE2 0
 #endif
 
 #if PARTITION_SEARCH_SSE2
@@ -307,9 +312,12 @@ static void update_txfm_count(MACROBLOCK *x, MACROBLOCKD *xd,
   }
 }
 
-static __attribute__((noinline)) void tx_partition_count_update(
-    const AV1_COMMON *const cm, MACROBLOCK *x, BLOCK_SIZE plane_bsize,
-    FRAME_COUNTS *td_counts, uint8_t allow_update_cdf) {
+// Keep cold tx partition count update out of hot mode search frames.
+static AOM_NOINLINE void tx_partition_count_update(const AV1_COMMON *const cm,
+                                                   MACROBLOCK *x,
+                                                   BLOCK_SIZE plane_bsize,
+                                                   FRAME_COUNTS *td_counts,
+                                                   uint8_t allow_update_cdf) {
   MACROBLOCKD *xd = &x->e_mbd;
   const int mi_width = mi_size_wide[plane_bsize];
   const int mi_height = mi_size_high[plane_bsize];
@@ -371,8 +379,10 @@ static void set_txfm_context(MACROBLOCKD *xd, TX_SIZE tx_size, int blk_row,
   }
 }
 
-static __attribute__((noinline)) void tx_partition_set_contexts(
-    const AV1_COMMON *const cm, MACROBLOCKD *xd, BLOCK_SIZE plane_bsize) {
+// Keep cold tx partition context update out of hot mode search frames.
+static AOM_NOINLINE void tx_partition_set_contexts(const AV1_COMMON *const cm,
+                                                   MACROBLOCKD *xd,
+                                                   BLOCK_SIZE plane_bsize) {
   const int mi_width = mi_size_wide[plane_bsize];
   const int mi_height = mi_size_high[plane_bsize];
   const TX_SIZE max_tx_size = get_vartx_max_txsize(xd, plane_bsize, 0);
@@ -391,9 +401,11 @@ static __attribute__((noinline)) void tx_partition_set_contexts(
   }
 }
 
-static __attribute__((noinline)) void update_zeromv_cnt(
-    const AV1_COMP *const cpi, const MB_MODE_INFO *const mi, int mi_row,
-    int mi_col, BLOCK_SIZE bsize) {
+// Isolate zero-MV stat bookkeeping from the hot pick_sb_modes caller.
+static AOM_NOINLINE void update_zeromv_cnt(const AV1_COMP *const cpi,
+                                           const MB_MODE_INFO *const mi,
+                                           int mi_row, int mi_col,
+                                           BLOCK_SIZE bsize) {
   if (mi->ref_frame[0] != LAST_FRAME || !is_inter_block(mi) ||
       mi->segment_id > CR_SEGMENT_ID_BOOST2) {
     return;
@@ -449,13 +461,13 @@ static void encode_superblock(const AV1_COMP *const cpi, TileDataEnc *tile_data,
       cm, &cpi->winner_mode_params, txfm_params,
       cpi->sf.winner_mode_sf.enable_winner_mode_for_tx_size_srch, 1);
 
-  if (LIKELY(!is_inter)) {
+  if (!is_inter) {
     const int is_chroma_ref = xd->is_chroma_ref;
-    xd->cfl.store_y = (CFL_ALLOWED_TYPE)((num_planes > 1) &&
-                                         (LIKELY(is_chroma_ref)
-                                              ? (mbmi->uv_mode == UV_CFL_PRED)
-                                              : 1));
-    const int max_planes = LIKELY(is_chroma_ref) ? num_planes : 1;
+    xd->cfl.store_y =
+        (CFL_ALLOWED_TYPE)((num_planes > 1) &&
+                           (is_chroma_ref ? (mbmi->uv_mode == UV_CFL_PRED)
+                                          : 1));
+    const int max_planes = is_chroma_ref ? num_planes : 1;
     const TRELLIS_OPT_TYPE enable_trellis =
         cpi->optimize_seg_arr[mbmi->segment_id];
     for (int plane = 0; plane < max_planes; ++plane) {
@@ -692,31 +704,28 @@ static void setup_block_rdmult_slow(const AV1_COMP *cpi, MACROBLOCK *x,
                                     int mi_row, int mi_col, BLOCK_SIZE bsize,
                                     AQ_MODE aq_mode, MB_MODE_INFO *mbmi);
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void setup_block_rdmult(const AV1_COMP *cpi, MACROBLOCK *x, int mi_row,
-                               int mi_col, BLOCK_SIZE bsize, AQ_MODE aq_mode,
-                               MB_MODE_INFO *mbmi) {
-  if (LIKELY(((int)aq_mode | cpi->sf.rt_sf.use_nonrd_pick_mode |
-              x->rdmult_delta_qindex) == 0 &&
-             cpi->oxcf.mode == ALLINTRA)) {
+// Keep rdmult setup out of line so partition recursion avoids code bloat.
+static AOM_NOINLINE void setup_block_rdmult(const AV1_COMP *cpi, MACROBLOCK *x,
+                                            int mi_row, int mi_col,
+                                            BLOCK_SIZE bsize, AQ_MODE aq_mode,
+                                            MB_MODE_INFO *mbmi) {
+  if (((int)aq_mode | cpi->sf.rt_sf.use_nonrd_pick_mode |
+       x->rdmult_delta_qindex) == 0 &&
+      cpi->oxcf.mode == ALLINTRA) {
     if (mbmi != NULL && mbmi->partition == PARTITION_NONE) return;
     const aom_tune_metric fast_tuning = cpi->oxcf.tune_cfg.tuning;
     if (fast_tuning == AOM_TUNE_PSNR) {
-      if (LIKELY(bsize != cpi->common.seq_params->sb_size)) return;
-    } else if (LIKELY(((1u << fast_tuning) &
-                       ((1u << AOM_TUNE_SSIM) | (1u << AOM_TUNE_IQ) |
-                        (1u << AOM_TUNE_SSIMULACRA2))) != 0)) {
-      if (LIKELY((unsigned)bsize < BLOCK_SIZES_ALL &&
-                 ((1u << bsize) & SUB_16X16_BSIZE_MASK) != 0))
-        return;
-      if (LIKELY(bsize == BLOCK_16X16)) {
+      if (bsize != cpi->common.seq_params->sb_size) return;
+    } else if (((1u << fast_tuning) &
+                ((1u << AOM_TUNE_SSIM) | (1u << AOM_TUNE_IQ) |
+                 (1u << AOM_TUNE_SSIMULACRA2))) != 0) {
+      if ((unsigned)bsize < BLOCK_SIZES_ALL &&
+          ((1u << bsize) & (SUB_16X16_BSIZE_MASK | (1u << BLOCK_16X16))) != 0) {
         const int num_cols = (cpi->common.mi_params.mi_cols + 3) >> 2;
         const double scale =
             cpi->ssim_rdmult_scaling_factors[(mi_row >> 2) * num_cols +
                                              (mi_col >> 2)];
-        int rdmult = (int)((double)x->mb_energy * scale + 0.5);
+        int rdmult = (int)((double)cpi->rd.RDMULT * scale + 0.5);
         rdmult = AOMMAX(rdmult, 0);
         av1_set_error_per_bit(&x->errorperbit, rdmult);
         rdmult = (int)(((int64_t)rdmult * x->intra_sb_rdmult_modifier) >> 7);
@@ -728,12 +737,12 @@ static void setup_block_rdmult(const AV1_COMP *cpi, MACROBLOCK *x, int mi_row,
   setup_block_rdmult_slow(cpi, x, mi_row, mi_col, bsize, aq_mode, mbmi);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void setup_block_rdmult_slow(const AV1_COMP *cpi, MACROBLOCK *x,
-                                    int mi_row, int mi_col, BLOCK_SIZE bsize,
-                                    AQ_MODE aq_mode, MB_MODE_INFO *mbmi) {
+// Keep full AQ/delta-q/SSIM rdmult path out of the ALLINTRA fast check.
+static AOM_NOINLINE void setup_block_rdmult_slow(const AV1_COMP *cpi,
+                                                 MACROBLOCK *x, int mi_row,
+                                                 int mi_col, BLOCK_SIZE bsize,
+                                                 AQ_MODE aq_mode,
+                                                 MB_MODE_INFO *mbmi) {
   const aom_tune_metric tuning = cpi->oxcf.tune_cfg.tuning;
   const BLOCK_SIZE sb_size = cpi->common.seq_params->sb_size;
 
@@ -762,8 +771,8 @@ static void setup_block_rdmult_slow(const AV1_COMP *cpi, MACROBLOCK *x,
 
 #if !CONFIG_REALTIME_ONLY
   if (cpi->cb_delta_rdmult_enabled && !cpi->sf.rt_sf.use_nonrd_pick_mode) {
-    if (LIKELY(aq_mode == NO_AQ && cpi->oxcf.mode == ALLINTRA &&
-               bsize != sb_size)) {
+    if (aq_mode == NO_AQ && cpi->oxcf.mode == ALLINTRA && bsize != sb_size &&
+        !cpi->vaq_refresh) {
       x->rdmult = x->mb_energy;
     } else if (x->rdmult_delta_qindex != 0 || cpi->oxcf.mode != ALLINTRA ||
                aq_mode != NO_AQ) {
@@ -771,7 +780,9 @@ static void setup_block_rdmult_slow(const AV1_COMP *cpi, MACROBLOCK *x,
     }
   }
 #endif  // !CONFIG_REALTIME_ONLY
-  if (aq_mode == NO_AQ && bsize == sb_size) x->mb_energy = x->rdmult;
+  if (aq_mode == NO_AQ && bsize == sb_size && !cpi->vaq_refresh) {
+    x->mb_energy = x->rdmult;
+  }
 
   if (tuning == AOM_TUNE_SSIM || tuning == AOM_TUNE_IQ ||
       tuning == AOM_TUNE_SSIMULACRA2) {
@@ -844,12 +855,12 @@ static inline void update_part_ctx_fast(MACROBLOCKD *xd, int mi_row, int mi_col,
                      mi_size_high[bsize]);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void update_ext_part_ctx_fast(MACROBLOCKD *xd, int mi_row, int mi_col,
-                                     BLOCK_SIZE subsize, BLOCK_SIZE bsize,
-                                     PARTITION_TYPE partition) {
+// Keep external partition context update out of hot partition recursion.
+static AOM_NOINLINE void update_ext_part_ctx_fast(MACROBLOCKD *xd, int mi_row,
+                                                  int mi_col,
+                                                  BLOCK_SIZE subsize,
+                                                  BLOCK_SIZE bsize,
+                                                  PARTITION_TYPE partition) {
   if (bsize < BLOCK_8X8) return;
   if (partition == PARTITION_SPLIT) {
     if (bsize == BLOCK_8X8) {
@@ -891,14 +902,12 @@ static void update_ext_part_ctx_fast(MACROBLOCKD *xd, int mi_row, int mi_col,
          partition_context_lookup[bs1].left, h_sub);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void set_offsets_sub_intra(const AV1_COMP *const cpi,
-                                  const TileInfo *const tile,
-                                  MACROBLOCK *const x, int mi_row, int mi_col,
-                                  BLOCK_SIZE bsize, int set_seg_id,
-                                  int set_tx_map) {
+// Keep sub-intra offset path separate from main av1_set_offsets prologue.
+static AOM_NOINLINE void set_offsets_sub_intra(const AV1_COMP *const cpi,
+                                               const TileInfo *const tile,
+                                               MACROBLOCK *const x, int mi_row,
+                                               int mi_col, BLOCK_SIZE bsize,
+                                               int set_seg_id, int set_tx_map) {
   const AV1_COMMON *const cm = &cpi->common;
   const int num_planes = LIKELY(!cm->seq_params->monochrome) ? MAX_MB_PLANE : 1;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -1225,7 +1234,7 @@ static AOM_FORCE_INLINE void set_offsets_core(const AV1_COMP *const cpi,
     x->plane[2].src.stride = src_uv_stride;
   }
 
-  if (UNLIKELY(!frame_is_intra_only(cm) || av1_allow_intrabc(cm))) {
+  if (!frame_is_intra_only(cm) || av1_allow_intrabc(cm)) {
     av1_set_mv_limits(mi_params, &x->mv_limits, mi_row, mi_col, mi_height,
                       mi_width, cpi->oxcf.border_in_pixels);
   }
@@ -1265,7 +1274,7 @@ static AOM_FORCE_INLINE void set_offsets_core(const AV1_COMP *const cpi,
     const int chroma_ref =
         (((~mi_row & mi_height & ss_y) | (~mi_col & mi_width & ss_x)) & 1) ^ 1;
     xd->is_chroma_ref = chroma_ref;
-    if (LIKELY(chroma_ref)) {
+    if (chroma_ref) {
       MB_MODE_INFO **base_mi =
           &mi_ptr[(mi_row & ss_y ? -mi_stride : 0) - (mi_col & ss_x)];
       xd->chroma_above_mbmi =
@@ -1295,12 +1304,11 @@ void av1_set_offsets_without_segment_id(const AV1_COMP *const cpi,
   set_offsets_core(cpi, tile, x, mi_row, mi_col, bsize);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-void av1_set_offsets(const AV1_COMP *const cpi, const TileInfo *const tile,
-                     MACROBLOCK *const x, int mi_row, int mi_col,
-                     BLOCK_SIZE bsize) {
+// Avoid inlining full block offset setup into every recursive partition caller.
+AOM_NOINLINE void av1_set_offsets(const AV1_COMP *const cpi,
+                                  const TileInfo *const tile,
+                                  MACROBLOCK *const x, int mi_row, int mi_col,
+                                  BLOCK_SIZE bsize) {
 #ifndef NDEBUG
   x->last_set_offsets_loc.mi_row = mi_row;
   x->last_set_offsets_loc.mi_col = mi_col;
@@ -1333,14 +1341,8 @@ void av1_set_offsets(const AV1_COMP *const cpi, const TileInfo *const tile,
       if (xmis > 0 && ymis > 0) {
         const uint8_t *row_map = map + r * seg_stride + c;
         uint8_t segment_id = MAX_SEGMENTS;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         do {
           int x_idx = xmis;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
           do {
             --x_idx;
             segment_id = AOMMIN(segment_id, row_map[x_idx]);
@@ -1446,7 +1448,7 @@ static void pick_sb_modes_ex(AV1_COMP *const cpi, TileDataEnc *tile_data,
 
   AV1_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
-  if (LIKELY(fast_intra_sb)) {
+  if (fast_intra_sb) {
     set_offsets_sub_intra(cpi, &tile_data->tile_info, x, mi_row, mi_col, bsize,
                           1, 0);
   } else {
@@ -1534,10 +1536,10 @@ static void pick_sb_modes_ex(AV1_COMP *const cpi, TileDataEnc *tile_data,
 
   // Save rdmult before it might be changed, so it can be restored later.
   const int orig_rdmult = x->rdmult;
-  if (UNLIKELY(partition != PARTITION_NONE ||
-               (((int)aq_mode | cpi->sf.rt_sf.use_nonrd_pick_mode |
-                 x->rdmult_delta_qindex) != 0) ||
-               cpi->oxcf.mode != ALLINTRA)) {
+  if (partition != PARTITION_NONE ||
+      (((int)aq_mode | cpi->sf.rt_sf.use_nonrd_pick_mode |
+        x->rdmult_delta_qindex) != 0) ||
+      cpi->oxcf.mode != ALLINTRA) {
     setup_block_rdmult(cpi, x, mi_row, mi_col, bsize, aq_mode, mbmi);
     av1_set_error_per_bit(&x->errorperbit, x->rdmult);
     av1_rd_cost_update(x->rdmult, &best_rd);
@@ -1555,7 +1557,7 @@ static void pick_sb_modes_ex(AV1_COMP *const cpi, TileDataEnc *tile_data,
 
   // Find best coding mode & reconstruct the MB so it is available
   // as a predictor for MBs that follow in the SB
-  if (LIKELY(frame_is_intra_only(cm))) {
+  if (frame_is_intra_only(cm)) {
 #if CONFIG_COLLECT_COMPONENT_TIMING
     start_timing(cpi, av1_rd_pick_intra_mode_sb_time);
 #endif
@@ -1642,8 +1644,9 @@ static inline void pick_sb_modes(AV1_COMP *const cpi, TileDataEnc *tile_data,
                    ctx, &best_rd, 0);
 }
 
-static __attribute__((noinline)) void update_inter_stats(
-    const AV1_COMMON *const cm, ThreadData *td, int seg_ref_active);
+// Keep cold inter stat updates out of hot encode_b / update_state callers.
+static AOM_NOINLINE void update_inter_stats(const AV1_COMMON *const cm,
+                                            ThreadData *td, int seg_ref_active);
 
 static void update_stats(const AV1_COMMON *const cm, ThreadData *td) {
   MACROBLOCK *x = &td->mb;
@@ -1653,13 +1656,13 @@ static void update_stats(const AV1_COMMON *const cm, ThreadData *td) {
       segfeature_active(&cm->seg, mbmi->segment_id, SEG_LVL_REF_FRAME);
 
 #if !CONFIG_ENTROPY_STATS
-  if (LIKELY(frame_is_intra_only(cm))) {
+  if (frame_is_intra_only(cm)) {
     FRAME_CONTEXT *fc = xd->tile_ctx;
     if (LIKELY(!seg_ref_active)) {
       const int skip_ctx = av1_get_skip_txfm_context(xd);
       update_cdf(fc->skip_txfm_cdfs[skip_ctx], mbmi->skip_txfm, 2);
     }
-    if (LIKELY(!is_inter_block(mbmi))) {
+    if (!is_inter_block(mbmi)) {
       av1_sum_intra_stats(cm, td->counts, xd, mbmi, xd->above_mbmi,
                           xd->left_mbmi, 1);
     }
@@ -1678,8 +1681,10 @@ static void update_stats(const AV1_COMMON *const cm, ThreadData *td) {
   update_inter_stats(cm, td, seg_ref_active);
 }
 
-static __attribute__((noinline)) void update_inter_stats(
-    const AV1_COMMON *const cm, ThreadData *td, int seg_ref_active) {
+// Keep cold inter stat updates out of hot encode_b / update_state callers.
+static AOM_NOINLINE void update_inter_stats(const AV1_COMMON *const cm,
+                                            ThreadData *td,
+                                            int seg_ref_active) {
   MACROBLOCK *x = &td->mb;
   MACROBLOCKD *const xd = &x->e_mbd;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -2127,33 +2132,16 @@ static void encode_b(const AV1_COMP *const cpi, TileDataEnc *tile_data,
   MACROBLOCK *const x = &td->mb;
   MACROBLOCKD *xd = &x->e_mbd;
 
-  if (LIKELY(fast_intra_sb)) {
+  if (fast_intra_sb) {
     set_offsets_sub_intra(cpi, tile, x, mi_row, mi_col, bsize, 0, 1);
   } else {
     av1_set_offsets_without_segment_id(cpi, tile, x, mi_row, mi_col, bsize);
   }
   const int origin_mult = x->rdmult;
-  if (UNLIKELY(cpi->oxcf.mode != ALLINTRA ||
-               (is_trellis_used(cpi->sf.rd_sf.optimize_coefficients, dry_run) &&
-                (int)cpi->oxcf.tune_cfg.tuning != 0))) {
-    // setup_block_rdmult() returns early for sub-16x16 blocks under
-    // SSIM/IQ/SSIMULACRA2 (valid during RDO search after visiting 16x16, but
-    // encode_sb only calls encode_b at leaf blocks). Pass BLOCK_16X16 for those
-    // tunings to match av1_set_ssim_rdmult() bit-exactly.
-    // NOTE: Skipping this for non-bit-exact speed gives 0.0% gain (+0.4%..+1.1%
-    // CPU, +2.7% tune=ssim size) as encode_b runs once per final block.
-    const unsigned int tuning = (unsigned int)cpi->oxcf.tune_cfg.tuning;
-    const int ssim_family_tuning =
-        tuning < 32u &&
-        (((1u << tuning) & ((1u << AOM_TUNE_SSIM) | (1u << AOM_TUNE_IQ) |
-                            (1u << AOM_TUNE_SSIMULACRA2))) != 0);
-    const BLOCK_SIZE rdmult_bsize =
-        (cpi->oxcf.mode == ALLINTRA && ssim_family_tuning &&
-         x->rdmult_delta_qindex == 0 && (unsigned)bsize < BLOCK_SIZES_ALL &&
-         ((1u << bsize) & SUB_16X16_BSIZE_MASK) != 0)
-            ? BLOCK_16X16
-            : bsize;
-    setup_block_rdmult(cpi, x, mi_row, mi_col, rdmult_bsize, NO_AQ, NULL);
+  if (cpi->oxcf.mode != ALLINTRA ||
+      (is_trellis_used(cpi->sf.rd_sf.optimize_coefficients, dry_run) &&
+       ((int)cpi->oxcf.tune_cfg.tuning != 0 || x->rdmult_delta_qindex != 0))) {
+    setup_block_rdmult(cpi, x, mi_row, mi_col, bsize, NO_AQ, NULL);
   }
   MB_MODE_INFO *mbmi = xd->mi[0];
   mbmi->partition = partition;
@@ -2275,8 +2263,7 @@ static void encode_b(const AV1_COMP *const cpi, TileDataEnc *tile_data,
   // level (x->mbmi_ext) to frame level (cpi->mbmi_ext_info.frame_base). This
   // frame level buffer (cpi->mbmi_ext_info.frame_base) will be used during
   // bitstream preparation.
-  if (UNLIKELY(!dry_run &&
-               (!frame_is_intra_only(cm) || av1_allow_intrabc(cm)))) {
+  if (!dry_run && (!frame_is_intra_only(cm) || av1_allow_intrabc(cm))) {
     av1_copy_mbmi_ext_to_mbmi_ext_frame(
         x->mbmi_ext_frame, &x->mbmi_ext,
         av1_ref_frame_type(xd->mi[0]->ref_frame));
@@ -4014,11 +4001,9 @@ static AOM_FORCE_INLINE void return_pmc_to_pool(PmcPoolHeader *pool,
   aom_free(ctx);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static PICK_MODE_CONTEXT *alloc_pmc_slow(const PartSearchFixedCtx *sctx,
-                                         BLOCK_SIZE bsize) {
+// Keep cold PMC heap fallback out of the arena allocation fast path.
+static AOM_NOINLINE PICK_MODE_CONTEXT *alloc_pmc_slow(
+    const PartSearchFixedCtx *sctx, BLOCK_SIZE bsize) {
   PICK_MODE_CONTEXT *ctx =
       av1_alloc_pmc(sctx->cpi, bsize, &sctx->td->shared_coeff_buf);
   if (!ctx) {
@@ -4103,20 +4088,9 @@ static inline PC_TREE *alloc_pc_node_arena(
     node->partitioning = PARTITION_NONE;
     node->block_size = bsize;
     node->none = NULL;
-  } else if (bsize == BLOCK_8X8) {
-    node->partitioning = PARTITION_NONE;
-    node->block_size = bsize;
-    node->none = NULL;
-    node->horizontal[0] = NULL;
-    node->horizontal[1] = NULL;
-    node->vertical[0] = NULL;
-    node->vertical[1] = NULL;
-    node->split[0] = NULL;
-    node->split[1] = NULL;
-    node->split[2] = NULL;
-    node->split[3] = NULL;
   } else {
-    memset(node, 0, sizeof(*node));
+    assert(bsize < BLOCK_SIZES_ALL);
+    memset(node, 0, sizeof(*node));  // Zeroes all child/PMC pointers.
     node->partitioning = PARTITION_NONE;
     node->block_size = bsize;
   }
@@ -4141,7 +4115,7 @@ static void free_pc_subtree_arena(PcTreeArena *arena, PmcPoolHeader *pool,
       if (node->vertical[i] != NULL)
         return_pmc_to_pool(pool, node->vertical[i]);
     }
-    if (node->block_size > BLOCK_8X8) {
+    if (node->block_size >= BLOCK_8X8) {
       if (node->horizontala[0] != NULL) {
         for (int i = 0; i < 3; ++i)
           if (node->horizontala[i] != NULL)
@@ -4162,20 +4136,19 @@ static void free_pc_subtree_arena(PcTreeArena *arena, PmcPoolHeader *pool,
           if (node->verticalb[i] != NULL)
             return_pmc_to_pool(pool, node->verticalb[i]);
       }
-      if (node->horizontal4[0] != NULL) {
-        for (int i = 0; i < 4; ++i)
-          if (node->horizontal4[i] != NULL)
-            return_pmc_to_pool(pool, node->horizontal4[i]);
-      }
-      if (node->vertical4[0] != NULL) {
-        for (int i = 0; i < 4; ++i)
-          if (node->vertical4[i] != NULL)
-            return_pmc_to_pool(pool, node->vertical4[i]);
+      if (node->block_size > BLOCK_8X8) {
+        if (node->horizontal4[0] != NULL) {
+          for (int i = 0; i < 4; ++i)
+            if (node->horizontal4[i] != NULL)
+              return_pmc_to_pool(pool, node->horizontal4[i]);
+        }
+        if (node->vertical4[0] != NULL) {
+          for (int i = 0; i < 4; ++i)
+            if (node->vertical4[i] != NULL)
+              return_pmc_to_pool(pool, node->vertical4[i]);
+        }
       }
     }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < 4; ++i) {
       if (node->split[i] != NULL) {
         free_pc_subtree_arena(arena, pool, node->split[i], to_freelist);
@@ -4205,7 +4178,7 @@ static inline void prune_pc_node_keep_best_none(PcTreeArena *arena,
     FREE_ARENA_PMC_PTR(pool, pc_tree->vertical[0]);
     FREE_ARENA_PMC_PTR(pool, pc_tree->vertical[1]);
   }
-  if (pc_tree->block_size > BLOCK_8X8) {
+  if (pc_tree->block_size >= BLOCK_8X8) {
     if (pc_tree->horizontala[0] != NULL && part != PARTITION_HORZ_A) {
       for (int i = 0; i < 3; ++i)
         FREE_ARENA_PMC_PTR(pool, pc_tree->horizontala[i]);
@@ -4222,19 +4195,18 @@ static inline void prune_pc_node_keep_best_none(PcTreeArena *arena,
       for (int i = 0; i < 3; ++i)
         FREE_ARENA_PMC_PTR(pool, pc_tree->verticalb[i]);
     }
-    if (pc_tree->horizontal4[0] != NULL && part != PARTITION_HORZ_4) {
-      for (int i = 0; i < 4; ++i)
-        FREE_ARENA_PMC_PTR(pool, pc_tree->horizontal4[i]);
-    }
-    if (pc_tree->vertical4[0] != NULL && part != PARTITION_VERT_4) {
-      for (int i = 0; i < 4; ++i)
-        FREE_ARENA_PMC_PTR(pool, pc_tree->vertical4[i]);
+    if (pc_tree->block_size > BLOCK_8X8) {
+      if (pc_tree->horizontal4[0] != NULL && part != PARTITION_HORZ_4) {
+        for (int i = 0; i < 4; ++i)
+          FREE_ARENA_PMC_PTR(pool, pc_tree->horizontal4[i]);
+      }
+      if (pc_tree->vertical4[0] != NULL && part != PARTITION_VERT_4) {
+        for (int i = 0; i < 4; ++i)
+          FREE_ARENA_PMC_PTR(pool, pc_tree->vertical4[i]);
+      }
     }
   }
   if (part != PARTITION_SPLIT && pc_tree->split[0] != NULL) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < 4; ++i) {
       if (pc_tree->split[i] != NULL) {
         free_pc_subtree_arena(arena, pool, pc_tree->split[i], 1);
@@ -4253,15 +4225,11 @@ static bool rd_pick_partition_rec(
     RD_RECT_PART_WIN_INFO *rect_part_win_info, int is_sb_root);
 
 #if !CONFIG_COLLECT_PARTITION_STATS && !CONFIG_COLLECT_COMPONENT_TIMING
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static bool rd_pick_partition_sq_leaf(const PartSearchFixedCtx *sctx,
-                                      int mi_row, int mi_col, BLOCK_SIZE bsize,
-                                      RD_STATS *rd_cost,
-                                      const RD_STATS *best_rdc_in,
-                                      PC_TREE *pc_tree, int64_t *none_rd,
-                                      int blk_idx) {
+// Keep leaf block search out-of-line to limit recursive stack frame growth.
+static AOM_NOINLINE bool rd_pick_partition_sq_leaf(
+    const PartSearchFixedCtx *sctx, int mi_row, int mi_col, BLOCK_SIZE bsize,
+    RD_STATS *rd_cost, const RD_STATS *best_rdc_in, PC_TREE *pc_tree,
+    int64_t *none_rd, int blk_idx) {
   if (UNLIKELY(best_rdc_in->rdcost < 0)) {
     av1_invalid_rd_stats(rd_cost);
     return false;
@@ -5125,9 +5093,6 @@ static void ab_partitions_search(
   };
 
   // Loop over AB partition types.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (AB_PART_TYPE ab_part_type = start_type; ab_part_type <= end_type;
        ab_part_type++) {
     const PARTITION_TYPE part_type = ab_part_type + PARTITION_HORZ_A;
@@ -5138,9 +5103,6 @@ static void ab_partitions_search(
     }
 
     blk_params.subsize = get_partition_subsize(bsize, part_type);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < SUB_PARTITIONS_AB; i++) {
       if (cur_part_ctxs[ab_part_type][i] != NULL) {
         return_pmc_to_pool(sctx->pmc_pool, cur_part_ctxs[ab_part_type][i]);
@@ -5828,15 +5790,14 @@ static void split_partition_search(const PartSearchFixedCtx *sctx,
                                     subsize == x->sb_enc.min_partition_size &&
                                     x->sb_enc.max_partition_size >= subsize);
   const int use_fast_4x4 = (subsize == BLOCK_4X4) & leaf_ok;
-  const int use_fast_8x8 = (subsize == BLOCK_8X8) & leaf_ok;
+  const int use_fast_8x8 =
+      (subsize == BLOCK_8X8) & leaf_ok &
+      (cpi->sf.part_sf.intra_cnn_based_part_prune_level <= 1);
 #else
   const int use_fast_4x4 = 0;
 #endif
 
   PcTreeArena *const arena = sctx->arena;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
     if (pc_tree->split[i] == NULL) {
       if (LIKELY(arena != NULL)) {
@@ -5869,9 +5830,6 @@ static void split_partition_search(const PartSearchFixedCtx *sctx,
   }
 #endif
   // Recursive partition search on 4 sub-blocks.
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (idx = 0; idx < SUB_PARTITIONS_SPLIT && sum_rdc.rdcost < best_rdc->rdcost;
        ++idx) {
     const int x_idx = (idx & 1) * blk_params.mi_step;
@@ -7011,13 +6969,7 @@ static void log_sub_block_var(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bs,
     } else
 #endif
     {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int row = 0; row < bh_mi; ++row) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int col = 0; col < bw_mi; ++col) {
           const int var = row_var_info[col].var;
           min_var_4x4 = AOMMIN(min_var_4x4, var);
@@ -7028,12 +6980,15 @@ static void log_sub_block_var(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bs,
     }
     const int64_t var_a = (int64_t)max_var_4x4 + 16;
     const int64_t var_b = (int64_t)min_var_4x4 + 16;
-    if (LIKELY(var_a * 10000 <= 200855 * var_b)) {
+    if (var_a * 10000 <= 200855 * var_b) {
       *var_min = 0.0;
       *var_max = 0.0;
-    } else {
+    } else if (var_a * 10000 >= 200856 * var_b) {
       *var_min = (min_var_4x4 <= 5) ? 0.0 : 2.0;
       *var_max = (min_var_4x4 <= 5) ? 4.0 : 8.0;
+    } else {
+      *var_min = log1p((double)min_var_4x4 / 16.0);
+      *var_max = log1p((double)max_var_4x4 / 16.0);
     }
     return;
   }
@@ -7041,7 +6996,8 @@ static void log_sub_block_var(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bs,
   const uint8_t *const src_buf = x->plane[0].src.buf;
   const int src_stride = x->plane[0].src.stride;
 #if PARTITION_SEARCH_SSE2
-  if (LIKELY(!is_hbd && bh > 0 && bw > 0)) {
+  if (!is_hbd && bh > 0 && bw > 0 &&
+      cpi->ppi->fn_ptr[BLOCK_4X4].vf != aom_variance4x4_c) {
     const __m128i zero = _mm_setzero_si128();
     __m128i vmin = _mm_set1_epi32(INT_MAX);
     __m128i vmax = _mm_setzero_si128();
@@ -7146,17 +7102,11 @@ static void log_sub_block_var(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bs,
 #endif
   {
     aom_variance_fn_t vf = cpi->ppi->fn_ptr[BLOCK_4X4].vf;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < bh; i += MI_SIZE) {
       const int row_idx = mi_row_in_sb + (i >> MI_SIZE_LOG2);
       Block4x4VarInfo *const row_var_info =
           src_var_info + row_idx * sb_mi_wide + mi_col_in_sb;
       const uint8_t *const row_src = src_buf + i * src_stride;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int j = 0; j < bw; j += MI_SIZE) {
         const int var =
             av1_calc_normalized_variance(vf, row_src + j, src_stride, is_hbd);
@@ -7250,7 +7200,7 @@ static bool rd_pick_partition_rec(
   assert(mi_size_wide[bsize] == mi_size_high[bsize]);
 
   // Set buffers and offsets.
-  if (LIKELY(!is_sb_root && sctx->fast_intra_sb)) {
+  if (!is_sb_root && sctx->fast_intra_sb) {
     set_offsets_sub_intra(cpi, tile_info, x, mi_row, mi_col, bsize, 1, 1);
   } else {
     av1_set_offsets(cpi, tile_info, x, mi_row, mi_col, bsize);
@@ -7299,7 +7249,7 @@ static bool rd_pick_partition_rec(
 
   // Set the context (`set_offsets_sub_intra` already set
   // above/left_txfm_context).
-  if (UNLIKELY(is_sb_root || !sctx->fast_intra_sb)) {
+  if (is_sb_root || !sctx->fast_intra_sb) {
     xd->above_txfm_context =
         cm->above_contexts.txfm[tile_info->tile_row] + mi_col;
     xd->left_txfm_context =
@@ -7633,10 +7583,8 @@ static void release_sb_arena_tree(const PartSearchFixedCtx *sctx) {
 // (av1_free_pc_tree_recursive()) cannot release. So a local error handler is
 // installed for the search: on aom_internal_error(), the tree and the arena are
 // released here and then the error is forwarded to the caller's error_info.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static bool rd_pick_partition_sb_arena(
+// Out-of-line to keep setjmp/cleanup stack frames out of the caller.
+static AOM_NOINLINE bool rd_pick_partition_sb_arena(
     const PartSearchFixedCtx *sctx, int mi_row, int mi_col, BLOCK_SIZE bsize,
     RD_STATS *rd_cost, RD_STATS best_rdc, PC_TREE *pc_tree,
     SIMPLE_MOTION_DATA_TREE *sms_tree, int64_t *none_rd,

@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/bitops.h"
 #include "av1/encoder/encoder.h"
 #include "av1/encoder/rd.h"
@@ -75,9 +76,6 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
   const int max_sb_square_y = 1 << num_pels_log2_lookup[seq_params->sb_size];
   const int max_sb_square_uv = max_sb_square_y >> (seq_params->subsampling_x +
                                                    seq_params->subsampling_y);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int i = 0; i < num_planes; i++) {
     const int max_num_pix =
         (i == AOM_PLANE_Y) ? max_sb_square_y : max_sb_square_uv;
@@ -136,10 +134,8 @@ static inline void free_pmc_inline(PICK_MODE_CONTEXT *ctx) {
   pool->pmc_free[use_pal][idx] = ctx;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static PICK_MODE_CONTEXT *av1_alloc_pmc_slow(
+// Keep cold arena growth and allocation out of the hot av1_alloc_pmc path.
+static AOM_NOINLINE PICK_MODE_CONTEXT *av1_alloc_pmc_slow(
     int num_pix, int num_blk, bool use_palette,
     PC_TREE_SHARED_BUFFERS *shared_bufs) {
   // Size plane arrays by shared_bufs capacity rather than per-frame
@@ -260,7 +256,7 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
         if (pc_tree->vertical[i] != NULL) free_pmc_inline(pc_tree->vertical[i]);
       }
 #if !CONFIG_REALTIME_ONLY
-      if (bsize > BLOCK_8X8 && partition_search_type != VAR_BASED_PARTITION) {
+      if (bsize >= BLOCK_8X8 && partition_search_type != VAR_BASED_PARTITION) {
         if (pc_tree->horizontala[0] != NULL) {
           for (int i = 0; i < 3; ++i)
             if (pc_tree->horizontala[i] != NULL)
@@ -281,15 +277,17 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
             if (pc_tree->verticalb[i] != NULL)
               free_pmc_inline(pc_tree->verticalb[i]);
         }
-        if (pc_tree->horizontal4[0] != NULL) {
-          for (int i = 0; i < 4; ++i)
-            if (pc_tree->horizontal4[i] != NULL)
-              free_pmc_inline(pc_tree->horizontal4[i]);
-        }
-        if (pc_tree->vertical4[0] != NULL) {
-          for (int i = 0; i < 4; ++i)
-            if (pc_tree->vertical4[i] != NULL)
-              free_pmc_inline(pc_tree->vertical4[i]);
+        if (bsize > BLOCK_8X8) {
+          if (pc_tree->horizontal4[0] != NULL) {
+            for (int i = 0; i < 4; ++i)
+              if (pc_tree->horizontal4[i] != NULL)
+                free_pmc_inline(pc_tree->horizontal4[i]);
+          }
+          if (pc_tree->vertical4[0] != NULL) {
+            for (int i = 0; i < 4; ++i)
+              if (pc_tree->vertical4[i] != NULL)
+                free_pmc_inline(pc_tree->vertical4[i]);
+          }
         }
       }
 #endif
@@ -323,7 +321,7 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
       FREE_PMC_NODE(pc_tree->vertical[i]);
   }
 #if !CONFIG_REALTIME_ONLY
-  if (bsize > BLOCK_8X8) {
+  if (bsize >= BLOCK_8X8) {
     if (pc_tree->horizontala[0] != NULL &&
         (!keep_best || (partition != PARTITION_HORZ_A))) {
       for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->horizontala[i]);
@@ -340,13 +338,15 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
         (!keep_best || (partition != PARTITION_VERT_B))) {
       for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->verticalb[i]);
     }
-    if (pc_tree->horizontal4[0] != NULL &&
-        (!keep_best || (partition != PARTITION_HORZ_4))) {
-      for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->horizontal4[i]);
-    }
-    if (pc_tree->vertical4[0] != NULL &&
-        (!keep_best || (partition != PARTITION_VERT_4))) {
-      for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->vertical4[i]);
+    if (bsize > BLOCK_8X8) {
+      if (pc_tree->horizontal4[0] != NULL &&
+          (!keep_best || (partition != PARTITION_HORZ_4))) {
+        for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->horizontal4[i]);
+      }
+      if (pc_tree->vertical4[0] != NULL &&
+          (!keep_best || (partition != PARTITION_VERT_4))) {
+        for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->vertical4[i]);
+      }
     }
   }
 #endif

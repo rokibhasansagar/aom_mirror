@@ -9,9 +9,22 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include "config/aom_config.h"
+
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#include <emmintrin.h>
+#define ENCODEFRAME_UTILS_SSE2 1
+#else
+#define ENCODEFRAME_UTILS_SSE2 0
+#endif
+
 #include "aom/aom_codec.h"
 #include "aom/internal/aom_codec_internal.h"
 #include <stdlib.h>
+
+#include "aom_dsp/aom_dsp_common.h"
 
 #include "av1/common/common_data.h"
 #include "av1/common/quant_common.h"
@@ -213,7 +226,7 @@ void av1_update_state(const AV1_COMP *const cpi, ThreadData *td,
   TxfmSearchInfo *txfm_info = &x->txfm_search_info;
 
   *mi_addr = *mi;
-  if (UNLIKELY(!frame_is_intra_only(cm) || av1_allow_intrabc(cm))) {
+  if (!frame_is_intra_only(cm) || av1_allow_intrabc(cm)) {
     copy_mbmi_ext_frame_to_mbmi_ext(&x->mbmi_ext, &ctx->mbmi_ext_best,
                                     av1_ref_frame_type(ctx->mic.ref_frame));
   }
@@ -260,7 +273,7 @@ void av1_update_state(const AV1_COMP *const cpi, ThreadData *td,
   }
 
   // Count zero motion vector.
-  if (UNLIKELY(!dry_run && !frame_is_intra_only(cm))) {
+  if (!dry_run && !frame_is_intra_only(cm)) {
     const MV mv = mi->mv[0].as_mv;
     if (is_inter_block(mi) && mi->ref_frame[0] == LAST_FRAME &&
         abs(mv.row) < 8 && abs(mv.col) < 8) {
@@ -332,7 +345,7 @@ void av1_update_state(const AV1_COMP *const cpi, ThreadData *td,
     }
   }
 #endif
-  if (UNLIKELY(!frame_is_intra_only(cm))) {
+  if (!frame_is_intra_only(cm)) {
     if (is_inter_block(mi) && cm->features.interp_filter == SWITCHABLE) {
       // When the frame interp filter is SWITCHABLE, several cases that always
       // use the default type (EIGHTTAP_REGULAR) are described in
@@ -343,7 +356,7 @@ void av1_update_state(const AV1_COMP *const cpi, ThreadData *td,
     }
   }
 
-  if (UNLIKELY(cm->seq_params->order_hint_info.enable_ref_frame_mvs)) {
+  if (cm->seq_params->order_hint_info.enable_ref_frame_mvs) {
     const int x_mis = AOMMIN(bw, mi_params->mi_cols - mi_col);
     const int y_mis = AOMMIN(bh, mi_params->mi_rows - mi_row);
     av1_copy_frame_mvs(cm, mi, mi_row, mi_col, x_mis, y_mis);
@@ -435,7 +448,7 @@ static void update_palette_cdf(MACROBLOCKD *xd, const MB_MODE_INFO *const mbmi,
   }
 }
 
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
 static inline void update_cdf_13_sse2(aom_cdf_prob *cdf, int8_t val) {
   const int count = cdf[13];
   const __m128i rate = _mm_cvtsi32_si128(5 + (count >> 4));
@@ -544,7 +557,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
   aom_cdf_prob *const y_mode_cdf =
       intraonly ? get_y_mode_cdf(fc, above_mi, left_mi)
                 : fc->y_mode_cdf[size_group_lookup[bsize]];
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
   update_cdf_13_sse2(y_mode_cdf, y_mode);
 #else
   update_cdf(y_mode_cdf, y_mode, INTRA_MODES);
@@ -584,7 +597,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
   ++counts->uv_mode[cfl_allowed][y_mode][uv_mode];
 #endif  // CONFIG_ENTROPY_STATS
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
   update_cdf_uv_sse2(fc->uv_mode_cdf[cfl_allowed][y_mode], uv_mode,
                      cfl_allowed);
 #else
@@ -605,7 +618,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
       ++counts->cfl_alpha[CFL_CONTEXT_U(joint_sign)][CFL_IDX_U(idx)];
 #endif
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
       update_cdf_16_sse2(cdf_u, CFL_IDX_U(idx));
 #else
       update_cdf(cdf_u, CFL_IDX_U(idx), CFL_ALPHABET_SIZE);
@@ -617,7 +630,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
       ++counts->cfl_alpha[CFL_CONTEXT_V(joint_sign)][CFL_IDX_V(idx)];
 #endif
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
       update_cdf_16_sse2(cdf_v, CFL_IDX_V(idx));
 #else
       update_cdf(cdf_v, CFL_IDX_V(idx), CFL_ALPHABET_SIZE);
@@ -720,9 +733,11 @@ static inline void copy_ctx_2(void *d0, const void *s0, void *d1,
   }
 }
 
-__attribute__((noinline)) void av1_restore_context(
-    MACROBLOCK *x, const RD_SEARCH_MACROBLOCK_CONTEXT *ctx, int mi_row,
-    int mi_col, BLOCK_SIZE bsize, const int num_planes) {
+// Keep large context restore helper out of hot partition-search stack frames.
+AOM_NOINLINE void av1_restore_context(MACROBLOCK *x,
+                                      const RD_SEARCH_MACROBLOCK_CONTEXT *ctx,
+                                      int mi_row, int mi_col, BLOCK_SIZE bsize,
+                                      const int num_planes) {
   MACROBLOCKD *xd = &x->e_mbd;
   const int mi_width = mi_size_wide[bsize];
   assert(mi_width == mi_size_high[bsize]);
@@ -751,9 +766,11 @@ __attribute__((noinline)) void av1_restore_context(
   }
 }
 
-__attribute__((noinline)) void av1_save_context(
-    const MACROBLOCK *x, RD_SEARCH_MACROBLOCK_CONTEXT *ctx, int mi_row,
-    int mi_col, BLOCK_SIZE bsize, const int num_planes) {
+// Keep large context save helper out of hot partition-search stack frames.
+AOM_NOINLINE void av1_save_context(const MACROBLOCK *x,
+                                   RD_SEARCH_MACROBLOCK_CONTEXT *ctx,
+                                   int mi_row, int mi_col, BLOCK_SIZE bsize,
+                                   const int num_planes) {
   const MACROBLOCKD *xd = &x->e_mbd;
   const int mi_width = mi_size_wide[bsize];
   assert(mi_width == mi_size_high[bsize]);
@@ -1245,13 +1262,12 @@ void av1_update_picked_ref_frames_mask(MACROBLOCK *const x, int ref_type,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void avg_cdf_symbol_general(aom_cdf_prob *cdf_ptr_left,
-                                   const aom_cdf_prob *cdf_ptr_tr, int num_cdfs,
-                                   int cdf_stride, int nsymbs, int wt_left,
-                                   int wt_tr) {
+// Keep rare general weighted CDF division fallback out of the 3:1 fast path.
+static AOM_NOINLINE void avg_cdf_symbol_general(aom_cdf_prob *cdf_ptr_left,
+                                                const aom_cdf_prob *cdf_ptr_tr,
+                                                int num_cdfs, int cdf_stride,
+                                                int nsymbs, int wt_left,
+                                                int wt_tr) {
   for (int i = 0; i < num_cdfs; i++) {
     for (int j = 0; j <= nsymbs; j++) {
       cdf_ptr_left[i * cdf_stride + j] =
@@ -1265,10 +1281,10 @@ static void avg_cdf_symbol_general(aom_cdf_prob *cdf_ptr_left,
   }
 }
 
-static inline void avg_cdf_symbol(aom_cdf_prob *restrict cdf_ptr_left,
-                                  const aom_cdf_prob *restrict cdf_ptr_tr,
-                                  int num_cdfs, int cdf_stride, int nsymbs,
-                                  int wt_left, int wt_tr) {
+static inline void avg_cdf_symbol(aom_cdf_prob *cdf_ptr_left,
+                                  const aom_cdf_prob *cdf_ptr_tr, int num_cdfs,
+                                  int cdf_stride, int nsymbs, int wt_left,
+                                  int wt_tr) {
   if (wt_left == 3 && wt_tr == 1) {
     if (cdf_stride == nsymbs + 1) {
       const int total = num_cdfs * cdf_stride;
@@ -1924,13 +1940,11 @@ void av1_alloc_src_diff_buf(const struct AV1Common *cm, struct macroblock *mb) {
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-void av1_update_state_segmentation(const AV1_COMP *const cpi, ThreadData *td,
-                                   const PICK_MODE_CONTEXT *const ctx,
-                                   int mi_row, int mi_col, BLOCK_SIZE bsize,
-                                   RUN_TYPE dry_run) {
+// Keep cold segmentation state update out of the hot block state commit path.
+AOM_NOINLINE void av1_update_state_segmentation(
+    const AV1_COMP *const cpi, ThreadData *td,
+    const PICK_MODE_CONTEXT *const ctx, int mi_row, int mi_col,
+    BLOCK_SIZE bsize, RUN_TYPE dry_run) {
   const AV1_COMMON *const cm = &cpi->common;
   const CommonModeInfoParams *const mi_params = &cm->mi_params;
   MACROBLOCK *const x = &td->mb;
