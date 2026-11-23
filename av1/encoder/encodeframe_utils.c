@@ -9,6 +9,17 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include "config/aom_config.h"
+
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#include <emmintrin.h>
+#define ENCODEFRAME_UTILS_SSE2 1
+#else
+#define ENCODEFRAME_UTILS_SSE2 0
+#endif
+
 #include "aom/aom_codec.h"
 #include "aom/internal/aom_codec_internal.h"
 #include <stdlib.h>
@@ -435,7 +446,7 @@ static void update_palette_cdf(MACROBLOCKD *xd, const MB_MODE_INFO *const mbmi,
   }
 }
 
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
 static inline void update_cdf_13_sse2(aom_cdf_prob *cdf, int8_t val) {
   const int count = cdf[13];
   const __m128i rate = _mm_cvtsi32_si128(5 + (count >> 4));
@@ -544,7 +555,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
   aom_cdf_prob *const y_mode_cdf =
       intraonly ? get_y_mode_cdf(fc, above_mi, left_mi)
                 : fc->y_mode_cdf[size_group_lookup[bsize]];
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
   update_cdf_13_sse2(y_mode_cdf, y_mode);
 #else
   update_cdf(y_mode_cdf, y_mode, INTRA_MODES);
@@ -584,7 +595,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
   ++counts->uv_mode[cfl_allowed][y_mode][uv_mode];
 #endif  // CONFIG_ENTROPY_STATS
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
   update_cdf_uv_sse2(fc->uv_mode_cdf[cfl_allowed][y_mode], uv_mode,
                      cfl_allowed);
 #else
@@ -605,7 +616,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
       ++counts->cfl_alpha[CFL_CONTEXT_U(joint_sign)][CFL_IDX_U(idx)];
 #endif
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
       update_cdf_16_sse2(cdf_u, CFL_IDX_U(idx));
 #else
       update_cdf(cdf_u, CFL_IDX_U(idx), CFL_ALPHABET_SIZE);
@@ -617,7 +628,7 @@ void av1_sum_intra_stats(const AV1_COMMON *const cm, FRAME_COUNTS *counts,
 #if CONFIG_ENTROPY_STATS
       ++counts->cfl_alpha[CFL_CONTEXT_V(joint_sign)][CFL_IDX_V(idx)];
 #endif
-#if defined(__SSE2__)
+#if ENCODEFRAME_UTILS_SSE2
       update_cdf_16_sse2(cdf_v, CFL_IDX_V(idx));
 #else
       update_cdf(cdf_v, CFL_IDX_V(idx), CFL_ALPHABET_SIZE);

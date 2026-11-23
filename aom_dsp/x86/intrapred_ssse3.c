@@ -116,9 +116,6 @@ void aom_paeth_predictor_4x16_ssse3(uint8_t *dst, ptrdiff_t stride,
                               (int)0x80008000);
   const __m128i two = _mm_set1_epi16(2);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int i = 0; i < 8; ++i) {
     const __m128i l16 = _mm_shuffle_epi8(l, rep);
     const __m128i dl = _mm_sub_epi16(l16, tl16);
@@ -279,9 +276,6 @@ void aom_paeth_predictor_16x8_ssse3(uint8_t *dst, ptrdiff_t stride,
   __m128i rep = _mm_set1_epi16((short)0x8000);
   const __m128i one = _mm_set1_epi16(1);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int i = 0; i < 8; ++i) {
     const __m128i l16 = _mm_shuffle_epi8(l, rep);
     const __m128i dl = _mm_sub_epi16(l16, tl16);
@@ -421,9 +415,6 @@ void aom_paeth_predictor_32x8_ssse3(uint8_t *dst, ptrdiff_t stride,
   const __m128i one = _mm_set1_epi16(1);
   const __m128i l = _mm_loadl_epi64((const __m128i *)left);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int i = 0; i < 8; ++i) {
     const __m128i l16 = _mm_shuffle_epi8(l, rep);
     const __m128i dl = _mm_sub_epi16(l16, tl16);
@@ -769,11 +760,6 @@ void aom_paeth_predictor_64x16_ssse3(uint8_t *dst, ptrdiff_t stride,
 // -----------------------------------------------------------------------------
 // SMOOTH_PRED
 
-// Todo(slavarnway): Visual Studio only supports restrict when /std:c11
-// (available in 2019+) or greater is specified; __restrict can be used in that
-// case. This should be moved to rtcd and used consistently between the
-// function declarations and definitions to avoid warnings in Visual Studio
-// when defining LIBAOM_RESTRICT to restrict or __restrict.
 #if defined(_MSC_VER)
 #define LIBAOM_RESTRICT
 #else
@@ -1037,9 +1023,6 @@ static AOM_FORCE_INLINE void smooth_predictor_16xh(
   const __m128i wx0 = _mm_unpacklo_epi8(w, zero);
   const __m128i wx1 = _mm_unpackhi_epi8(w, zero);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int y = 0; y < height; ++y) {
     const __m128i wy = _mm_set1_epi16((int16_t)sm_weights_h[y]);
     const __m128i ld = _mm_set1_epi16((int16_t)((int)left_column[y] - tr));
@@ -1077,9 +1060,6 @@ static AOM_FORCE_INLINE void smooth_predictor_32xh_strip(
   const __m128i wx2 = _mm_unpacklo_epi8(w_hi, zero);
   const __m128i wx3 = _mm_unpackhi_epi8(w_hi, zero);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (int y = 0; y < height; ++y) {
     const __m128i wy = _mm_set1_epi16((int16_t)sm_weights_h[y]);
     const __m128i ld = _mm_set1_epi16((int16_t)((int)left_column[y] - tr));

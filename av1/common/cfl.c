@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/cfl.h"
 #include "av1/common/common_data.h"
@@ -168,25 +169,17 @@ void cfl_load_dc_pred(MACROBLOCKD *const xd, uint8_t *dst, int dst_stride,
 // Due to frame boundary issues, it is possible that the total area covered by
 // chroma exceeds that of luma. When this happens, we fill the missing pixels by
 // repeating the last columns and/or rows.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void cfl_pad_border(CFL_CTX *cfl, int width, int height) {
+// Keep rare frame-boundary padding cold out of the fast CfL prediction path.
+static AOM_NOINLINE void cfl_pad_border(CFL_CTX *cfl, int width, int height) {
   const int diff_width = width - cfl->buf_width;
   const int diff_height = height - cfl->buf_height;
 
   if (diff_width > 0) {
     const int min_height = height - diff_height;
     uint16_t *recon_buf_q3 = cfl->recon_buf_q3 + (width - diff_width);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int j = 0; j < min_height; j++) {
       const uint16_t last_pixel = recon_buf_q3[-1];
       assert(recon_buf_q3 + diff_width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int i = 0; i < diff_width; i++) {
         recon_buf_q3[i] = last_pixel;
       }
@@ -197,15 +190,9 @@ static void cfl_pad_border(CFL_CTX *cfl, int width, int height) {
   if (diff_height > 0) {
     uint16_t *recon_buf_q3 =
         cfl->recon_buf_q3 + ((height - diff_height) * CFL_BUF_LINE);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int j = 0; j < diff_height; j++) {
       const uint16_t *last_row_q3 = recon_buf_q3 - CFL_BUF_LINE;
       assert(recon_buf_q3 + width <= cfl->recon_buf_q3 + CFL_BUF_SQUARE);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int i = 0; i < width; i++) {
         recon_buf_q3[i] = last_row_q3[i];
       }

@@ -14,18 +14,23 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "config/aom_config.h"
+
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#define AOM_PROB_USE_SSE2 1
+#include <emmintrin.h>
+#else
+#define AOM_PROB_USE_SSE2 0
+#endif
 
 #include "aom_dsp/aom_dsp_common.h"
 
 #include "aom_ports/bitops.h"
 #include "aom_ports/mem.h"
-
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#include <string.h>
-#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -130,6 +135,7 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
   // Now, the equation becomes:
   //  4 + (count >> 4) + (nsymbs > 3).
   const int rate = 4 + (count >> 4) + (nsymbs > 3);
+  const int updated_count = count + (count < 32);
 
 #if defined(__GNUC__) || defined(__clang__)
   if (__builtin_constant_p(nsymbs)) {
@@ -137,10 +143,10 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
       const int mask = val - 1;
       const int c = cdf[0];
       cdf[0] = (aom_cdf_prob)(c - mask + (((mask | CDF_PROB_TOP) - c) >> rate));
-      cdf[2] = (aom_cdf_prob)(count + (count < 32));
+      cdf[2] = (aom_cdf_prob)updated_count;
       return;
     }
-#if defined(__SSE2__)
+#if AOM_PROB_USE_SSE2
     if (nsymbs == 3) {
       int32_t cdf32;
       memcpy(&cdf32, cdf, sizeof(cdf32));
@@ -156,7 +162,7 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
       cdf_vec = _mm_add_epi16(cdf_offset, delta);
       cdf32 = _mm_cvtsi128_si32(cdf_vec);
       memcpy(cdf, &cdf32, sizeof(cdf32));
-      cdf[3] = (aom_cdf_prob)(count + (count < 32));
+      cdf[3] = (aom_cdf_prob)updated_count;
       return;
     }
     if (nsymbs == 4 || nsymbs == 5) {
@@ -171,7 +177,7 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
       const __m128i delta = _mm_sra_epi16(diff, _mm_cvtsi32_si128(rate));
       cdf_vec = _mm_add_epi16(cdf_offset, delta);
       _mm_storel_epi64((__m128i *)cdf, cdf_vec);
-      cdf[nsymbs] = (aom_cdf_prob)(count + (count < 32));
+      cdf[nsymbs] = (aom_cdf_prob)updated_count;
       return;
     }
     if (nsymbs >= 7 && nsymbs <= 9) {
@@ -186,7 +192,7 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
       const __m128i delta = _mm_sra_epi16(diff, _mm_cvtsi32_si128(rate));
       cdf_vec = _mm_add_epi16(cdf_offset, delta);
       _mm_storeu_si128((__m128i *)cdf, cdf_vec);
-      cdf[nsymbs] = (aom_cdf_prob)(count + (count < 32));
+      cdf[nsymbs] = (aom_cdf_prob)updated_count;
       return;
     }
 #endif
@@ -199,8 +205,10 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
     const int mask = (val - 1 - i) >> 31;
     cdf[i] = (aom_cdf_prob)(c - mask + (((mask | CDF_PROB_TOP) - c) >> rate));
   } while (++i < nsymbs - 1);
-  cdf[nsymbs] = (aom_cdf_prob)(count + (count < 32));
+  cdf[nsymbs] = (aom_cdf_prob)updated_count;
 }
+
+#undef AOM_PROB_USE_SSE2
 
 #ifdef __cplusplus
 }  // extern "C"

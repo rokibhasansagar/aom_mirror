@@ -276,27 +276,24 @@ static void intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
 
     const float *b2 = branch_2 + quad_to_linear_2[quad_tree_idx - 5];
     float *dst = dnn_features + CNN_BRANCH_1_OUT_CH;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < 5; i++) {
       dst[0] = b2[0];
       dst[1] = b2[16];
       dst[2] = b2[32];
       dst[3] = b2[48];
-      b2 += 64;
-      dst += 4;
+      if (i < 4) {
+        b2 += 64;
+        dst += 4;
+      }
     }
     dnn_features[CNN_BRANCH_1_OUT_CH + CNN_BRANCH_2_OUT_CH] = part_info->log_q;
-  } else if (bsize == BLOCK_8X8) {
+  } else {
+    assert(bsize == BLOCK_8X8);
     dnn_config = &av1_intra_mode_cnn_partition_branch_3_dnn_config;
     const int prev_quad_idx = (quad_tree_idx - 1) >> 2;
     const float *b2 = branch_2 + quad_to_linear_2[prev_quad_idx - 5];
     const float *b3 = branch_3 + quad_to_linear_3[quad_tree_idx - 21];
     float *dst = dnn_features;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < 5; i++) {
       dst[0] = b2[0];
       dst[1] = b2[16];
@@ -306,13 +303,13 @@ static void intra_mode_cnn_partition(const AV1_COMMON *const cm, MACROBLOCK *x,
       dst[21] = b3[64];
       dst[22] = b3[128];
       dst[23] = b3[192];
-      b2 += 64;
-      b3 += 256;
-      dst += 4;
+      if (i < 4) {
+        b2 += 64;
+        b3 += 256;
+        dst += 4;
+      }
     }
     dnn_features[CNN_BRANCH_2_OUT_CH + CNN_BRANCH_3_OUT_CH] = part_info->log_q;
-  } else {
-    assert(0 && "Invalid bsize in intra_cnn partition");
   }
 
   // Make decision

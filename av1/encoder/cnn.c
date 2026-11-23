@@ -10,8 +10,11 @@
  */
 
 #include <assert.h>
+#include <limits.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
@@ -39,6 +42,7 @@ typedef struct {
   int allocsize;
   int channels;
   int width, height, stride;
+  int from_arena;
   float *buf[CNN_MAX_CHANNELS];
 } TENSOR;
 
@@ -54,34 +58,46 @@ static void init_tensor(TENSOR *tensor) {
   tensor->width = 0;
   tensor->height = 0;
   tensor->stride = 0;
+  tensor->from_arena = 0;
   tensor->buf[0] = NULL;
 }
 
-static void free_tensor(TENSOR *tensor, const CNN_ARENA *arena) {
+static void free_tensor(TENSOR *tensor) {
   if (tensor->allocsize) {
-    const uintptr_t ptr = (uintptr_t)tensor->buf[0];
-    const uintptr_t base = arena ? (uintptr_t)arena->base : 0;
-    const uintptr_t end = arena ? (uintptr_t)(arena->base + arena->cap) : 0;
-    if (!arena || ptr < base || ptr >= end) {
+    if (!tensor->from_arena) {
       aom_free(tensor->buf[0]);
     }
     tensor->buf[0] = NULL;
     tensor->allocsize = 0;
+    tensor->from_arena = 0;
   }
 }
 
 static bool realloc_tensor(TENSOR *tensor, int channels, int width, int height,
                            CNN_ARENA *arena) {
-  const int newallocsize = channels * width * height;
+  if (channels <= 0 || channels > CNN_MAX_CHANNELS || width <= 0 ||
+      height <= 0) {
+    return false;
+  }
+  if (width > INT_MAX / height) return false;
+  const size_t ch_elems = (size_t)width * height;
+  if (ch_elems > (size_t)(INT_MAX / channels)) return false;
+  const int newallocsize = (int)(ch_elems * (size_t)channels);
   if (tensor->allocsize < newallocsize) {
-    free_tensor(tensor, arena);
-    if (arena && arena->used + newallocsize <= arena->cap) {
+    free_tensor(tensor);
+    if (arena && arena->used >= 0 && arena->cap >= arena->used &&
+        (size_t)newallocsize <= (size_t)(arena->cap - arena->used)) {
       tensor->buf[0] = arena->base + arena->used;
       arena->used += newallocsize;
+      tensor->from_arena = 1;
     } else {
+      if ((size_t)newallocsize > SIZE_MAX / sizeof(*tensor->buf[0])) {
+        return false;
+      }
       tensor->buf[0] =
-          (float *)aom_malloc(sizeof(*tensor->buf[0]) * newallocsize);
+          (float *)aom_malloc(sizeof(*tensor->buf[0]) * (size_t)newallocsize);
       if (!tensor->buf[0]) return false;
+      tensor->from_arena = 0;
     }
     tensor->allocsize = newallocsize;
   }
@@ -90,7 +106,7 @@ static bool realloc_tensor(TENSOR *tensor, int channels, int width, int height,
   tensor->stride = width;
   tensor->channels = channels;
   for (int c = 1; c < channels; ++c)
-    tensor->buf[c] = &tensor->buf[0][c * width * height];
+    tensor->buf[c] = &tensor->buf[0][(size_t)c * width * height];
   return true;
 }
 
@@ -102,14 +118,14 @@ static void copy_tensor(const TENSOR *src, int copy_channels, int dst_offset,
   if (src->stride == dst->width && dst->stride == dst->width) {
     for (int c = 0; c < copy_channels; ++c) {
       memcpy(dst->buf[dst_offset + c], src->buf[c],
-             sizeof(*dst->buf[0]) * src->width * src->height);
+             sizeof(*dst->buf[0]) * (size_t)src->width * src->height);
     }
   } else {
     for (int c = 0; c < copy_channels; ++c) {
       for (int r = 0; r < dst->height; ++r) {
-        memcpy(&dst->buf[dst_offset + c][r * dst->stride],
-               &src->buf[c][r * src->stride],
-               dst->width * sizeof(*dst->buf[c]));
+        memcpy(&dst->buf[dst_offset + c][(size_t)r * dst->stride],
+               &src->buf[c][(size_t)r * src->stride],
+               (size_t)dst->width * sizeof(*dst->buf[c]));
       }
     }
   }
@@ -118,6 +134,7 @@ static void copy_tensor(const TENSOR *src, int copy_channels, int dst_offset,
 static void assign_tensor(TENSOR *tensor, float *buf[CNN_MAX_CHANNELS],
                           int channels, int width, int height, int stride) {
   tensor->allocsize = 0;
+  tensor->from_arena = 0;
   tensor->channels = channels;
   tensor->width = width;
   tensor->height = height;
@@ -130,7 +147,9 @@ static void assign_tensor(TENSOR *tensor, float *buf[CNN_MAX_CHANNELS],
 }
 
 static void swap_tensor(TENSOR *t1, TENSOR *t2) {
-  const int max_ch = AOMMAX(t1->channels, t2->channels);
+  const int n1 = AOMMAX(t1->channels, 1);
+  const int n2 = AOMMAX(t2->channels, 1);
+  const int min_ch = AOMMIN(n1, n2);
   int tmp = t1->allocsize;
   t1->allocsize = t2->allocsize;
   t2->allocsize = tmp;
@@ -146,11 +165,16 @@ static void swap_tensor(TENSOR *t1, TENSOR *t2) {
   tmp = t1->stride;
   t1->stride = t2->stride;
   t2->stride = tmp;
-  for (int c = 0; c < max_ch; ++c) {
+  tmp = t1->from_arena;
+  t1->from_arena = t2->from_arena;
+  t2->from_arena = tmp;
+  for (int c = 0; c < min_ch; ++c) {
     float *p = t1->buf[c];
     t1->buf[c] = t2->buf[c];
     t2->buf[c] = p;
   }
+  for (int c = min_ch; c < n2; ++c) t1->buf[c] = t2->buf[c];
+  for (int c = min_ch; c < n1; ++c) t2->buf[c] = t1->buf[c];
 }
 
 // The concatenated tensor goes into dst with first the channels in
@@ -160,8 +184,16 @@ static bool concat_tensor(const TENSOR *src, TENSOR *dst, CNN_ARENA *arena) {
   assert(src->height == dst->height);
 
   const int dst_channels = dst->channels;
-  const int channels = dst->channels + src->channels;
-  const int newallocsize = channels * dst->width * dst->height;
+  if (src->channels <= 0 || dst_channels < 0 ||
+      src->channels > CNN_MAX_CHANNELS - dst_channels || dst->width <= 0 ||
+      dst->height <= 0) {
+    return false;
+  }
+  const int channels = dst_channels + src->channels;
+  if (dst->width > INT_MAX / dst->height) return false;
+  const size_t ch_elems = (size_t)dst->width * dst->height;
+  if (ch_elems > (size_t)(INT_MAX / channels)) return false;
+  const int newallocsize = (int)(ch_elems * (size_t)channels);
   if (dst->allocsize < newallocsize) {
     TENSOR t;
     init_tensor(&t);
@@ -171,10 +203,11 @@ static bool concat_tensor(const TENSOR *src, TENSOR *dst, CNN_ARENA *arena) {
     copy_tensor(dst, dst->channels, 0, &t);
     // Swap the tensors and free the old buffers
     swap_tensor(dst, &t);
-    free_tensor(&t, arena);
+    free_tensor(&t);
   }
+  dst->channels = channels;
   for (int c = 1; c < channels; ++c)
-    dst->buf[c] = &dst->buf[0][c * dst->width * dst->height];
+    dst->buf[c] = &dst->buf[0][(size_t)c * dst->width * dst->height];
   // Copy the channels in src after the first dst_channels channels.
   copy_tensor(src, src->channels, dst_channels, dst);
   return true;
@@ -351,26 +384,11 @@ void av1_cnn_add_c(float **output, int channels, int width, int height,
 void av1_cnn_activate_c(float **output, int channels, int width, int height,
                         int stride, ACTIVATION layer_activation) {
   if (layer_activation == RELU) {
-    if (stride == width && channels > 0) {
-      const int ch_size = width * height;
-      bool contiguous = true;
-      for (int c = 1; c < channels; ++c) {
-        if (output[c] != output[0] + c * ch_size) {
-          contiguous = false;
-          break;
-        }
-      }
-      if (contiguous) {
-        float *const ptr = output[0];
-        const int total = channels * ch_size;
-        for (int idx = 0; idx < total; ++idx) {
-          ptr[idx] = relu(ptr[idx]);
-        }
-        return;
-      }
+    if (stride == width && channels > 0 && width > 0 && height > 0) {
+      const size_t ch_size = (size_t)width * height;
       for (int c = 0; c < channels; ++c) {
         float *const ptr = output[c];
-        for (int idx = 0; idx < ch_size; ++idx) {
+        for (size_t idx = 0; idx < ch_size; ++idx) {
           ptr[idx] = relu(ptr[idx]);
         }
       }
@@ -972,7 +990,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
   bool success = false;
   TENSOR tensor1[CNN_MAX_BRANCHES];
   TENSOR tensor2[CNN_MAX_BRANCHES];
-  float stack_buf[8192];
+  DECLARE_ALIGNED(32, float, stack_buf[5120]);
   CNN_ARENA arena = { stack_buf, (int)(sizeof(stack_buf) / sizeof(float)), 0 };
 
   float **output[CNN_MAX_BRANCHES];
@@ -1019,7 +1037,7 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
         goto Error;
       }
     } else {  // Output layer
-      free_tensor(&tensor2[branch], &arena);
+      free_tensor(&tensor2[branch]);
       assign_tensor(&tensor2[branch], output[output_num],
                     layer_config->out_channels, o_width, o_height,
                     out_stride[output_num]);
@@ -1142,8 +1160,8 @@ bool av1_cnn_predict_c(const float **input, int in_width, int in_height,
   success = true;
 Error:
   for (int b = 0; b < CNN_MAX_BRANCHES; ++b) {
-    free_tensor(&tensor1[b], &arena);
-    free_tensor(&tensor2[b], &arena);
+    free_tensor(&tensor1[b]);
+    free_tensor(&tensor2[b]);
   }
   return success;
 }
@@ -1169,20 +1187,33 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
   };
 #undef INV255_ROW
 
+  if (width <= 0 || height <= 0 || cnn_config->ext_width < 0 ||
+      cnn_config->ext_height < 0 ||
+      cnn_config->ext_width > (INT_MAX - width) / 2 ||
+      cnn_config->ext_height > (INT_MAX - height) / 2) {
+    return false;
+  }
   const int in_width = width + 2 * cnn_config->ext_width;
   const int in_height = height + 2 * cnn_config->ext_height;
   const int in_channels = cnn_config->layer_config[0].in_channels;
-  const int total_elems = in_width * in_height * in_channels;
+  if (in_channels <= 0 || in_channels > CNN_MAX_CHANNELS ||
+      in_width > INT_MAX / in_height) {
+    return false;
+  }
+  const size_t ch_elems = (size_t)in_width * in_height;
+  if (ch_elems > (size_t)(INT_MAX / in_channels)) return false;
+  const size_t total_elems = ch_elems * (size_t)in_channels;
+  if (total_elems > SIZE_MAX / sizeof(float)) return false;
   float *inputs[CNN_MAX_CHANNELS];
-  float stack_input[68 * 68];
-  float *input_ = (total_elems <= (int)(sizeof(stack_input) / sizeof(float)))
+  DECLARE_ALIGNED(32, float, stack_input[68 * 68]);
+  float *input_ = (total_elems <= sizeof(stack_input) / sizeof(stack_input[0]))
                       ? stack_input
                       : (float *)aom_malloc(total_elems * sizeof(*input_));
   if (!input_) return false;
   const int in_stride = in_width;
 
   for (int c = 0; c < in_channels; ++c) {
-    inputs[c] = input_ + c * in_stride * in_height;
+    inputs[c] = input_ + (size_t)c * in_stride * in_height;
     float *input =
         inputs[c] + cnn_config->ext_height * in_stride + cnn_config->ext_width;
 
@@ -1210,7 +1241,7 @@ bool av1_cnn_predict_img_multi_out(uint8_t **dgd, int width, int height,
       for (int i = -cnn_config->ext_height; i < height + cnn_config->ext_height;
            ++i) {
         const uint8_t *const src_row = &dgd_c[i * stride];
-        float *const restrict dst_row = &input[i * in_stride];
+        float *const dst_row = &input[i * in_stride];
         for (int j = -cnn_config->ext_width; j < width + cnn_config->ext_width;
              ++j)
           dst_row[j] = kInv255Lut[src_row[j]];
@@ -1234,17 +1265,30 @@ bool av1_cnn_predict_img_multi_out_highbd(uint16_t **dgd, int width, int height,
                                           CNN_MULTI_OUT *output) {
   const float max_val = (float)((1 << bit_depth) - 1);
 
+  if (width <= 0 || height <= 0 || cnn_config->ext_width < 0 ||
+      cnn_config->ext_height < 0 ||
+      cnn_config->ext_width > (INT_MAX - width) / 2 ||
+      cnn_config->ext_height > (INT_MAX - height) / 2) {
+    return false;
+  }
   const int in_width = width + 2 * cnn_config->ext_width;
   const int in_height = height + 2 * cnn_config->ext_height;
   const int in_channels = cnn_config->layer_config[0].in_channels;
+  if (in_channels <= 0 || in_channels > CNN_MAX_CHANNELS ||
+      in_width > INT_MAX / in_height) {
+    return false;
+  }
+  const size_t ch_elems = (size_t)in_width * in_height;
+  if (ch_elems > (size_t)(INT_MAX / in_channels)) return false;
+  const size_t total_elems = ch_elems * (size_t)in_channels;
+  if (total_elems > SIZE_MAX / sizeof(float)) return false;
   float *inputs[CNN_MAX_CHANNELS];
-  float *input_ =
-      (float *)aom_malloc(in_width * in_height * in_channels * sizeof(*input_));
+  float *input_ = (float *)aom_malloc(total_elems * sizeof(*input_));
   if (!input_) return false;
   const int in_stride = in_width;
 
   for (int c = 0; c < in_channels; ++c) {
-    inputs[c] = input_ + c * in_stride * in_height;
+    inputs[c] = input_ + (size_t)c * in_stride * in_height;
     float *input =
         inputs[c] + cnn_config->ext_height * in_stride + cnn_config->ext_width;
 

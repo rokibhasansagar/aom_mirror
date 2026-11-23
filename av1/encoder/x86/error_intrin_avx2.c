@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <immintrin.h>  // AVX2
 
 #include "config/av1_rtcd.h"
@@ -216,6 +217,7 @@ int64_t av1_block_error_dist_avx2(const tran_low_t *coeff,
 int64_t av1_block_error_dist_avx2(const tran_low_t *coeff,
                                   const tran_low_t *dqcoeff,
                                   intptr_t block_size) {
+  assert(block_size >= 16 && (block_size & 15) == 0);
   __m256i sse_reg = _mm256_setzero_si256();
   const __m256i zero_reg = _mm256_setzero_si256();
   intptr_t i = 0;
@@ -236,6 +238,7 @@ int64_t av1_block_error_dist_avx2(const tran_low_t *coeff,
       _mm256_castsi256_si128(sse_reg), _mm256_extractf128_si256(sse_reg, 1));
   int64_t sse;
   _mm_storel_epi64((__m128i *)&sse, sse_reg128);
+  _mm256_zeroupper();
   return sse;
 }
 
@@ -248,9 +251,10 @@ int64_t av1_block_error_qm_dist_avx2(const tran_low_t *coeff,
                                      const tran_low_t *dqcoeff,
                                      intptr_t block_size,
                                      const qm_val_t *qmatrix_scan) {
-  assert(block_size >= 16 && block_size % 16 == 0);
+  assert(block_size >= 16 && (block_size & 15) == 0);
   __m256i v_error = _mm256_setzero_si256();
-  const __m256i v_round_qm = _mm256_set1_epi64x(1 << (2 * AOM_QM_BITS - 1));
+  const __m256i v_round_qm =
+      _mm256_set1_epi64x((int64_t)1 << (2 * AOM_QM_BITS - 1));
 
   intptr_t i = 0;
   do {
@@ -259,7 +263,7 @@ int64_t av1_block_error_qm_dist_avx2(const tran_low_t *coeff,
                          _mm256_loadu_si256((const __m256i *)(dqcoeff + i)));
     const __m256i v_wt0 = _mm256_cvtepu8_epi32(
         _mm_loadl_epi64((const __m128i *)(qmatrix_scan + i)));
-    const __m256i v_dd0 = _mm256_madd_epi16(v_diff0, v_wt0);
+    const __m256i v_dd0 = _mm256_mullo_epi32(v_diff0, v_wt0);
     const __m256i v_dd0_hi = _mm256_srli_epi64(v_dd0, 32);
 
     const __m256i v_diff1 = _mm256_sub_epi32(
@@ -267,7 +271,7 @@ int64_t av1_block_error_qm_dist_avx2(const tran_low_t *coeff,
         _mm256_loadu_si256((const __m256i *)(dqcoeff + i + 8)));
     const __m256i v_wt1 = _mm256_cvtepu8_epi32(
         _mm_loadl_epi64((const __m128i *)(qmatrix_scan + i + 8)));
-    const __m256i v_dd1 = _mm256_madd_epi16(v_diff1, v_wt1);
+    const __m256i v_dd1 = _mm256_mullo_epi32(v_diff1, v_wt1);
     const __m256i v_dd1_hi = _mm256_srli_epi64(v_dd1, 32);
 
     const __m256i v_err0_even = _mm256_srli_epi64(
@@ -294,6 +298,7 @@ int64_t av1_block_error_qm_dist_avx2(const tran_low_t *coeff,
   v_error_128 = _mm_add_epi64(v_error_128, _mm_srli_si128(v_error_128, 8));
   int64_t err;
   _mm_storel_epi64((__m128i *)&err, v_error_128);
+  _mm256_zeroupper();
   return err;
 }
 
@@ -321,7 +326,8 @@ int64_t av1_block_error_qm_avx2(const tran_low_t *coeff,
                                 int64_t *ssz, int bd) {
   __m256i sse_reg = _mm256_setzero_si256();
   __m256i ssz_reg = _mm256_setzero_si256();
-  const __m256i round_qm = _mm256_set1_epi64x(1 << (2 * AOM_QM_BITS - 1));
+  const __m256i round_qm =
+      _mm256_set1_epi64x((int64_t)1 << (2 * AOM_QM_BITS - 1));
   const int16_t *const scan_end = scan + block_size;
 
   for (; scan < scan_end; coeff += 8, dqcoeff += 8, scan += 8) {

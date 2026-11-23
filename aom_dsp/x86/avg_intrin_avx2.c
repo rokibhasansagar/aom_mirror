@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <immintrin.h>
 
 #include "config/aom_dsp_rtcd.h"
@@ -644,8 +645,10 @@ static inline void load_sub_8x16_hadamard_avx2(const uint8_t *src,
     const __m128i sv = _mm_loadu_si128((const __m128i *)src);
     const __m128i dv = _mm_loadu_si128((const __m128i *)dst);
     s[i] = _mm256_sub_epi16(_mm256_cvtepu8_epi16(sv), _mm256_cvtepu8_epi16(dv));
-    src += src_stride;
-    dst += dst_stride;
+    if (i < 7) {
+      src += src_stride;
+      dst += dst_stride;
+    }
   }
   hadamard_col8x2_avx2(s, 0);
   hadamard_col8x2_avx2(s, 1);
@@ -772,6 +775,7 @@ int aom_hadamard_sub_satd_avx2(int tx_size, const uint8_t *src,
     case 2:
       return hadamard_sub_satd_16x16_avx2(src, src_stride, dst, dst_stride);
     default:
+      assert(tx_size == 3);
       return hadamard_sub_satd_32x32_avx2(src, src_stride, dst, dst_stride);
   }
 }
@@ -829,15 +833,14 @@ void aom_int_pro_row_avx2(int16_t *hbuf, const uint8_t *ref,
         __m256i t1 = _mm256_unpackhi_epi8(src_line, zero);
         s0 = _mm256_add_epi16(s0, t0);
         s1 = _mm256_add_epi16(s1, t1);
-        ref_tmp += ref_stride;
 
-        src_line = _mm256_loadu_si256((const __m256i *)ref_tmp);
+        src_line = _mm256_loadu_si256((const __m256i *)(ref_tmp + ref_stride));
         t0 = _mm256_unpacklo_epi8(src_line, zero);
         t1 = _mm256_unpackhi_epi8(src_line, zero);
         s0 = _mm256_add_epi16(s0, t0);
         s1 = _mm256_add_epi16(s1, t1);
-        ref_tmp += ref_stride;
         idx += 2;
+        if (idx < height) ref_tmp += 2 * ref_stride;
       } while (idx < height);
       s0 = _mm256_srai_epi16(s0, norm_factor);
       s1 = _mm256_srai_epi16(s1, norm_factor);
@@ -929,9 +932,11 @@ static inline void aom_int_pro_col_16wd_avx2(int16_t *vbuf, const uint8_t *ref,
     const __m128i results = _mm256_castsi256_si128(
         _mm256_permute4x64_epi64(_mm256_unpacklo_epi32(s0_add, s1_add), 0x08));
     _mm_storeu_si128((__m128i *)vbuf, _mm_srli_epi16(results, norm_factor));
-    vbuf += 8;
-    ref += (ref_stride << 3);
     ht += 8;
+    if (ht < height) {
+      vbuf += 8;
+      ref += (ptrdiff_t)ref_stride * 8;
+    }
   } while (ht < height);
 }
 
@@ -975,8 +980,10 @@ void aom_int_pro_col_avx2(int16_t *vbuf, const uint8_t *ref,
       const __m256i r3 = _mm256_add_epi16(s6, s7);
 
       CALC_TOT_SAD_AND_STORE
-      vbuf += 4;
-      ref += ref_stride << 2;
+      if (ht + 4 < height) {
+        vbuf += 4;
+        ref += (ptrdiff_t)ref_stride * 4;
+      }
     }
   } else if (width == 64) {
     const __m256i zero = _mm256_setzero_si256();
@@ -1004,8 +1011,10 @@ void aom_int_pro_col_avx2(int16_t *vbuf, const uint8_t *ref,
       const __m256i r3 = _mm256_add_epi16(s6, s7);
 
       CALC_TOT_SAD_AND_STORE
-      vbuf += 4;
-      ref += ref_stride << 2;
+      if (ht + 4 < height) {
+        vbuf += 4;
+        ref += (ptrdiff_t)ref_stride * 4;
+      }
     }
   } else if (width == 32) {
     assert(height % 2 == 0);
@@ -1025,8 +1034,10 @@ void aom_int_pro_col_avx2(int16_t *vbuf, const uint8_t *ref,
       const __m256i r3 = _mm256_sad_epu8(src[3], zero);
 
       CALC_TOT_SAD_AND_STORE
-      vbuf += 4;
-      ref += ref_stride << 2;
+      if (ht + 4 < height) {
+        vbuf += 4;
+        ref += (ptrdiff_t)ref_stride * 4;
+      }
     }
   } else if (width == 16) {
     aom_int_pro_col_16wd_avx2(vbuf, ref, ref_stride, height, norm_factor);

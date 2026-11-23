@@ -13,6 +13,12 @@
 
 #include <stdint.h>
 
+#include "config/aom_config.h"
+
+#if HAVE_SSE2 && defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include "aom_ports/mem.h"
 #include "av1/common/blockd.h"
 #include "av1/common/idct.h"

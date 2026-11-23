@@ -26,10 +26,10 @@ static uint64_t aom_sum_squares_2d_i16_nxn_avx2(const int16_t *src, int stride,
   do {
     const int16_t *s = src + col;
     int r = 0;
-    do {
+    for (;;) {
       const int r_limit = r + 64 < height ? r + 64 : height;
       __m256i v_acc_d = zero;
-      do {
+      for (;;) {
         const __m256i v0 =
             _mm256_loadu_si256((const __m256i *)(s + 0 * stride));
         const __m256i v1 =
@@ -43,13 +43,16 @@ static uint64_t aom_sum_squares_2d_i16_nxn_avx2(const int16_t *src, int stride,
         const __m256i q23 = _mm256_add_epi32(_mm256_madd_epi16(v2, v2),
                                              _mm256_madd_epi16(v3, v3));
         v_acc_d = _mm256_add_epi32(v_acc_d, _mm256_add_epi32(q01, q23));
-        s += 4 * stride;
         r += 4;
-      } while (r < r_limit);
+        if (r >= r_limit) break;
+        s += 4 * stride;
+      }
       v_acc_q = _mm256_add_epi64(
           v_acc_q, _mm256_add_epi64(_mm256_unpacklo_epi32(v_acc_d, zero),
                                     _mm256_unpackhi_epi32(v_acc_d, zero)));
-    } while (r < height);
+      if (r >= height) break;
+      s += 4 * stride;
+    }
     col += 16;
   } while (col < width);
   __m128i res = _mm_add_epi64(_mm256_castsi256_si128(v_acc_q),
@@ -62,29 +65,37 @@ static uint64_t aom_sum_squares_2d_i16_nxn_avx2(const int16_t *src, int stride,
 
 uint64_t aom_sum_squares_2d_i16_avx2(const int16_t *src, int stride, int width,
                                      int height) {
+  if (height <= 0 || width <= 0) return 0;
   if (width == 4 && height == 4) {
     return aom_sum_squares_2d_i16_4x4_sse2(src, stride);
   } else if (width == 4 && (height & 3) == 0) {
     return aom_sum_squares_2d_i16_4xn_sse2(src, stride, height);
-  } else if (LIKELY(width == 8 && (height & 3) == 0)) {
+  } else if (width == 8 && (height & 3) == 0) {
     const __m128i zero = _mm_setzero_si128();
-    __m128i v_acc_d = zero;
+    __m128i acc64 = zero;
     int r = 0;
-    do {
-      const __m128i r0 = _mm_loadu_si128((const __m128i *)(src + 0 * stride));
-      const __m128i r1 = _mm_loadu_si128((const __m128i *)(src + 1 * stride));
-      const __m128i r2 = _mm_loadu_si128((const __m128i *)(src + 2 * stride));
-      const __m128i r3 = _mm_loadu_si128((const __m128i *)(src + 3 * stride));
-      const __m128i q01 =
-          _mm_add_epi32(_mm_madd_epi16(r0, r0), _mm_madd_epi16(r1, r1));
-      const __m128i q23 =
-          _mm_add_epi32(_mm_madd_epi16(r2, r2), _mm_madd_epi16(r3, r3));
-      v_acc_d = _mm_add_epi32(v_acc_d, _mm_add_epi32(q01, q23));
+    for (;;) {
+      const int r_limit = r + 64 < height ? r + 64 : height;
+      __m128i v_acc_d = zero;
+      for (;;) {
+        const __m128i r0 = _mm_loadu_si128((const __m128i *)(src + 0 * stride));
+        const __m128i r1 = _mm_loadu_si128((const __m128i *)(src + 1 * stride));
+        const __m128i r2 = _mm_loadu_si128((const __m128i *)(src + 2 * stride));
+        const __m128i r3 = _mm_loadu_si128((const __m128i *)(src + 3 * stride));
+        const __m128i q01 =
+            _mm_add_epi32(_mm_madd_epi16(r0, r0), _mm_madd_epi16(r1, r1));
+        const __m128i q23 =
+            _mm_add_epi32(_mm_madd_epi16(r2, r2), _mm_madd_epi16(r3, r3));
+        v_acc_d = _mm_add_epi32(v_acc_d, _mm_add_epi32(q01, q23));
+        r += 4;
+        if (r >= r_limit) break;
+        src += 4 * stride;
+      }
+      acc64 = _mm_add_epi64(acc64, _mm_unpacklo_epi32(v_acc_d, zero));
+      acc64 = _mm_add_epi64(acc64, _mm_unpackhi_epi32(v_acc_d, zero));
+      if (r >= height) break;
       src += 4 * stride;
-      r += 4;
-    } while (r < height);
-    __m128i acc64 = _mm_add_epi64(_mm_unpacklo_epi32(v_acc_d, zero),
-                                  _mm_unpackhi_epi32(v_acc_d, zero));
+    }
     acc64 = _mm_add_epi64(acc64, _mm_srli_si128(acc64, 8));
     uint64_t result;
     xx_storel_64(&result, acc64);
@@ -108,10 +119,10 @@ static uint64_t aom_sum_sse_2d_i16_nxn_avx2(const int16_t *src, int stride,
   do {
     const int16_t *s = src + col;
     int r = 0;
-    do {
+    for (;;) {
       const int r_limit = r + 64 < height ? r + 64 : height;
       __m256i v_sse_d = zero_reg;
-      do {
+      for (;;) {
         const __m256i v0 =
             _mm256_loadu_si256((const __m256i *)(s + 0 * stride));
         const __m256i v1 =
@@ -132,14 +143,17 @@ static uint64_t aom_sum_sse_2d_i16_nxn_avx2(const int16_t *src, int stride,
         const __m256i q23 = _mm256_add_epi32(_mm256_madd_epi16(v2, v2),
                                              _mm256_madd_epi16(v3, v3));
         v_sse_d = _mm256_add_epi32(v_sse_d, _mm256_add_epi32(q01, q23));
-        s += 4 * stride;
         r += 4;
-      } while (r < r_limit);
+        if (r >= r_limit) break;
+        s += 4 * stride;
+      }
       v_sse_total = _mm256_add_epi64(
           v_sse_total,
           _mm256_add_epi64(_mm256_unpacklo_epi32(v_sse_d, zero_reg),
                            _mm256_unpackhi_epi32(v_sse_d, zero_reg)));
-    } while (r < height);
+      if (r >= height) break;
+      s += 4 * stride;
+    }
     col += 16;
   } while (col < width);
 
@@ -160,71 +174,86 @@ static uint64_t aom_sum_sse_2d_i16_nxn_avx2(const int16_t *src, int stride,
 
 uint64_t aom_sum_sse_2d_i16_avx2(const int16_t *src, int src_stride, int width,
                                  int height, int *sum) {
+  if (height <= 0 || width <= 0) return 0;
   if (width == 4 && (height & 3) == 0) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i one = _mm_srli_epi16(_mm_cmpeq_epi16(zero, zero), 15);
     __m128i v_sum = zero;
-    __m128i v_sse = zero;
+    __m128i sse64 = zero;
     int r = 0;
-    do {
-      const __m128i r0 =
-          _mm_loadl_epi64((const __m128i *)(src + 0 * src_stride));
-      const __m128i r1 =
-          _mm_loadl_epi64((const __m128i *)(src + 1 * src_stride));
-      const __m128i r2 =
-          _mm_loadl_epi64((const __m128i *)(src + 2 * src_stride));
-      const __m128i r3 =
-          _mm_loadl_epi64((const __m128i *)(src + 3 * src_stride));
-      const __m128i r01 = _mm_unpacklo_epi64(r0, r1);
-      const __m128i r23 = _mm_unpacklo_epi64(r2, r3);
-      v_sum =
-          _mm_add_epi32(v_sum, _mm_madd_epi16(_mm_add_epi16(r01, r23), one));
-      v_sse = _mm_add_epi32(v_sse, _mm_add_epi32(_mm_madd_epi16(r01, r01),
-                                                 _mm_madd_epi16(r23, r23)));
+    for (;;) {
+      const int r_limit = r + 64 < height ? r + 64 : height;
+      __m128i v_sse = zero;
+      for (;;) {
+        const __m128i r0 =
+            _mm_loadl_epi64((const __m128i *)(src + 0 * src_stride));
+        const __m128i r1 =
+            _mm_loadl_epi64((const __m128i *)(src + 1 * src_stride));
+        const __m128i r2 =
+            _mm_loadl_epi64((const __m128i *)(src + 2 * src_stride));
+        const __m128i r3 =
+            _mm_loadl_epi64((const __m128i *)(src + 3 * src_stride));
+        const __m128i r01 = _mm_unpacklo_epi64(r0, r1);
+        const __m128i r23 = _mm_unpacklo_epi64(r2, r3);
+        v_sum =
+            _mm_add_epi32(v_sum, _mm_madd_epi16(_mm_add_epi16(r01, r23), one));
+        v_sse = _mm_add_epi32(v_sse, _mm_add_epi32(_mm_madd_epi16(r01, r01),
+                                                   _mm_madd_epi16(r23, r23)));
+        r += 4;
+        if (r >= r_limit) break;
+        src += 4 * src_stride;
+      }
+      sse64 = _mm_add_epi64(sse64, _mm_unpacklo_epi32(v_sse, zero));
+      sse64 = _mm_add_epi64(sse64, _mm_unpackhi_epi32(v_sse, zero));
+      if (r >= height) break;
       src += 4 * src_stride;
-      r += 4;
-    } while (r < height);
+    }
     v_sum = _mm_add_epi32(v_sum, _mm_srli_si128(v_sum, 8));
     v_sum = _mm_add_epi32(v_sum, _mm_srli_si128(v_sum, 4));
     *sum += _mm_cvtsi128_si32(v_sum);
-    __m128i sse64 = _mm_add_epi64(_mm_unpacklo_epi32(v_sse, zero),
-                                  _mm_unpackhi_epi32(v_sse, zero));
     sse64 = _mm_add_epi64(sse64, _mm_srli_si128(sse64, 8));
     uint64_t result;
     xx_storel_64(&result, sse64);
     return result;
-  } else if (LIKELY(width == 8 && (height & 3) == 0)) {
+  } else if (width == 8 && (height & 3) == 0) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i one = _mm_srli_epi16(_mm_cmpeq_epi16(zero, zero), 15);
     __m128i v_sum = zero;
-    __m128i v_sse = zero;
+    __m128i sse64 = zero;
     int r = 0;
-    do {
-      const __m128i r0 =
-          _mm_loadu_si128((const __m128i *)(src + 0 * src_stride));
-      const __m128i r1 =
-          _mm_loadu_si128((const __m128i *)(src + 1 * src_stride));
-      const __m128i r2 =
-          _mm_loadu_si128((const __m128i *)(src + 2 * src_stride));
-      const __m128i r3 =
-          _mm_loadu_si128((const __m128i *)(src + 3 * src_stride));
-      const __m128i s01 = _mm_add_epi16(r0, r1);
-      const __m128i s23 = _mm_add_epi16(r2, r3);
-      v_sum =
-          _mm_add_epi32(v_sum, _mm_madd_epi16(_mm_add_epi16(s01, s23), one));
-      const __m128i q01 =
-          _mm_add_epi32(_mm_madd_epi16(r0, r0), _mm_madd_epi16(r1, r1));
-      const __m128i q23 =
-          _mm_add_epi32(_mm_madd_epi16(r2, r2), _mm_madd_epi16(r3, r3));
-      v_sse = _mm_add_epi32(v_sse, _mm_add_epi32(q01, q23));
+    for (;;) {
+      const int r_limit = r + 64 < height ? r + 64 : height;
+      __m128i v_sse = zero;
+      for (;;) {
+        const __m128i r0 =
+            _mm_loadu_si128((const __m128i *)(src + 0 * src_stride));
+        const __m128i r1 =
+            _mm_loadu_si128((const __m128i *)(src + 1 * src_stride));
+        const __m128i r2 =
+            _mm_loadu_si128((const __m128i *)(src + 2 * src_stride));
+        const __m128i r3 =
+            _mm_loadu_si128((const __m128i *)(src + 3 * src_stride));
+        const __m128i s01 = _mm_add_epi16(r0, r1);
+        const __m128i s23 = _mm_add_epi16(r2, r3);
+        v_sum =
+            _mm_add_epi32(v_sum, _mm_madd_epi16(_mm_add_epi16(s01, s23), one));
+        const __m128i q01 =
+            _mm_add_epi32(_mm_madd_epi16(r0, r0), _mm_madd_epi16(r1, r1));
+        const __m128i q23 =
+            _mm_add_epi32(_mm_madd_epi16(r2, r2), _mm_madd_epi16(r3, r3));
+        v_sse = _mm_add_epi32(v_sse, _mm_add_epi32(q01, q23));
+        r += 4;
+        if (r >= r_limit) break;
+        src += 4 * src_stride;
+      }
+      sse64 = _mm_add_epi64(sse64, _mm_unpacklo_epi32(v_sse, zero));
+      sse64 = _mm_add_epi64(sse64, _mm_unpackhi_epi32(v_sse, zero));
+      if (r >= height) break;
       src += 4 * src_stride;
-      r += 4;
-    } while (r < height);
+    }
     v_sum = _mm_add_epi32(v_sum, _mm_srli_si128(v_sum, 8));
     v_sum = _mm_add_epi32(v_sum, _mm_srli_si128(v_sum, 4));
     *sum += _mm_cvtsi128_si32(v_sum);
-    __m128i sse64 = _mm_add_epi64(_mm_unpacklo_epi32(v_sse, zero),
-                                  _mm_unpackhi_epi32(v_sse, zero));
     sse64 = _mm_add_epi64(sse64, _mm_srli_si128(sse64, 8));
     uint64_t result;
     xx_storel_64(&result, sse64);

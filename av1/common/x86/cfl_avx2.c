@@ -270,7 +270,7 @@ static inline void cfl_predict_lbd_avx2(const int16_t *pred_buf_q3,
       _mm_storeu_si128((__m128i *)dst, _mm256_castsi256_si128(res));
       _mm_storeu_si128((__m128i *)(dst + dst_stride),
                        _mm256_extracti128_si256(res, 1));
-      dst += dst_stride << 1;
+      dst += dst_stride * 2;
     } while ((row += CFL_BUF_LINE_I256 << 1) < row_end);
     return;
   }

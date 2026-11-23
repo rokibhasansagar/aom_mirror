@@ -54,7 +54,7 @@ DECLARE_ALIGNED(32, static const uint32_t,
 // Load weights needed for layer 0 (for 5x5 block processing),
 // and fill the registers appropriately to match source pixel mapping.
 static inline void prepare_weights_for_5x5_convolve(
-    const float *layer_config_weights, int off, float weight[5][8],
+    const float *layer_config_weights, int off, float weight[5][5],
     const int cstep, __m256 *shuffle_weight, const __m256i weight_mask_0,
     const __m256i weight_mask_1) {
   for (int row = 0; row < 5; ++row) {
@@ -62,33 +62,12 @@ static inline void prepare_weights_for_5x5_convolve(
       weight[row][col] = layer_config_weights[off];
       off += cstep;
     }
+    const __m128 lo = _mm_loadu_ps(weight[row]);
+    const __m128 hi = _mm_load_ss(&weight[row][4]);
+    const __m256 w = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
+    shuffle_weight[row] = _mm256_permutevar8x32_ps(w, weight_mask_0);
+    shuffle_weight[5 + row] = _mm256_permutevar8x32_ps(w, weight_mask_1);
   }
-  shuffle_weight[0] = _mm256_loadu_ps(weight[0]);
-  shuffle_weight[1] = _mm256_loadu_ps(weight[1]);
-  shuffle_weight[2] = _mm256_loadu_ps(weight[2]);
-  shuffle_weight[3] = _mm256_loadu_ps(weight[3]);
-  shuffle_weight[4] = _mm256_loadu_ps(weight[4]);
-
-  shuffle_weight[0] =
-      _mm256_permutevar8x32_ps(shuffle_weight[0], weight_mask_0);
-  shuffle_weight[1] =
-      _mm256_permutevar8x32_ps(shuffle_weight[1], weight_mask_0);
-  shuffle_weight[2] =
-      _mm256_permutevar8x32_ps(shuffle_weight[2], weight_mask_0);
-  shuffle_weight[3] =
-      _mm256_permutevar8x32_ps(shuffle_weight[3], weight_mask_0);
-  shuffle_weight[4] =
-      _mm256_permutevar8x32_ps(shuffle_weight[4], weight_mask_0);
-  shuffle_weight[5] =
-      _mm256_permutevar8x32_ps(shuffle_weight[0], weight_mask_1);
-  shuffle_weight[6] =
-      _mm256_permutevar8x32_ps(shuffle_weight[1], weight_mask_1);
-  shuffle_weight[7] =
-      _mm256_permutevar8x32_ps(shuffle_weight[2], weight_mask_1);
-  shuffle_weight[8] =
-      _mm256_permutevar8x32_ps(shuffle_weight[3], weight_mask_1);
-  shuffle_weight[9] =
-      _mm256_permutevar8x32_ps(shuffle_weight[4], weight_mask_1);
 }
 
 // For each row, loads source pixels 0 to 7(load_src_0), 7 to 14(load_src_1) and
@@ -147,7 +126,9 @@ static inline void prepare_weights_for_5x5_convolve(
 // always chooses the case of no_maxpool_padding_valid.
 // And also for layer 0 convolution happens at 5x5 level as the
 // filter_width and filter_height are set as 5.
-static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
+// Keep this large-stack (~24 KiB) helper out of the caller frame under
+// -O0/ASan.
+static AOM_NOINLINE void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
     const float **input, int in_width, int in_height, int in_stride,
     const CNN_LAYER_CONFIG *const layer_config, float **output, int out_stride,
     int start_idx, const int cstep, const int channel_step) {
@@ -175,15 +156,13 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
   // Width needs to be moved to go to next iteration of processing 3 5x5 blocks.
   const int kSkipWidthForNextIter = kSkipWidth * 3;
 
-  // Minimum width required to process 3 5x5 blocks at a time.
-  // min width (for processing 3 5x5 block) = 2*skip_width + filter_width
-  // Here, skip_width specifies how much width we should move while processing
-  // next block convolution and filter_width specifies for how many pixels
-  // filter needs to be applied.
-  const int kMinWidthFor3_5x5Blocks = (kSkipWidth * 2) + kFilterWidth;
+  // Minimum width required to safely load and process 3 5x5 blocks at a time.
+  // PERFORM_CONVOLVE_FOR_3_5X5_BLOCKS executes _mm256_loadu_ps(input_ptr + 7),
+  // which reads 15 floats from input_ptr[0..14].
+  const int kMinWidthFor3_5x5BlocksLoad = 15;
   int i = start_idx;
   if (layer_config->in_channels == 1 && channel_step == 1 && in_width == 65 &&
-      in_height <= 68) {
+      in_height >= kFilterHeight && in_height <= 68) {
     DECLARE_ALIGNED(32, float, s_buf[68][5][2][8]);
     DECLARE_ALIGNED(16, float, tail_buf[68][4]);
     float col4_buf[68];
@@ -208,14 +187,8 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
                                      layer_config->bias[i + 3] };
       DECLARE_ALIGNED(32, float, shuffle_weight[4][10][8]);
       float w_col4[4][5];
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       for (int ch = 0; ch < 4; ++ch) {
         const float *w_ptr = layer_config->weights + i + ch;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int row = 0; row < 5; ++row) {
           w_row[0] = w_ptr[(row * 5 + 0) * cstep];
           w_row[1] = w_ptr[(row * 5 + 1) * cstep];
@@ -232,9 +205,6 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
       for (int h = 0, u = 0; h < in_height - kFilterHeight + 1;
            h += kSkipHeight, ++u) {
         const int out_h = u * out_stride;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int g = 0; g < 5; ++g) {
           const __m256 s0_0 = _mm256_load_ps(s_buf[h + 0][g][0]);
           const __m256 s1_0 = _mm256_load_ps(s_buf[h + 0][g][1]);
@@ -296,9 +266,6 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
         const float c4_2 = col4_buf[h + 2];
         const float c4_3 = col4_buf[h + 3];
         const float c4_4 = col4_buf[h + 4];
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
         for (int ch = 0; ch < 4; ++ch) {
           float last_column_sum = c4_0 * w_col4[ch][0] + c4_1 * w_col4[ch][1] +
                                   c4_2 * w_col4[ch][2] + c4_3 * w_col4[ch][3] +
@@ -325,8 +292,7 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
     for (int k = 0; k < layer_config->in_channels; ++k) {
       __m256 shuffle_weight[10];
 
-      // Weights needed are 5x5, for SIMD purpose made this array as 5x8.
-      float weight[5][8] = { { 0 } };
+      float weight[5][5];
       int off = k * layer_config->out_channels + i;
 
       // In layer 0, the convolution process happens at 5x5.
@@ -343,7 +309,7 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
         int w = 0;
         int rem_width = in_width;
         // Processing 3 5x5 blocks at a time, if sufficient width is present.
-        while (rem_width >= kMinWidthFor3_5x5Blocks) {
+        while (rem_width >= kMinWidthFor3_5x5BlocksLoad) {
           __m256 load_src_0, load_src_1;
           __m256 accum_src_0 = _mm256_setzero_ps();
           __m256 accum_src_1 = _mm256_setzero_ps();
@@ -406,8 +372,9 @@ static void cnn_convolve_no_maxpool_padding_valid_5x5_avx2(
   }
 }
 
-// AVX2 implementation for layer 1.
-static inline void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
+// Keep this large-stack (~20 KiB) helper out of the caller frame under
+// -O0/ASan.
+static AOM_NOINLINE void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
     const float **input, int in_stride,
     const CNN_LAYER_CONFIG *const layer_config, float **output, int out_stride,
     int start_idx, const int cstep, const int channel_step) {
@@ -440,7 +407,7 @@ static inline void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
         _mm256_store_ps(
             in_shuf[k][u][3],
             _mm256_shuffle_ps(r1_lo, r1_hi, _MM_SHUFFLE(3, 1, 3, 1)));
-        in_k += in_stride * 2;
+        if (u < 7) in_k += in_stride * 2;
       }
     }
     for (int i = start_idx; i < out_channels; i += channel_step) {
@@ -498,8 +465,8 @@ static inline void cnn_convolve_no_maxpool_padding_valid_layer1_avx2(
                                               start_idx, cstep, channel_step);
 }
 
-// AVX2 implementation for layer 2.
-static inline void cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
+// Keep this stack-heavy (~5 KiB) helper out of the caller frame under -O0/ASan.
+static AOM_NOINLINE void cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
     const float **input, int in_stride,
     const CNN_LAYER_CONFIG *const layer_config, float **output, int out_stride,
     int start_idx, const int cstep, const int channel_step) {
@@ -528,7 +495,7 @@ static inline void cnn_convolve_no_maxpool_padding_valid_layer2_avx2(
                         _mm256_shuffle_ps(r1, r3, _MM_SHUFFLE(2, 0, 2, 0)));
         _mm256_store_ps(in_shuf[k][u][3],
                         _mm256_shuffle_ps(r1, r3, _MM_SHUFFLE(3, 1, 3, 1)));
-        in_k += in_stride * 4;
+        if (u < 1) in_k += in_stride * 4;
       }
     }
     int i = start_idx;
