@@ -14,6 +14,9 @@
 
 #include "config/aom_config.h"
 
+#include <assert.h>
+#include <string.h>
+
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/mem.h"
 #include "aom_scale/yv12config.h"
@@ -1473,9 +1476,6 @@ static inline void av1_copy_tx_type_map(uint8_t *dst, const uint8_t *src,
     memcpy(dst + (n - 16), &v2, 8);
     memcpy(dst + (n - 8), &v3, 8);
   } else {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     for (int i = 0; i < n; i += 64) {
       uint64_t v0, v1, v2, v3, v4, v5, v6, v7;
       memcpy(&v0, src + i, 8);

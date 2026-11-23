@@ -860,7 +860,7 @@ typedef struct {
   bool is_dx_zero;
 } PixelLevelGradientInfo;
 
-#if HAVE_AVX2
+#if HAVE_AVX2 && !CONFIG_EXCLUDE_SIMD_MISMATCH
 void av1_lowbd_compute_gradient_info_sb_avx2(
     const uint8_t *src, int stride, PixelLevelGradientInfo *grad_info_sb,
     int sb_height, int sb_width);

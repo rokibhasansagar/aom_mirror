@@ -11,14 +11,21 @@
 
 #include <assert.h>
 #include <math.h>
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#include <emmintrin.h>
-#endif
+#include <string.h>
 
 #include "config/aom_config.h"
 #include "config/aom_dsp_rtcd.h"
 #include "config/av1_rtcd.h"
+
+#if HAVE_SSE2 &&                                  \
+    (defined(__SSE2__) || defined(_M_X64) ||      \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && \
+    (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT)
+#include <emmintrin.h>
+#define RECONINTRA_SSE2 1
+#else
+#define RECONINTRA_SSE2 0
+#endif
 
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_mem/aom_mem.h"
@@ -1014,17 +1021,12 @@ void av1_upsample_intra_edge_c(uint8_t *p, int sz) {
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void copy_above_row_tail_lbd(uint8_t *above_row,
-                                    const uint8_t *above_ref, int n_copy) {
+// Out-of-line cold non-power-of-two tail copy to keep copy_above_row_lbd small.
+static AOM_NOINLINE void copy_above_row_tail_lbd(uint8_t *above_row,
+                                                 const uint8_t *above_ref,
+                                                 int n_copy) {
   int i = 0;
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
+#if RECONINTRA_SSE2
   for (; i + 16 <= n_copy; i += 16) {
     _mm_store_si128((__m128i *)(above_row + i),
                     _mm_loadu_si128((const __m128i *)(above_ref + i)));
@@ -1038,10 +1040,6 @@ static void copy_above_row_tail_lbd(uint8_t *above_row,
     memcpy(above_row + i, above_ref + i, 4);
     i += 4;
   }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC novector
-#pragma GCC unroll 1
-#endif
   for (; i < n_copy; ++i) above_row[i] = above_ref[i];
 }
 
@@ -1063,8 +1061,7 @@ static AOM_FORCE_INLINE void copy_above_row_lbd(uint8_t *above_row,
   }
 }
 
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
 static AOM_FORCE_INLINE __m128i sse2_bcast8_lbd(uint8_t val) {
   uint32_t v4 = (uint32_t)val * 0x01010101u;
   return _mm_shuffle_epi32(_mm_cvtsi32_si128((int)v4), 0);
@@ -1073,15 +1070,10 @@ static AOM_FORCE_INLINE __m128i sse2_bcast8_lbd(uint8_t val) {
 
 static AOM_FORCE_INLINE void fill_intra_edge_lbd(uint8_t *p, uint8_t val,
                                                  int n) {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
   const __m128i v = sse2_bcast8_lbd(val);
   _mm_storeu_si128((__m128i *)p, v);
-  if (UNLIKELY(n > 16)) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC novector
-#pragma GCC unroll 1
-#endif
+  if (n > 16) {
     for (int i = 16; i < n; i += 16) {
       _mm_storeu_si128((__m128i *)(p + i), v);
     }
@@ -1091,29 +1083,28 @@ static AOM_FORCE_INLINE void fill_intra_edge_lbd(uint8_t *p, uint8_t val,
 #endif
 }
 
+#if !CONFIG_BIG_ENDIAN
 static AOM_FORCE_INLINE uint32_t gather_left4_lbd(const uint8_t *p,
                                                   ptrdiff_t stride,
                                                   ptrdiff_t stride3) {
   return (uint32_t)p[0] | ((uint32_t)p[stride] << 8) |
          ((uint32_t)p[stride * 2] << 16) | ((uint32_t)p[stride3] << 24);
 }
+#endif
 
 static AOM_FORCE_INLINE void copy_left_col_wide_lbd(uint8_t *left_col,
                                                     const uint8_t *left_ref,
                                                     int ref_stride,
                                                     int n_copy) {
   const ptrdiff_t s = ref_stride;
+  int i = 0;
+#if !CONFIG_BIG_ENDIAN
   const ptrdiff_t s3 = s * 3;
   const ptrdiff_t s4 = s * 4;
-  int i = 0;
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
   const ptrdiff_t s8 = s * 8;
   const ptrdiff_t s12 = s * 12;
   const ptrdiff_t s16 = s * 16;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
   for (; i + 16 <= n_copy; i += 16) {
     const uint32_t v0 = gather_left4_lbd(left_ref, s, s3);
     const uint32_t v1 = gather_left4_lbd(left_ref + s4, s, s3);
@@ -1142,10 +1133,7 @@ static AOM_FORCE_INLINE void copy_left_col_wide_lbd(uint8_t *left_col,
     left_ref += s4;
     i += 4;
   }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC novector
-#pragma GCC unroll 1
-#endif
+#endif  // !CONFIG_BIG_ENDIAN
   for (; i < n_copy; ++i) {
     left_col[i] = *left_ref;
     left_ref += s;
@@ -1155,6 +1143,7 @@ static AOM_FORCE_INLINE void copy_left_col_wide_lbd(uint8_t *left_col,
 static AOM_FORCE_INLINE void copy_left_col_lbd(uint8_t *left_col,
                                                const uint8_t *left_ref,
                                                int ref_stride, int n_copy) {
+#if !CONFIG_BIG_ENDIAN
   const ptrdiff_t s = ref_stride;
   const ptrdiff_t s3 = s * 3;
   if (n_copy == 4) {
@@ -1168,15 +1157,16 @@ static AOM_FORCE_INLINE void copy_left_col_lbd(uint8_t *left_col,
   } else {
     copy_left_col_wide_lbd(left_col, left_ref, ref_stride, n_copy);
   }
+#else
+  copy_left_col_wide_lbd(left_col, left_ref, ref_stride, n_copy);
+#endif  // !CONFIG_BIG_ENDIAN
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void copy_and_pad_above_lbd(uint8_t *above_row, const uint8_t *above_ref,
-                                   int n_copy, int num_needed) {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+// Cold edge-padding path kept out of directional/non-directional fast paths.
+static AOM_NOINLINE void copy_and_pad_above_lbd(uint8_t *above_row,
+                                                const uint8_t *above_ref,
+                                                int n_copy, int num_needed) {
+#if RECONINTRA_SSE2
   if (n_copy == 4 && num_needed >= 8) {
     uint32_t u0;
     memcpy(&u0, above_ref, 4);
@@ -1221,13 +1211,12 @@ static void copy_and_pad_above_lbd(uint8_t *above_row, const uint8_t *above_ref,
                       num_needed - n_copy);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void copy_and_pad_left_lbd(uint8_t *left_col, const uint8_t *left_ref,
-                                  int ref_stride, int n_copy, int num_needed) {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+// Cold edge-padding path kept out of directional/non-directional fast paths.
+static AOM_NOINLINE void copy_and_pad_left_lbd(uint8_t *left_col,
+                                               const uint8_t *left_ref,
+                                               int ref_stride, int n_copy,
+                                               int num_needed) {
+#if RECONINTRA_SSE2 && !CONFIG_BIG_ENDIAN
   const ptrdiff_t s = ref_stride;
   const ptrdiff_t s3 = s * 3;
   if (n_copy == 4 && num_needed >= 8) {
@@ -1276,8 +1265,7 @@ static void copy_and_pad_left_lbd(uint8_t *left_col, const uint8_t *left_ref,
                       num_needed - n_copy);
 }
 
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
 static AOM_FORCE_INLINE __m128i sse2_all_ones_lbd(void) {
   const __m128i z = _mm_setzero_si128();
   return _mm_cmpeq_epi32(z, z);
@@ -1338,11 +1326,11 @@ static AOM_FORCE_INLINE __m128i filt3_half_lbd(__m128i aa16, __m128i a16,
       _mm_add_epi16(_mm_add_epi16(ae, four), _mm_add_epi16(bcd, bcd)), 3);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void filter_intra_edge_from_lbd(uint8_t *dst, const uint8_t *src,
-                                       uint8_t corner, int len, int strength) {
+// Out-of-line to avoid bloating directional callers with 3 filter variants.
+static AOM_NOINLINE void filter_intra_edge_from_lbd(uint8_t *dst,
+                                                    const uint8_t *src,
+                                                    uint8_t corner, int len,
+                                                    int strength) {
   if (UNLIKELY((len & 3) != 0)) {
     if (dst != src) copy_above_row_lbd(dst, src, len);
     dst[-1] = corner;
@@ -1494,10 +1482,11 @@ static void filter_intra_edge_from_lbd(uint8_t *dst, const uint8_t *src,
   }
 }
 
-static AOM_FORCE_INLINE void upsample_intra_edge_from_lbd(uint8_t *dst,
-                                                          const uint8_t *src,
-                                                          uint8_t corner,
-                                                          int sz) {
+// Out-of-line to avoid 4x L1I expansion inside
+// build_directional_intra_predictors.
+static AOM_NOINLINE void upsample_intra_edge_from_lbd(uint8_t *dst,
+                                                      const uint8_t *src,
+                                                      uint8_t corner, int sz) {
   const __m128i z = _mm_setzero_si128();
   const __m128i ones = sse2_all_ones_lbd();
   const __m128i eight = _mm_slli_epi16(_mm_srli_epi16(ones, 15), 3);
@@ -1602,9 +1591,6 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
   int i = 0;
   if (txwpx == 4) {
     const uint32_t v = (uint32_t)val * 0x01010101u;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     do {
       memcpy(dst, &v, 4);
       memcpy(dst + dst_stride, &v, 4);
@@ -1616,9 +1602,6 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
     } while (i < txhpx);
   } else if (txwpx == 8) {
     const uint64_t v = (uint64_t)val * 0x0101010101010101ULL;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     do {
       memcpy(dst, &v, 8);
       memcpy(dst + dst_stride, &v, 8);
@@ -1629,13 +1612,9 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
       i += 4;
     } while (i < txhpx);
   } else {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
     const __m128i v = sse2_bcast8_lbd(val);
     if (txwpx == 16) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v);
         _mm_storeu_si128((__m128i *)(dst + dst_stride), v);
@@ -1646,9 +1625,6 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
         i += 4;
       } while (i < txhpx);
     } else if (txwpx == 32) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v);
         _mm_storeu_si128((__m128i *)(dst + 16), v);
@@ -1658,9 +1634,6 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
         i += 2;
       } while (i < txhpx);
     } else {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v);
         _mm_storeu_si128((__m128i *)(dst + 16), v);
@@ -1671,21 +1644,34 @@ static AOM_FORCE_INLINE void fill_block_lbd(uint8_t *dst, ptrdiff_t dst_stride,
       } while (i < txhpx);
     }
 #else
-    for (; i < txhpx; ++i) {
-      memset(dst, val, txwpx);
-      dst += dst_stride;
+    if (txwpx == 16) {
+      do {
+        memset(dst, val, 16);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
+    } else if (txwpx == 32) {
+      do {
+        memset(dst, val, 32);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
+    } else {
+      assert(txwpx == 64);
+      do {
+        memset(dst, val, 64);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
     }
 #endif
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void build_filter_intra_predictors(const uint8_t *ref, int ref_stride,
-                                          uint8_t *dst, int dst_stride,
-                                          uint32_t mode_tx,
-                                          uint32_t top_left_px) {
+// Cold filter-intra setup kept out of hot directional/non-directional paths.
+static AOM_NOINLINE void build_filter_intra_predictors(
+    const uint8_t *ref, int ref_stride, uint8_t *dst, int dst_stride,
+    uint32_t mode_tx, uint32_t top_left_px) {
   const FILTER_INTRA_MODE filter_intra_mode =
       (FILTER_INTRA_MODE)(mode_tx & 0xff);
   const TX_SIZE tx_size = (TX_SIZE)(mode_tx >> 8);
@@ -1734,14 +1720,10 @@ static void build_filter_intra_predictors(const uint8_t *ref, int ref_stride,
                              filter_intra_mode);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void build_directional_intra_predictors(const uint8_t *ref,
-                                               int ref_stride, uint8_t *dst,
-                                               int dst_stride,
-                                               uint32_t angle_tx_flags,
-                                               uint32_t avail_px) {
+// Out-of-line so V/H/DC fast paths keep small code footprints.
+static AOM_NOINLINE void build_directional_intra_predictors(
+    const uint8_t *ref, int ref_stride, uint8_t *dst, int dst_stride,
+    uint32_t angle_tx_flags, uint32_t avail_px) {
   const int p_angle = (int)(angle_tx_flags & 0x1ff);
   const TX_SIZE tx_size = (TX_SIZE)((angle_tx_flags >> 9) & 0x1f);
   const int disable_edge_filter = (int)((angle_tx_flags >> 14) & 1);
@@ -1994,9 +1976,6 @@ static AOM_FORCE_INLINE uint32_t sum_left_col_lbd(const uint8_t *left_ref,
   if (txhpx > 8) {
     const ptrdiff_t s8 = ref_stride * 8;
     int i = 8;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     do {
       left_ref += s8;
       p1 = left_ref + ref_stride * 4;
@@ -2021,12 +2000,12 @@ static const uint16_t dc_mult_tab[TX_SIZES_ALL] = {
   0x3334, 0x3334, 0x3334, 0x3334, 0x3334
 };
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint8_t compute_dc_val_edge_lbd(const uint8_t *ref, ptrdiff_t ref_stride,
-                                       TX_SIZE tx_size, int txwpx, int txhpx,
-                                       int n_top_px, int n_left_px) {
+// Cold partial-edge DC fallback kept out of compute_dc_val_lbd.
+static AOM_NOINLINE uint8_t compute_dc_val_edge_lbd(const uint8_t *ref,
+                                                    ptrdiff_t ref_stride,
+                                                    TX_SIZE tx_size, int txwpx,
+                                                    int txhpx, int n_top_px,
+                                                    int n_left_px) {
   const uint8_t *above_ref = ref - ref_stride;
   const uint8_t *left_ref = ref - 1;
   uint32_t sum_top = 0;
@@ -2097,14 +2076,13 @@ void av1_predict_dc_block_lbd_c(const uint8_t *ref, int ref_stride,
 static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
                                                ptrdiff_t dst_stride,
                                                const uint8_t *above_ref,
-                                               int txwpx, int txhpx) {
+                                               TX_SIZE tx_size, int txwpx,
+                                               int txhpx) {
   int i = 0;
   if (txwpx == 4) {
+    (void)tx_size;
     uint32_t v;
     memcpy(&v, above_ref, 4);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     do {
       memcpy(dst, &v, 4);
       memcpy(dst + dst_stride, &v, 4);
@@ -2115,11 +2093,9 @@ static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
       i += 4;
     } while (i < txhpx);
   } else if (txwpx == 8) {
+    (void)tx_size;
     uint64_t v;
     memcpy(&v, above_ref, 8);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
     do {
       memcpy(dst, &v, 8);
       memcpy(dst + dst_stride, &v, 8);
@@ -2130,13 +2106,23 @@ static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
       i += 4;
     } while (i < txhpx);
   } else {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#if RECONINTRA_SSE2
+#if HAVE_AVX2
+#if CONFIG_RUNTIME_CPU_DETECT
+    if (txwpx >= 32 && tx_size != TX_32X8 &&
+        pred[V_PRED][TX_32X32] == aom_v_predictor_32x32_avx2)
+#else
+    if (txwpx >= 32 && tx_size != TX_32X8)
+#endif
+    {
+      pred[V_PRED][tx_size](dst, dst_stride, above_ref, NULL);
+      return;
+    }
+#else
+    (void)tx_size;
+#endif  // HAVE_AVX2
     if (txwpx == 16) {
       const __m128i v = _mm_loadu_si128((const __m128i *)above_ref);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v);
         _mm_storeu_si128((__m128i *)(dst + dst_stride), v);
@@ -2149,9 +2135,6 @@ static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
     } else if (txwpx == 32) {
       const __m128i v0 = _mm_loadu_si128((const __m128i *)above_ref);
       const __m128i v1 = _mm_loadu_si128((const __m128i *)(above_ref + 16));
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v0);
         _mm_storeu_si128((__m128i *)(dst + 16), v1);
@@ -2165,9 +2148,6 @@ static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
       const __m128i v1 = _mm_loadu_si128((const __m128i *)(above_ref + 16));
       const __m128i v2 = _mm_loadu_si128((const __m128i *)(above_ref + 32));
       const __m128i v3 = _mm_loadu_si128((const __m128i *)(above_ref + 48));
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         _mm_storeu_si128((__m128i *)dst, v0);
         _mm_storeu_si128((__m128i *)(dst + 16), v1);
@@ -2177,25 +2157,50 @@ static AOM_FORCE_INLINE void v_pred_direct_lbd(uint8_t *dst,
         ++i;
       } while (i < txhpx);
     }
+#elif HAVE_NEON
+    (void)i;
+    (void)txhpx;
+    pred[V_PRED][tx_size](dst, dst_stride, above_ref, NULL);
 #else
-    for (; i < txhpx; ++i) {
-      memcpy(dst, above_ref, txwpx);
-      dst += dst_stride;
+    (void)tx_size;
+    if (txwpx == 16) {
+      uint64_t v0, v1;
+      memcpy(&v0, above_ref, 8);
+      memcpy(&v1, above_ref + 8, 8);
+      do {
+        memcpy(dst, &v0, 8);
+        memcpy(dst + 8, &v1, 8);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
+    } else if (txwpx == 32) {
+      uint8_t row[32];
+      memcpy(row, above_ref, 32);
+      do {
+        memcpy(dst, row, 32);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
+    } else {
+      assert(txwpx == 64);
+      uint8_t row[64];
+      memcpy(row, above_ref, 64);
+      do {
+        memcpy(dst, row, 64);
+        dst += dst_stride;
+        ++i;
+      } while (i < txhpx);
     }
 #endif
   }
 }
 
-static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
-                                               ptrdiff_t dst_stride,
-                                               const uint8_t *left_ref,
-                                               ptrdiff_t ref_stride, int txwpx,
-                                               int txhpx) {
+static AOM_FORCE_INLINE void h_pred_direct_lbd(
+    uint8_t *dst, ptrdiff_t dst_stride, const uint8_t *left_ref,
+    ptrdiff_t ref_stride, TX_SIZE tx_size, int txwpx, int txhpx) {
   int i = 0;
   if (txwpx == 4) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
+    (void)tx_size;
     do {
       const uint32_t v0 = (uint32_t)left_ref[0] * 0x01010101u;
       const uint32_t v1 = (uint32_t)left_ref[ref_stride] * 0x01010101u;
@@ -2212,9 +2217,7 @@ static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
       i += 4;
     } while (i < txhpx);
   } else if (txwpx == 8) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
+    (void)tx_size;
     do {
       const uint64_t v0 = (uint64_t)left_ref[0] * 0x0101010101010101ULL;
       const uint64_t v1 =
@@ -2233,12 +2236,24 @@ static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
       i += 4;
     } while (i < txhpx);
   } else {
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-    if (txwpx == 16) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
+#if RECONINTRA_SSE2
+#if HAVE_AVX2
+#if CONFIG_RUNTIME_CPU_DETECT
+    if (tx_size == TX_32X32 &&
+        pred[H_PRED][TX_32X32] == aom_h_predictor_32x32_avx2)
+#else
+    if (tx_size == TX_32X32)
 #endif
+    {
+      DECLARE_ALIGNED(16, uint8_t, left_col[MAX_TX_SIZE]);
+      copy_left_col_lbd(left_col, left_ref, (int)ref_stride, txhpx);
+      pred[H_PRED][TX_32X32](dst, dst_stride, NULL, left_col);
+      return;
+    }
+#else
+    (void)tx_size;
+#endif  // HAVE_AVX2
+    if (txwpx == 16) {
       do {
         const __m128i v0 = sse2_bcast8_lbd(left_ref[0]);
         const __m128i v1 = sse2_bcast8_lbd(left_ref[ref_stride]);
@@ -2249,9 +2264,6 @@ static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
         i += 2;
       } while (i < txhpx);
     } else if (txwpx == 32) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         const __m128i v0 = sse2_bcast8_lbd(left_ref[0]);
         const __m128i v1 = sse2_bcast8_lbd(left_ref[ref_stride]);
@@ -2264,9 +2276,6 @@ static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
         i += 2;
       } while (i < txhpx);
     } else {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#endif
       do {
         const __m128i v0 = sse2_bcast8_lbd(*left_ref);
         _mm_storeu_si128((__m128i *)dst, v0);
@@ -2279,11 +2288,9 @@ static AOM_FORCE_INLINE void h_pred_direct_lbd(uint8_t *dst,
       } while (i < txhpx);
     }
 #else
-    for (; i < txhpx; ++i) {
-      memset(dst, *left_ref, txwpx);
-      dst += dst_stride;
-      left_ref += ref_stride;
-    }
+    DECLARE_ALIGNED(16, uint8_t, left_col[MAX_TX_SIZE]);
+    copy_left_col_lbd(left_col, left_ref, (int)ref_stride, txhpx);
+    pred[H_PRED][tx_size](dst, dst_stride, NULL, left_col);
 #endif
   }
 }
@@ -2352,7 +2359,8 @@ static void build_non_directional_intra_predictors(const uint8_t *ref,
     return;
   }
   if (mode == PAETH_PRED && LIKELY(n_top_px == txwpx && n_left_px > 0) &&
-      (txwpx < 16 || (((uintptr_t)above_ref & 15) == 0))) {
+      txwpx >= 8 && (txwpx < 16 || (((uintptr_t)above_ref & 15) == 0))) {
+    if (txhpx == 4) memset(left_col + 4, 0, 4);
     pred[PAETH_PRED][tx_size](dst, dst_stride, above_ref, left_col);
     return;
   }
@@ -2522,9 +2530,6 @@ static void highbd_build_directional_and_filter_intra_predictors(
       const int n_left_copy =
           n_left_px + (n_bottomleft_px > 0 ? n_bottomleft_px : 0);
       assert(n_left_copy > 0);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC novector
-#endif
       for (i = 0; i < n_left_copy; i++) left_col[i] = left_ref[i * ref_stride];
       if (i < num_left_pixels_needed)
         aom_memset16(&left_col[i], left_col[i - 1], num_left_pixels_needed - i);
@@ -2678,9 +2683,6 @@ static void highbd_build_non_directional_intra_predictors(
 
   if (need_left) {
     if (n_left_px > 0) {
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC novector
-#endif
       for (i = 0; i < n_left_px; i++) left_col[i] = left_ref[i * ref_stride];
       if (i < txhpx) aom_memset16(&left_col[i], left_col[i - 1], txhpx - i);
     } else {
@@ -2776,12 +2778,12 @@ static AOM_FORCE_INLINE BLOCK_SIZE scale_chroma_bsize(BLOCK_SIZE bsize,
   return bs;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_palette_block(const MACROBLOCKD *xd, int wpx, int txwpx,
-                                  int txhpx, int x, int y, uint8_t *dst,
-                                  int dst_stride, int plane, int is_hbd) {
+// Cold palette predictor kept out of predict_intra_block_internal and facades.
+static AOM_NOINLINE void predict_palette_block(const MACROBLOCKD *xd, int wpx,
+                                               int txwpx, int txhpx, int x,
+                                               int y, uint8_t *dst,
+                                               int dst_stride, int plane,
+                                               int is_hbd) {
   int r, c;
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   const uint8_t *const map = xd->plane[plane != 0].color_index_map +
@@ -2805,10 +2807,8 @@ static void predict_palette_block(const MACROBLOCKD *xd, int wpx, int txwpx,
 }
 
 #if CONFIG_AV1_HIGHBITDEPTH
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void highbd_predict_intra_block_internal(
+// Out-of-line so HBD intra paths do not bloat LBD intra facades.
+static AOM_NOINLINE void highbd_predict_intra_block_internal(
     const MACROBLOCKD *xd, BLOCK_SIZE sb_size, int enable_intra_edge_filter,
     int wpx, int hpx, TX_SIZE tx_size, PREDICTION_MODE mode, int angle_delta,
     FILTER_INTRA_MODE filter_intra_mode, const uint8_t *ref, int ref_stride,
@@ -2909,7 +2909,7 @@ static AOM_FORCE_INLINE void predict_intra_block_internal(
     return;
   }
 #if CONFIG_AV1_HIGHBITDEPTH
-  if (UNLIKELY(is_hbd)) {
+  if (is_hbd) {
     highbd_predict_intra_block_internal(xd, sb_size, enable_intra_edge_filter,
                                         wpx, hpx, tx_size, mode, angle_delta,
                                         filter_intra_mode, ref, ref_stride, dst,
@@ -2960,12 +2960,14 @@ static AOM_FORCE_INLINE void predict_intra_block_internal(
   const int p_angle = mode_to_angle_map[mode] + angle_delta;
   if (p_angle == 90) {
     if (LIKELY(n_top_px == txwpx)) {
-      v_pred_direct_lbd(dst, dst_stride, ref - ref_stride, txwpx, txhpx);
+      v_pred_direct_lbd(dst, dst_stride, ref - ref_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   } else if (p_angle == 180) {
     if (LIKELY(n_left_px == txhpx)) {
-      h_pred_direct_lbd(dst, dst_stride, ref - 1, ref_stride, txwpx, txhpx);
+      h_pred_direct_lbd(dst, dst_stride, ref - 1, ref_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   }
@@ -3040,12 +3042,11 @@ void av1_predict_intra_block(const MACROBLOCKD *xd, BLOCK_SIZE sb_size,
 }
 
 #if !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_cfl_block_facade(const AV1_COMMON *cm, MACROBLOCKD *xd,
-                                     int plane, int blk_col, int blk_row,
-                                     TX_SIZE tx_size) {
+// Out-of-line so CfL predictor logic does not bloat chroma non-CfL callers.
+static AOM_NOINLINE void predict_cfl_block_facade(const AV1_COMMON *cm,
+                                                  MACROBLOCKD *xd, int plane,
+                                                  int blk_col, int blk_row,
+                                                  TX_SIZE tx_size) {
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   struct macroblockd_plane *const pd = &xd->plane[plane];
   const int dst_stride = pd->dst.stride;
@@ -3066,13 +3067,12 @@ static void predict_cfl_block_facade(const AV1_COMMON *cm, MACROBLOCKD *xd,
 #endif
   CFL_CTX *const cfl = &xd->cfl;
   CFL_PRED_TYPE pred_plane = get_cfl_pred_type(plane);
-#if HAVE_SSSE3 && (defined(__SSE2__) || defined(_M_X64) || \
-                   (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#if (HAVE_SSSE3 && RECONINTRA_SSE2) || HAVE_NEON
 #if CONFIG_RUNTIME_CPU_DETECT
-  if (LIKELY(!is_cur_buf_hbd(xd) && !use_palette &&
-             cfl_get_predict_lbd_fn != cfl_get_predict_lbd_fn_c)) {
+  if (!is_cur_buf_hbd(xd) && !use_palette &&
+      cfl_get_predict_lbd_fn != cfl_get_predict_lbd_fn_c) {
 #else
-  if (LIKELY(!is_cur_buf_hbd(xd) && !use_palette)) {
+  if (!is_cur_buf_hbd(xd) && !use_palette) {
 #endif
     if (cfl->dc_pred_is_cached[pred_plane]) {
       dst[0] = ((const uint8_t *)cfl->dc_pred_cache[pred_plane])[0];
@@ -3126,13 +3126,10 @@ static void predict_cfl_block_facade(const AV1_COMMON *cm, MACROBLOCKD *xd,
 }
 #endif  // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_intra_block_chroma_slow_facade(const AV1_COMMON *cm,
-                                                   MACROBLOCKD *xd, int plane,
-                                                   int blk_col, int blk_row,
-                                                   TX_SIZE tx_size) {
+// Cold HBD/palette chroma tail kept out of predict_intra_block_chroma_facade.
+static AOM_NOINLINE void predict_intra_block_chroma_slow_facade(
+    const AV1_COMMON *cm, MACROBLOCKD *xd, int plane, int blk_col, int blk_row,
+    TX_SIZE tx_size) {
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   struct macroblockd_plane *const pd = &xd->plane[plane];
   const int dst_stride = pd->dst.stride;
@@ -3159,14 +3156,10 @@ static void predict_intra_block_chroma_slow_facade(const AV1_COMMON *cm,
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_directional_chroma_facade(const AV1_COMMON *cm,
-                                              const MACROBLOCKD *xd,
-                                              uint8_t *dst, int dst_stride,
-                                              uint32_t blk_plane_tx_angle,
-                                              uint32_t top_left_px) {
+// Out-of-line so directional chroma angle setup stays off V/H/DC paths.
+static AOM_NOINLINE void predict_directional_chroma_facade(
+    const AV1_COMMON *cm, const MACROBLOCKD *xd, uint8_t *dst, int dst_stride,
+    uint32_t blk_plane_tx_angle, uint32_t top_left_px) {
   const int blk_col = (int)(blk_plane_tx_angle & 0x3f);
   const int blk_row = (int)((blk_plane_tx_angle >> 6) & 0x3f);
   const int plane = (int)((blk_plane_tx_angle >> 12) & 0x3);
@@ -3241,13 +3234,10 @@ static void predict_directional_chroma_facade(const AV1_COMMON *cm,
           ((uint32_t)n_left_px << 16) | ((uint32_t)n_bottomleft_px << 24));
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_intra_block_chroma_facade(const AV1_COMMON *cm,
-                                              MACROBLOCKD *xd, int plane,
-                                              int blk_col, int blk_row,
-                                              TX_SIZE tx_size) {
+// Out-of-line to keep av1_predict_intra_block_facade dispatch compact.
+static AOM_NOINLINE void predict_intra_block_chroma_facade(
+    const AV1_COMMON *cm, MACROBLOCKD *xd, int plane, int blk_col, int blk_row,
+    TX_SIZE tx_size) {
   const MB_MODE_INFO *const mbmi = xd->mi[0];
 #if !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
   if (mbmi->uv_mode == UV_CFL_PRED) {
@@ -3255,8 +3245,7 @@ static void predict_intra_block_chroma_facade(const AV1_COMMON *cm,
     return;
   }
 #endif  // !CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER
-  if (UNLIKELY((is_cur_buf_hbd(xd) | mbmi->palette_mode_info.palette_size[1]) !=
-               0)) {
+  if ((is_cur_buf_hbd(xd) | mbmi->palette_mode_info.palette_size[1]) != 0) {
     predict_intra_block_chroma_slow_facade(cm, xd, plane, blk_col, blk_row,
                                            tx_size);
     return;
@@ -3302,12 +3291,14 @@ static void predict_intra_block_chroma_facade(const AV1_COMMON *cm,
       mode_to_angle_map[mode] + mbmi->angle_delta[1] * ANGLE_STEP;
   if (p_angle == 90) {
     if (LIKELY(n_top_px == txwpx)) {
-      v_pred_direct_lbd(dst, dst_stride, dst - dst_stride, txwpx, txhpx);
+      v_pred_direct_lbd(dst, dst_stride, dst - dst_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   } else if (p_angle == 180) {
     if (LIKELY(n_left_px == txhpx)) {
-      h_pred_direct_lbd(dst, dst_stride, dst - 1, dst_stride, txwpx, txhpx);
+      h_pred_direct_lbd(dst, dst_stride, dst - 1, dst_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   }
@@ -3319,12 +3310,10 @@ static void predict_intra_block_chroma_facade(const AV1_COMMON *cm,
       (uint32_t)n_top_px | ((uint32_t)n_left_px << 16));
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_intra_block_luma_slow_facade(const AV1_COMMON *cm,
-                                                 MACROBLOCKD *xd, int blk_col,
-                                                 int blk_row, TX_SIZE tx_size) {
+// Cold HBD/palette luma tail kept out of predict_intra_block_luma_facade.
+static AOM_NOINLINE void predict_intra_block_luma_slow_facade(
+    const AV1_COMMON *cm, MACROBLOCKD *xd, int blk_col, int blk_row,
+    TX_SIZE tx_size) {
   const MB_MODE_INFO *const mbmi = xd->mi[0];
   struct macroblockd_plane *const pd = &xd->plane[0];
   const int dst_stride = pd->dst.stride;
@@ -3354,14 +3343,10 @@ static void predict_intra_block_luma_slow_facade(const AV1_COMMON *cm,
 #endif  // CONFIG_AV1_HIGHBITDEPTH
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_directional_luma_facade(const AV1_COMMON *cm,
-                                            const MACROBLOCKD *xd, uint8_t *dst,
-                                            int dst_stride,
-                                            uint32_t blk_tx_angle,
-                                            uint32_t top_left_px) {
+// Out-of-line so directional luma angle setup stays off V/H/DC paths.
+static AOM_NOINLINE void predict_directional_luma_facade(
+    const AV1_COMMON *cm, const MACROBLOCKD *xd, uint8_t *dst, int dst_stride,
+    uint32_t blk_tx_angle, uint32_t top_left_px) {
   const int blk_col = (int)(blk_tx_angle & 0x7f);
   const int blk_row = (int)((blk_tx_angle >> 7) & 0x7f);
   const TX_SIZE tx_size = (TX_SIZE)((blk_tx_angle >> 14) & 0x3f);
@@ -3425,15 +3410,14 @@ static void predict_directional_luma_facade(const AV1_COMMON *cm,
           ((uint32_t)n_left_px << 16) | ((uint32_t)n_bottomleft_px << 24));
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void predict_intra_block_luma_facade(const AV1_COMMON *cm,
-                                            MACROBLOCKD *xd, int blk_col,
-                                            int blk_row, TX_SIZE tx_size) {
+// Out-of-line to keep av1_predict_intra_block_facade dispatch compact.
+static AOM_NOINLINE void predict_intra_block_luma_facade(const AV1_COMMON *cm,
+                                                         MACROBLOCKD *xd,
+                                                         int blk_col,
+                                                         int blk_row,
+                                                         TX_SIZE tx_size) {
   const MB_MODE_INFO *const mbmi = xd->mi[0];
-  if (UNLIKELY((is_cur_buf_hbd(xd) | mbmi->palette_mode_info.palette_size[0]) !=
-               0)) {
+  if ((is_cur_buf_hbd(xd) | mbmi->palette_mode_info.palette_size[0]) != 0) {
     predict_intra_block_luma_slow_facade(cm, xd, blk_col, blk_row, tx_size);
     return;
   }
@@ -3484,12 +3468,14 @@ static void predict_intra_block_luma_facade(const AV1_COMMON *cm,
       mode_to_angle_map[mode] + mbmi->angle_delta[0] * ANGLE_STEP;
   if (p_angle == 90) {
     if (LIKELY(n_top_px == txwpx)) {
-      v_pred_direct_lbd(dst, dst_stride, dst - dst_stride, txwpx, txhpx);
+      v_pred_direct_lbd(dst, dst_stride, dst - dst_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   } else if (p_angle == 180) {
     if (LIKELY(n_left_px == txhpx)) {
-      h_pred_direct_lbd(dst, dst_stride, dst - 1, dst_stride, txwpx, txhpx);
+      h_pred_direct_lbd(dst, dst_stride, dst - 1, dst_stride, tx_size, txwpx,
+                        txhpx);
       return;
     }
   }

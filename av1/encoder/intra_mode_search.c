@@ -9,18 +9,24 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "config/aom_config.h"
 
-#if HAVE_SSE2 && (defined(__SSE2__) || defined(_M_X64) || \
-                  (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#if HAVE_SSE2 &&                                  \
+    (defined(__SSE2__) || defined(_M_X64) ||      \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && \
+    (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT)
 #include <emmintrin.h>
 #define INTRA_MODE_SEARCH_SSE2 1
 #else
 #define INTRA_MODE_SEARCH_SSE2 0
 #endif
+
+#include "aom_dsp/aom_dsp_common.h"
 
 #include "av1/common/av1_common_int.h"
 #include "av1/common/cfl.h"
@@ -223,17 +229,14 @@ static double intra_rd_variance_factor(const AV1_COMP *cpi, MACROBLOCK *x,
  * This function loops through all filter_intra modes to find the best one.
  *
  * \return Returns 1 if a new filter_intra mode is selected; 0 otherwise.
+ *
+ * Keeps the filter-intra search loop out of hot intra mode callers.
  */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int rd_pick_filter_intra_sby(const AV1_COMP *const cpi, MACROBLOCK *x,
-                                    int *rate, int *rate_tokenonly,
-                                    int64_t *distortion, uint8_t *skippable,
-                                    BLOCK_SIZE bsize, int mode_cost,
-                                    PREDICTION_MODE best_mode_so_far,
-                                    int64_t *best_rd, int64_t *best_model_rd,
-                                    PICK_MODE_CONTEXT *ctx) {
+static AOM_NOINLINE int rd_pick_filter_intra_sby(
+    const AV1_COMP *const cpi, MACROBLOCK *x, int *rate, int *rate_tokenonly,
+    int64_t *distortion, uint8_t *skippable, BLOCK_SIZE bsize, int mode_cost,
+    PREDICTION_MODE best_mode_so_far, int64_t *best_rd, int64_t *best_model_rd,
+    PICK_MODE_CONTEXT *ctx) {
   // Skip the evaluation of filter intra modes.
   if (cpi->sf.intra_sf.prune_filter_intra_level == 2) return 0;
 
@@ -438,6 +441,10 @@ static inline int count_bits_64(uint64_t x) {
 bool av1_count_colors_with_threshold(const uint8_t *src, int stride, int rows,
                                      int cols, int num_colors_threshold,
                                      int *num_colors) {
+  if (rows <= 0 || cols <= 0) {
+    *num_colors = 0;
+    return num_colors_threshold >= 0;
+  }
   uint64_t seen0[4] = { 0 };
   uint64_t seen1[4] = { 0 };
   uint64_t seen2[4] = { 0 };
@@ -471,7 +478,7 @@ bool av1_count_colors_with_threshold(const uint8_t *src, int stride, int rows,
       const uint32_t v0 = p[cols & 2];
       seen0[v0 >> 6] |= 1ULL << (v0 & 63);
     }
-    src += stride;
+    if (rows > 1) src += stride;
     max_possible += cols;
     if (max_possible > num_colors_threshold || rows == 1) {
       const int count =
@@ -508,13 +515,15 @@ static inline bool generate_hog_from_cache_fast(const MACROBLOCK *x, int rows,
   const PixelLevelGradientInfo *const grad_info_blk =
       x->pixel_gradient_info + plane * MAX_SB_SQUARE +
       block_offset_in_grad_cache;
-  const int n_cols = (cols - 2) & ~1;
-  if (UNLIKELY(n_cols <= 0)) return false;
+  const int num_cols = cols - 2;
+  if (UNLIKELY(num_cols <= 0)) return false;
+  const int n_cols = num_cols & ~1;
+  const int has_odd_col = num_cols & 1;
 
   DECLARE_ALIGNED(16, int32_t, int_hist[4][HOG_BINS + 4]);
   const int use_4banks = (n_cols >= 6 && rows >= 8);
-  const int num_banks = use_4banks ? 4 : 2;
 #if INTRA_MODE_SEARCH_SSE2
+  const int num_banks = use_4banks ? 4 : 2;
   const __m128i zero = _mm_setzero_si128();
   for (int i = 0; i < num_banks; ++i) {
     _mm_store_si128((__m128i *)(int_hist[i] + 0), zero);
@@ -528,7 +537,8 @@ static inline bool generate_hog_from_cache_fast(const MACROBLOCK *x, int rows,
     int_hist[i][HOG_BINS] = 0;
   }
 #else
-  memset(int_hist, 0, (size_t)num_banks * sizeof(int_hist[0]));
+  memset(int_hist[0], 0, 2 * sizeof(int_hist[0]));
+  if (use_4banks) memset(int_hist[2], 0, 2 * sizeof(int_hist[0]));
 #endif
 
   if (use_4banks) {
@@ -546,17 +556,24 @@ static inline bool generate_hog_from_cache_fast(const MACROBLOCK *x, int rows,
       if (n_cols & 2) {
         int_hist[2][(uint8_t)p[0].hist_bin_idx] += p[0].abs_dx_abs_dy_sum;
         int_hist[3][(uint8_t)p[1].hist_bin_idx] += p[1].abs_dx_abs_dy_sum;
+        p += 2;
+      }
+      if (has_odd_col) {
+        int_hist[0][(uint8_t)p[0].hist_bin_idx] += p[0].abs_dx_abs_dy_sum;
       }
     }
   } else {
     for (int r = 1; r < rows - 1; ++r) {
       const PixelLevelGradientInfo *p = grad_info_blk + r * sb_width + 1;
       const PixelLevelGradientInfo *const p_end = p + n_cols;
-      do {
+      while (p != p_end) {
         int_hist[0][(uint8_t)p[0].hist_bin_idx] += p[0].abs_dx_abs_dy_sum;
         int_hist[1][(uint8_t)p[1].hist_bin_idx] += p[1].abs_dx_abs_dy_sum;
         p += 2;
-      } while (p != p_end);
+      }
+      if (has_odd_col) {
+        int_hist[0][(uint8_t)p[0].hist_bin_idx] += p[0].abs_dx_abs_dy_sum;
+      }
     }
   }
 
@@ -675,13 +692,12 @@ static inline uint32_t hog_scores_to_skip_mask(const float *scores, float th) {
 
 // Returns an 8-bit mask (bit 0 = V_PRED/UV_V_PRED .. bit 7 = D67_PRED/UV_D67)
 // indicating which directional modes should be pruned by HoG.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint32_t prune_intra_mode_with_hog_fast(const MACROBLOCK *x,
-                                               BLOCK_SIZE bsize,
-                                               BLOCK_SIZE sb_size, float th,
-                                               int is_chroma) {
+// Out-of-line to avoid bloating callers with HoG scoring tables.
+static AOM_NOINLINE uint32_t prune_intra_mode_with_hog_fast(const MACROBLOCK *x,
+                                                            BLOCK_SIZE bsize,
+                                                            BLOCK_SIZE sb_size,
+                                                            float th,
+                                                            int is_chroma) {
   static const float kZeroHogScores[DIRECTIONAL_MODES] = {
     231.0f / 512.0f,  356.0f / 512.0f,  -367.0f / 512.0f, -327.0f / 512.0f,
     -307.0f / 512.0f, -231.0f / 512.0f, 29.0f / 512.0f,   -237.0f / 512.0f,
@@ -704,7 +720,7 @@ static uint32_t prune_intra_mode_with_hog_fast(const MACROBLOCK *x,
   }
 
   DECLARE_ALIGNED(16, float, hist[HOG_BINS]);
-  if (LIKELY(x->is_sb_gradient_cached[plane])) {
+  if (x->is_sb_gradient_cached[plane]) {
     if (!generate_hog_from_cache_fast(x, rows, cols, sb_size, plane, hist)) {
       return hog_scores_to_skip_mask(kZeroHogScores, th);
     }
@@ -918,14 +934,12 @@ static void cfl_idx_to_sign_and_alpha(int cfl_idx, CFL_SIGN_TYPE *cfl_sign,
   }
 }
 
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline, noclone))
-#elif defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t cfl_compute_rd_fast(const AV1_COMP *const cpi, MACROBLOCK *x,
-                                   int plane, TX_SIZE tx_size,
-                                   BLOCK_SIZE plane_bsize, int cfl_idx) {
+// Out-of-line to keep the CfL alpha search loop compact.
+static AOM_NOINLINE int64_t cfl_compute_rd_fast(const AV1_COMP *const cpi,
+                                                MACROBLOCK *x, int plane,
+                                                TX_SIZE tx_size,
+                                                BLOCK_SIZE plane_bsize,
+                                                int cfl_idx) {
   const AV1_COMMON *const cm = &cpi->common;
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
@@ -950,18 +964,13 @@ static int64_t cfl_compute_rd_fast(const AV1_COMP *const cpi, MACROBLOCK *x,
 
 static const int cfl_dir_ls[2] = { 1, -1 };
 
-#if (!CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER) && HAVE_SSSE3 && \
-    (defined(__SSE2__) || defined(_M_X64) ||                       \
-     (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline, noclone))
-#elif defined(__clang__)
-__attribute__((noinline))
-#endif
-static int cfl_pick_plane_parameter_lbd(const AV1_COMP *const cpi,
-                                        MACROBLOCK *x, int plane,
-                                        cfl_predict_lbd_fn predict_lbd,
-                                        TxfmParam *txfm_param) {
+#if (!CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER) && \
+    (HAVE_AVX2 || HAVE_SSSE3 || HAVE_NEON)
+// Out-of-line to isolate the LBD CfL fast search stack frame and code size.
+static AOM_NOINLINE int cfl_pick_plane_parameter_lbd(
+    const AV1_COMP *const cpi, MACROBLOCK *x, int plane,
+    cfl_predict_lbd_fn predict_lbd, TxfmParam *txfm_param) {
+  assert(plane == AOM_PLANE_U || plane == AOM_PLANE_V);
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   const TX_SIZE tx_size = txfm_param->tx_size;
@@ -1016,15 +1025,12 @@ static int cfl_pick_plane_parameter_lbd(const AV1_COMP *const cpi,
 
 // If cfl_search_range is CFL_MAGS_SIZE, return zero. Otherwise return the index
 // of the best alpha found using intra_model_rd().
-#if defined(__GNUC__) && !defined(__clang__)
-__attribute__((noinline, noclone))
-#elif defined(__clang__)
-__attribute__((noinline))
-#endif
-static int cfl_pick_plane_parameter(const AV1_COMP *const cpi, MACROBLOCK *x,
-                                    int plane, TX_SIZE tx_size,
-                                    BLOCK_SIZE plane_bsize,
-                                    int cfl_search_range) {
+// Out-of-line so CfL caller loops keep minimal register pressure.
+static AOM_NOINLINE int cfl_pick_plane_parameter(const AV1_COMP *const cpi,
+                                                 MACROBLOCK *x, int plane,
+                                                 TX_SIZE tx_size,
+                                                 BLOCK_SIZE plane_bsize,
+                                                 int cfl_search_range) {
   assert(cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE);
   assert(x->e_mbd.mi[0]->uv_mode == UV_CFL_PRED);
 
@@ -1110,10 +1116,8 @@ static void cfl_pick_plane_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int cfl_rd_pick_alpha_multi(
+// Keep multi-alpha CfL search stack arrays out of cfl_rd_pick_alpha.
+static AOM_NOINLINE int cfl_rd_pick_alpha_multi(
     MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
     int64_t ref_best_rd, int cfl_search_range, int est_best_cfl_idx_u,
     int est_best_cfl_idx_v, RD_STATS *best_rd_stats,
@@ -1196,15 +1200,12 @@ static int cfl_rd_pick_alpha_multi(
  * \param[out]   best_cfl_alpha_idx     Best CFL alpha index
  * \param[out]   best_cfl_alpha_signs   Best CFL joint signs
  *
+ * Out-of-line to prevent code bloat in chroma mode search callers.
  */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
-                             TX_SIZE tx_size, int64_t ref_best_rd,
-                             int cfl_search_range, RD_STATS *best_rd_stats,
-                             uint8_t *best_cfl_alpha_idx,
-                             int8_t *best_cfl_alpha_signs) {
+static AOM_NOINLINE int cfl_rd_pick_alpha(
+    MACROBLOCK *const x, const AV1_COMP *const cpi, TX_SIZE tx_size,
+    int64_t ref_best_rd, int cfl_search_range, RD_STATS *best_rd_stats,
+    uint8_t *best_cfl_alpha_idx, int8_t *best_cfl_alpha_signs) {
   assert(cfl_search_range >= 1 && cfl_search_range <= CFL_MAGS_SIZE);
   const ModeCosts *mode_costs = &x->mode_costs;
   MACROBLOCKD *const xd = &x->e_mbd;
@@ -1220,21 +1221,21 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
   // returning to avoid the unintentional usage of cached dc pred data.
   xd->cfl.use_dc_pred_cache = true;
   // Evaluate alpha parameter of each chroma plane.
-#if (!CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER) && HAVE_SSSE3 && \
-    (defined(__SSE2__) || defined(_M_X64) ||                       \
-     (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#if (!CONFIG_REALTIME_ONLY || CONFIG_AV1_DECODER) && \
+    (HAVE_AVX2 || HAVE_SSSE3 || HAVE_NEON)
   cfl_predict_lbd_fn predict_lbd = NULL;
-  if (LIKELY(cfl_search_range < CFL_MAGS_SIZE && !is_cur_buf_hbd(xd) &&
-             !mbmi->palette_mode_info.palette_size[1] &&
-             (!cpi->do_border_pad ||
-              (x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0) ||
-              (max_block_high(xd, plane_bsize, AOM_PLANE_U) <=
-                   tx_size_high_unit[tx_size] &&
-               max_block_wide(xd, plane_bsize, AOM_PLANE_U) <=
-                   tx_size_wide_unit[tx_size])))) {
+  if (cfl_search_range < CFL_MAGS_SIZE && !is_cur_buf_hbd(xd) &&
+      !xd->lossless[mbmi->segment_id] &&
+      plane_bsize == txsize_to_bsize[tx_size] &&
+      !mbmi->palette_mode_info.palette_size[1] &&
+#if CONFIG_RUNTIME_CPU_DETECT
+      cfl_get_predict_lbd_fn != cfl_get_predict_lbd_fn_c &&
+#endif
+      (!cpi->do_border_pad ||
+       (x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0))) {
     predict_lbd = av1_get_cfl_predict_lbd_fn(tx_size);
   }
-  if (LIKELY(predict_lbd != NULL)) {
+  if (predict_lbd != NULL) {
     TxfmParam txfm_param;
     txfm_param.tx_type = DCT_DCT;
     txfm_param.tx_size = tx_size;
@@ -1255,7 +1256,7 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
         cpi, x, 2, tx_size, plane_bsize, cfl_search_range);
   }
 
-  if (LIKELY(cfl_search_range == 1)) {
+  if (cfl_search_range == 1) {
     // For cfl_search_range=1, further refinement of alpha is not enabled. Hence
     // CfL index=0 for both the chroma planes implies invalid CfL mode.
     if (est_best_cfl_idx_u == CFL_INDEX_ZERO &&
@@ -1339,15 +1340,11 @@ static bool should_prune_chroma_smooth_pred_based_on_source_variance(
   return true;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void pick_palette_intra_sbuv_cold(const AV1_COMP *const cpi,
-                                         MACROBLOCK *x, int dc_mode_cost,
-                                         int64_t *best_rd, int *rate,
-                                         int *rate_tokenonly,
-                                         int64_t *distortion,
-                                         uint8_t *skippable) {
+// Cold fallback kept out-of-line from av1_rd_pick_intra_sbuv_mode.
+static AOM_NOINLINE void pick_palette_intra_sbuv_cold(
+    const AV1_COMP *const cpi, MACROBLOCK *x, int dc_mode_cost,
+    int64_t *best_rd, int *rate, int *rate_tokenonly, int64_t *distortion,
+    uint8_t *skippable) {
   MB_MODE_INFO *const mbmi = x->e_mbd.mi[0];
   MB_MODE_INFO best_mbmi = *mbmi;
   av1_rd_pick_palette_intra_sbuv(
@@ -1719,15 +1716,14 @@ void av1_search_palette_mode_luma(const AV1_COMP *cpi, MACROBLOCK *x,
  * winner-mode processing.
  *
  * \return Returns whether the current mode is an improvement over best_rd.
+ *
+ * Out-of-line to keep luma intra search and winner-mode callers compact.
  */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int intra_block_yrd(const AV1_COMP *const cpi, MACROBLOCK *x,
-                           BLOCK_SIZE bsize, const int *bmode_costs,
-                           int64_t *best_rd, int *rate, int *rate_tokenonly,
-                           int64_t *distortion, uint8_t *skippable,
-                           MB_MODE_INFO *best_mbmi, PICK_MODE_CONTEXT *ctx) {
+static AOM_NOINLINE int intra_block_yrd(
+    const AV1_COMP *const cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
+    const int *bmode_costs, int64_t *best_rd, int *rate, int *rate_tokenonly,
+    int64_t *distortion, uint8_t *skippable, MB_MODE_INFO *best_mbmi,
+    PICK_MODE_CONTEXT *ctx) {
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   RD_STATS rd_stats;
@@ -2003,10 +1999,8 @@ static inline int ctz_32(uint32_t x) {
 #endif
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t finish_intra_sby_slow_path(
+// Cold tail kept out-of-line from av1_rd_pick_intra_sby_mode.
+static AOM_NOINLINE int64_t finish_intra_sby_slow_path(
     const AV1_COMP *const cpi, MACROBLOCK *x, int *rate, int *rate_tokenonly,
     int64_t *distortion, uint8_t *skippable, BLOCK_SIZE bsize,
     const int *bmode_costs, PICK_MODE_CONTEXT *ctx, int64_t best_rd,
@@ -2083,32 +2077,27 @@ static int64_t finish_intra_sby_slow_path(
   return best_rd;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void store_winner_mode_stats_sby(const AV1_COMP *cpi, MACROBLOCK *x,
-                                        MB_MODE_INFO *mbmi, BLOCK_SIZE bsize,
-                                        int64_t this_rd,
-                                        int multi_winner_mode_type) {
+// Cold winner-stats helper kept out of av1_rd_pick_intra_sby_mode.
+static AOM_NOINLINE void store_winner_mode_stats_sby(
+    const AV1_COMP *cpi, MACROBLOCK *x, MB_MODE_INFO *mbmi, BLOCK_SIZE bsize,
+    int64_t this_rd, int multi_winner_mode_type) {
   store_winner_mode_stats(cpi, x, mbmi, NULL, NULL, NULL, 0, NULL, bsize,
                           this_rd, multi_winner_mode_type,
                           /*txfm_search_done=*/1);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int64_t intra_model_yrd_fallback(const AV1_COMP *cpi, MACROBLOCK *x,
-                                        BLOCK_SIZE bsize, TX_SIZE tx_size) {
+// Cold fallback kept out-of-line from intra_model_yrd_multi_lbd callers.
+static AOM_NOINLINE int64_t intra_model_yrd_fallback(const AV1_COMP *cpi,
+                                                     MACROBLOCK *x,
+                                                     BLOCK_SIZE bsize,
+                                                     TX_SIZE tx_size) {
   return intra_model_rd(&cpi->common, x, 0, bsize, tx_size, /*use_hadamard=*/1,
                         cpi->do_border_pad);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int tx_size_cost_sby(const MACROBLOCK *x, BLOCK_SIZE bsize,
-                            TX_SIZE tx_size) {
+// Out-of-line to keep tx-size RD loops compact on fast paths.
+static AOM_NOINLINE int tx_size_cost_sby(const MACROBLOCK *x, BLOCK_SIZE bsize,
+                                         TX_SIZE tx_size) {
   return tx_size_cost(x, bsize, tx_size);
 }
 
@@ -2335,7 +2324,7 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
     }
     if (is_dir) dir_zero_rd[mode - V_PRED] = this_rd;
 
-    if (UNLIKELY(multi_winner_mode_type)) {
+    if (multi_winner_mode_type) {
       store_winner_mode_stats_sby(cpi, x, mbmi, bsize, this_rd,
                                   multi_winner_mode_type);
     }
@@ -2375,7 +2364,7 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
                            INT64_MAX, INT64_MAX };
 
       for (int ai = 0; ai < 6; ++ai) {
-        if (ai >= 2 && LIKELY(reorder_delta_angle) && best_rd != INT64_MAX) {
+        if (ai >= 2 && reorder_delta_angle && best_rd != INT64_MAX) {
           const int64_t rd_thresh = best_rd + (best_rd >> 3);
           if (ai == 2 && rd_ev[1] > rd_thresh && rd_ev[2] > rd_thresh &&
               rd_ev[3] > rd_thresh) {
@@ -2424,7 +2413,7 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
         }
         if (ai < 2) rd_ev[1 + 2 * ai] = this_rd;
 
-        if (UNLIKELY(multi_winner_mode_type)) {
+        if (multi_winner_mode_type) {
           store_winner_mode_stats_sby(cpi, x, mbmi, bsize, this_rd,
                                       multi_winner_mode_type);
         }
@@ -2451,7 +2440,7 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   const int try_filter_intra =
       intra_sf->prune_filter_intra_level < 2 &&
       av1_filter_intra_allowed_bsize(&cpi->common, bsize);
-  if (UNLIKELY(try_palette || try_filter_intra || multi_winner_mode_type)) {
+  if (try_palette || try_filter_intra || multi_winner_mode_type) {
     return finish_intra_sby_slow_path(
         cpi, x, rate, rate_tokenonly, distortion, skippable, bsize, bmode_costs,
         ctx, best_rd, best_model_rd, beat_best_rd, best_mode,
