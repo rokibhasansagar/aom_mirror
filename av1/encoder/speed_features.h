@@ -980,11 +980,9 @@ typedef struct MV_SPEED_FEATURES {
   // largest motion vector found in the last frame.
   int auto_mv_step_size;
 
-  // Subpel_search_method can only be subpel_tree which does a subpixel
-  // logarithmic search that keeps stepping at 1/2 pixel units until
-  // you stop getting a gain, and then goes on to 1/4 and repeats
-  // the same process. Along the way it skips many diagonals.
-  SUBPEL_SEARCH_METHOD subpel_search_method;
+  // Subpel_search_method used for logarithmic fractional-pel refinement
+  // across each search stage defined in SUBPEL_SEARCH_CASE.
+  SUBPEL_SEARCH_METHOD subpel_search_method[SUBPEL_SEARCH_CASES];
 
   // Maximum number of steps in logarithmic subpel search before giving up.
   int subpel_iters_per_step;
