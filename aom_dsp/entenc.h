@@ -23,10 +23,6 @@
 extern "C" {
 #endif
 
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility push(hidden)
-#endif
-
 typedef uint64_t od_ec_enc_window;
 
 typedef struct od_ec_enc od_ec_enc;
@@ -76,7 +72,7 @@ void od_ec_encode_cdf_q15(od_ec_enc *enc, int s, const uint16_t *cdf, int nsyms)
 static inline void od_ec_enc_normalize(od_ec_enc *enc, od_ec_enc_window low,
                                        unsigned rng) {
   const int c = enc->cnt;
-  assert(rng <= 65535U);
+  assert(rng > 0 && rng <= 65535U);
   const int d = 15 ^ get_msb(rng);
   const int s = c + d;
   if (UNLIKELY(s >= 40)) {
@@ -173,10 +169,6 @@ static inline void write_enc_data_to_out_buf(unsigned char *out, uint32_t offs,
   }
   *enc_offs = offs + num_bytes_ready;
 }
-
-#if defined(__ELF__) && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC visibility pop
-#endif
 
 #ifdef __cplusplus
 }  // extern "C"

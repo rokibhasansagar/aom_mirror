@@ -9,6 +9,8 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
+
 #include "av1/common/x86/av1_txfm_sse2.h"
 #include "av1/encoder/av1_fwd_txfm1d_cfg.h"
 #include "av1/encoder/x86/av1_fwd_txfm_sse2.h"
@@ -1996,7 +1998,8 @@ static AOM_NOINLINE void lowbd_fwd_txfm2d_4x4_non_dct_sse2(const int16_t *input,
 void av1_lowbd_fwd_txfm2d_4x4_sse2(const int16_t *input, int32_t *output,
                                    int stride, TX_TYPE tx_type, int bd) {
   (void)bd;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  assert(tx_type < TX_TYPES);
+  if (tx_type == DCT_DCT) {
     __m128i buf0[4], buf1[4];
     load_buffer_16bit_to_16bit_w4(input, stride, buf0, 4);
     round_shift_16bit(buf0, 4, 2);
@@ -2050,7 +2053,7 @@ static AOM_NOINLINE void lowbd_fwd_txfm2d_4x8_non_dct_sse2(const int16_t *input,
 void av1_lowbd_fwd_txfm2d_4x8_sse2(const int16_t *input, int32_t *output,
                                    int stride, TX_TYPE tx_type, int bd) {
   (void)bd;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     __m128i buf0[8], buf1[4];
     load_buffer_16bit_to_16bit_w4(input, stride, buf0, 8);
     round_shift_16bit(buf0, 8, 2);
@@ -2107,7 +2110,7 @@ static AOM_NOINLINE void lowbd_fwd_txfm2d_4x16_non_dct_sse2(
 void av1_lowbd_fwd_txfm2d_4x16_sse2(const int16_t *input, int32_t *output,
                                     int stride, TX_TYPE tx_type, int bd) {
   (void)bd;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     __m128i buf0[16], buf1[4];
     load_buffer_16bit_to_16bit_w4(input, stride, buf0, 16);
     round_shift_16bit(buf0, 16, 2);
@@ -2164,7 +2167,7 @@ static AOM_NOINLINE void lowbd_fwd_txfm2d_8x4_non_dct_sse2(const int16_t *input,
 void av1_lowbd_fwd_txfm2d_8x4_sse2(const int16_t *input, int32_t *output,
                                    int stride, TX_TYPE tx_type, int bd) {
   (void)bd;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     __m128i buf0[4], buf1[8];
     load_buffer_16bit_to_16bit(input, stride, buf0, 4);
     round_shift_16bit(buf0, 4, 2);
@@ -2358,7 +2361,7 @@ static AOM_NOINLINE void lowbd_fwd_txfm2d_16x4_non_dct_sse2(
 void av1_lowbd_fwd_txfm2d_16x4_sse2(const int16_t *input, int32_t *output,
                                     int stride, TX_TYPE tx_type, int bd) {
   (void)bd;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     __m128i buf0[4], buf1[16];
     for (int i = 0; i < 2; i++) {
       load_buffer_16bit_to_16bit(input + 8 * i, stride, buf0, 4);

@@ -647,8 +647,10 @@ static inline void load_sub_8x16_hadamard_avx2(const uint8_t *src,
     const __m128i sv = _mm_loadu_si128((const __m128i *)src);
     const __m128i dv = _mm_loadu_si128((const __m128i *)dst);
     s[i] = _mm256_sub_epi16(_mm256_cvtepu8_epi16(sv), _mm256_cvtepu8_epi16(dv));
-    src += src_stride;
-    dst += dst_stride;
+    if (i < 7) {
+      src += src_stride;
+      dst += dst_stride;
+    }
   }
   hadamard_col8x2_avx2(s, 0);
   hadamard_col8x2_avx2(s, 1);
@@ -771,6 +773,7 @@ int aom_hadamard_sub_satd_avx2(int tx_size, const uint8_t *src,
     case 2:
       return hadamard_sub_satd_16x16_avx2(src, src_stride, dst, dst_stride);
     default:
+      assert(tx_size == 3);
       return hadamard_sub_satd_32x32_avx2(src, src_stride, dst, dst_stride);
   }
 }

@@ -114,6 +114,8 @@ static inline void load_buffer_32bit_to_16bit_w16_avx2(const int32_t *in,
   }
 }
 
+// Loads 8 int32_t values into the low 128-bit lane; upper 128-bit lane is
+// undefined.
 static inline __m256i load_32bit_to_16bit_w8_avx2(const int32_t *a) {
   const __m128i a0 = _mm_loadu_si128((const __m128i *)a);
   const __m128i a1 = _mm_loadu_si128((const __m128i *)(a + 4));
