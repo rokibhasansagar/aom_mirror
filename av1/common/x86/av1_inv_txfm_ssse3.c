@@ -2173,7 +2173,7 @@ static void lowbd_inv_txfm2d_add_4x4_ssse3(const int32_t *input,
                                            TX_TYPE tx_type, TX_SIZE tx_size_,
                                            int eob) {
   (void)tx_size_;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     if (eob == 1) {
       lowbd_dc_only_w4_ssse3(input[0], output, stride, 4, 0, 0);
       return;
@@ -2352,9 +2352,8 @@ static AOM_NOINLINE void lowbd_inv_txfm2d_add_no_identity_general_ssse3(
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep 8x16 DCT helper out of line to avoid bloating the dispatcher.
+AOM_NOINLINE
 static void lowbd_inv_txfm2d_8x16_dct_ssse3(const int32_t *input,
                                             uint8_t *output, int stride,
                                             int eob) {
@@ -2396,9 +2395,8 @@ static void lowbd_inv_txfm2d_8x16_dct_ssse3(const int32_t *input,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep 16x8 DCT helper out of line to avoid bloating the dispatcher.
+AOM_NOINLINE
 static void lowbd_inv_txfm2d_16x8_dct_ssse3(const int32_t *input,
                                             uint8_t *output, int stride,
                                             int eob) {
@@ -2433,7 +2431,7 @@ static void lowbd_inv_txfm2d_16x8_dct_ssse3(const int32_t *input,
 static inline void lowbd_inv_txfm2d_add_no_identity_ssse3(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type,
     TX_SIZE tx_size, int eob) {
-  if (eob == 1 && LIKELY(tx_type == DCT_DCT)) {
+  if (eob == 1 && tx_type == DCT_DCT) {
     const int8_t *shift = av1_inv_txfm_shift_ls[tx_size];
     const int txfm_size_col = tx_size_wide[tx_size];
     const int txfm_size_row = tx_size_high[tx_size];
@@ -2472,7 +2470,7 @@ static inline void lowbd_inv_txfm2d_add_no_identity_ssse3(
     }
     return;
   }
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     if (tx_size == TX_8X16) {
       lowbd_inv_txfm2d_8x16_dct_ssse3(input, output, stride, eob);
       return;
@@ -2598,7 +2596,7 @@ void av1_lowbd_inv_txfm2d_add_v_identity_ssse3(const int32_t *input,
 static inline void lowbd_inv_txfm2d_add_universe_ssse3(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type,
     TX_SIZE tx_size, int eob) {
-  if (LIKELY(tx_type < IDTX)) {
+  if (tx_type < IDTX) {
     lowbd_inv_txfm2d_add_no_identity_ssse3(input, output, stride, tx_type,
                                            tx_size, eob);
     return;
@@ -2664,7 +2662,7 @@ static void lowbd_inv_txfm2d_add_4x8_ssse3(const int32_t *input,
                                            TX_TYPE tx_type, TX_SIZE tx_size_,
                                            int eob) {
   (void)tx_size_;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     if (eob == 1) {
       lowbd_dc_only_w4_ssse3(input[0], output, stride, 8, 0, 1);
       return;
@@ -2720,7 +2718,7 @@ static void lowbd_inv_txfm2d_add_8x4_ssse3(const int32_t *input,
                                            TX_TYPE tx_type, TX_SIZE tx_size_,
                                            int eob) {
   (void)tx_size_;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     if (eob == 1) {
       lowbd_dc_only_w8_ssse3(input[0], output, stride, 4, 0, 1);
       return;
@@ -2741,7 +2739,7 @@ static void lowbd_inv_txfm2d_add_8x4_ssse3(const int32_t *input,
 static AOM_NOINLINE void lowbd_inv_txfm2d_add_4x16_general_ssse3(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type) {
   __m128i buf[16];
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     load_buffer_32bit_to_16bit(input, 16, buf, 4);
     idct4_sse2(buf, buf);
     round_shift_16bit_ssse3(buf, 4, -1);
@@ -2813,7 +2811,7 @@ static void lowbd_inv_txfm2d_add_4x16_ssse3(const int32_t *input,
                                             TX_TYPE tx_type, TX_SIZE tx_size_,
                                             int eob) {
   (void)tx_size_;
-  if (eob == 1 && LIKELY(tx_type == DCT_DCT)) {
+  if (eob == 1 && tx_type == DCT_DCT) {
     lowbd_dc_only_w4_ssse3(input[0], output, stride, 16, -1, 0);
     return;
   }
@@ -2823,7 +2821,7 @@ static void lowbd_inv_txfm2d_add_4x16_ssse3(const int32_t *input,
 static AOM_NOINLINE void lowbd_inv_txfm2d_add_16x4_general_ssse3(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type) {
   __m128i buf[16];
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     load_buffer_32bit_to_16bit_w4(input, 4, buf, 16);
     idct16_w4_sse2(buf, buf);
     round_shift_16bit_ssse3(buf, 16, -1);
@@ -2893,7 +2891,7 @@ static void lowbd_inv_txfm2d_add_16x4_ssse3(const int32_t *input,
                                             TX_TYPE tx_type, TX_SIZE tx_size_,
                                             int eob) {
   (void)tx_size_;
-  if (eob == 1 && LIKELY(tx_type == DCT_DCT)) {
+  if (eob == 1 && tx_type == DCT_DCT) {
     const __m128i dc = lowbd_calc_dc_ssse3(input[0], -1, 0);
     for (int i = 0; i < 4; ++i) {
       const __m128i v = _mm_loadu_si128((__m128i const *)(output + i * stride));
@@ -2908,7 +2906,7 @@ static void lowbd_inv_txfm2d_add_16x4_ssse3(const int32_t *input,
 void av1_lowbd_inv_txfm2d_add_ssse3(const int32_t *input, uint8_t *output,
                                     int stride, TX_TYPE tx_type,
                                     TX_SIZE tx_size, int eob) {
-  if (LIKELY(tx_size == TX_4X4)) {
+  if (tx_size == TX_4X4) {
     lowbd_inv_txfm2d_add_4x4_ssse3(input, output, stride, tx_type, tx_size,
                                    eob);
     return;

@@ -1977,7 +1977,7 @@ static AOM_NOINLINE void lowbd_inv_txfm2d_add_no_identity_general_avx2(
 static inline void lowbd_inv_txfm2d_add_no_identity_avx2(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type,
     TX_SIZE tx_size, int eob) {
-  if (eob == 1 && LIKELY(tx_type == DCT_DCT)) {
+  if (eob == 1 && tx_type == DCT_DCT) {
     const int8_t *shift = av1_inv_txfm_shift_ls[tx_size];
     const int txfm_size_col = tx_size_wide[tx_size];
     const int txfm_size_row = tx_size_high[tx_size];
@@ -2007,7 +2007,7 @@ static inline void lowbd_inv_txfm2d_add_no_identity_avx2(
     return;
   }
   if (tx_size == TX_16X16) {
-    if (LIKELY(tx_type == DCT_DCT)) {
+    if (tx_type == DCT_DCT) {
       lowbd_inv_txfm2d_16x16_dct_avx2(input, output, stride, eob);
     } else {
       lowbd_inv_txfm2d_16x16_non_dct_avx2(input, output, stride, tx_type, eob);
@@ -2815,7 +2815,7 @@ static inline void lowbd_inv_txfm2d_8x8_no_identity_avx2(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type,
     TX_SIZE tx_size, int eob) {
   (void)tx_size;
-  if (LIKELY(tx_type == DCT_DCT)) {
+  if (tx_type == DCT_DCT) {
     if (eob == 1) {
       const int32_t *cospi = cospi_arr(INV_COS_BIT);
       const __m128i w = _mm_set1_epi16(cospi[32] * 8);
@@ -2904,7 +2904,7 @@ static inline void lowbd_inv_txfm2d_8x8_no_identity_avx2(
 static void lowbd_inv_txfm2d_add_8x8_avx2(const int32_t *input, uint8_t *output,
                                           int stride, TX_TYPE tx_type,
                                           TX_SIZE tx_size, int eob) {
-  if (LIKELY(tx_type < IDTX)) {
+  if (tx_type < IDTX) {
     lowbd_inv_txfm2d_8x8_no_identity_avx2(input, output, stride, tx_type,
                                           tx_size, eob);
     return;
@@ -2935,7 +2935,7 @@ static void lowbd_inv_txfm2d_add_8x8_avx2(const int32_t *input, uint8_t *output,
 static inline void lowbd_inv_txfm2d_add_universe_avx2(
     const int32_t *input, uint8_t *output, int stride, TX_TYPE tx_type,
     TX_SIZE tx_size, int eob) {
-  if (LIKELY(tx_type < IDTX)) {
+  if (tx_type < IDTX) {
     lowbd_inv_txfm2d_add_no_identity_avx2(input, output, stride, tx_type,
                                           tx_size, eob);
     return;

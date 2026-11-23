@@ -569,8 +569,8 @@ TEST_P(HadamardSubSatdTest, MatchesReference) {
   for (int trial = 0; trial < 20; ++trial) {
     const ptrdiff_t src_stride = strides[trial % 6];
     const ptrdiff_t dst_stride = strides[(trial + 2) % 6];
-    std::vector<uint8_t> src(size * src_stride + 16, 0);
-    std::vector<uint8_t> dst(size * dst_stride + 16, 0);
+    std::vector<uint8_t> src((size - 1) * src_stride + size, 0);
+    std::vector<uint8_t> dst((size - 1) * dst_stride + size, 0);
     for (int r = 0; r < size; ++r) {
       for (int c = 0; c < size; ++c) {
         if (trial == 0) {
@@ -598,8 +598,10 @@ TEST_P(HadamardSubSatdTest, MatchesReference) {
       default: aom_hadamard_32x32_c(diff.data(), size, coeff); break;
     }
     const int ref_satd = aom_satd_c(coeff, count);
-    const int simd_satd = aom_hadamard_sub_satd_avx2(
-        tx_size, src.data(), src_stride, dst.data(), dst_stride);
+    int simd_satd = 0;
+    API_REGISTER_STATE_CHECK(
+        simd_satd = aom_hadamard_sub_satd_avx2(tx_size, src.data(), src_stride,
+                                               dst.data(), dst_stride));
     EXPECT_EQ(ref_satd, simd_satd)
         << "tx_size=" << tx_size << " trial=" << trial;
   }

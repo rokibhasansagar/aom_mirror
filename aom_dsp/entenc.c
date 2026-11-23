@@ -9,10 +9,12 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <assert.h>
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/entenc.h"
 #include "aom_dsp/prob.h"
 
@@ -48,12 +50,12 @@
    URL="http://researchcommons.waikato.ac.nz/bitstream/handle/10289/78/content.pdf"
   }*/
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep flush slow path out of line to minimize hot-path code bloat.
+AOM_NOINLINE
 void od_ec_enc_normalize_flush(od_ec_enc *enc, od_ec_enc_window low,
                                unsigned rng, int d, int c, int s) {
   if (UNLIKELY(enc->error)) {
+    enc->low = 0;
     enc->cnt = -9;
     enc->rng = 0x8000;
     return;
@@ -61,7 +63,14 @@ void od_ec_enc_normalize_flush(od_ec_enc *enc, od_ec_enc_window low,
   unsigned char *out = enc->buf;
   uint32_t storage = enc->storage;
   uint32_t offs = enc->offs;
-  if (UNLIKELY(offs + 8 > storage)) {
+  if (UNLIKELY(storage < offs || storage - offs < 8)) {
+    if (storage < offs || storage > (UINT32_MAX - 8) / 2) {
+      enc->low = 0;
+      enc->cnt = -9;
+      enc->rng = 0x8000;
+      enc->error = -1;
+      return;
+    }
     storage = 2 * storage + 8;
     out = (unsigned char *)realloc(out, sizeof(*out) * storage);
     if (out == NULL) {
@@ -282,8 +291,12 @@ unsigned char *od_ec_enc_done(od_ec_enc *enc, uint32_t *nbytes) {
   storage = enc->storage;
   const int s_bits = (s + 7) >> 3;
   int b = OD_MAXI(s_bits, 0);
-  if (offs + b > storage) {
-    storage = offs + b;
+  if ((uint32_t)b > UINT32_MAX - offs) {
+    enc->error = -1;
+    return NULL;
+  }
+  if (offs + (uint32_t)b > storage) {
+    storage = offs + (uint32_t)b;
     out = (unsigned char *)realloc(out, sizeof(*out) * storage);
     if (out == NULL) {
       enc->error = -1;
