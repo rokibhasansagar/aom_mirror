@@ -13,13 +13,19 @@
 #define AOM_AOM_DSP_PROB_H_
 
 #include <assert.h>
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 #include <stdio.h>
 #include <string.h>
 
 #include "config/aom_config.h"
+
+#if HAVE_SSE2 && (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT) && \
+    (defined(__SSE2__) || defined(_M_X64) ||                        \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2))
+#include <emmintrin.h>
+#define AOM_PROB_USE_SSE2 1
+#else
+#define AOM_PROB_USE_SSE2 0
+#endif
 
 #include "aom_dsp/aom_dsp_common.h"
 
@@ -114,9 +120,16 @@ static inline uint8_t get_prob(unsigned int num, unsigned int den) {
 // Precondition: 0 <= val < nsymbs, 1 <= cdf[i] <= 32767 for i < nsymbs - 1
 // (so signed 16-bit SIMD subtraction does not wrap), and rate in [4, 7].
 static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
-  assert(nsymbs < 17);
+  assert(nsymbs >= 2 && nsymbs < 17);
   assert(val >= 0 && val < nsymbs);
+#ifndef NDEBUG
+  for (int k = 0; k < nsymbs - 1; ++k) {
+    assert(1 <= cdf[k] && cdf[k] < CDF_PROB_TOP);
+  }
+  assert(cdf[nsymbs - 1] == AOM_ICDF(CDF_PROB_TOP));
+#endif
   const int count = cdf[nsymbs];
+  assert(count <= 32);
 
   // rate is computed in the spec as:
   //  3 + ( cdf[N] > 15 ) + ( cdf[N] > 31 ) + Min(FloorLog2(N), 2)
@@ -142,7 +155,7 @@ static inline void update_cdf(aom_cdf_prob *cdf, int8_t val, int nsymbs) {
       cdf[2] = (aom_cdf_prob)(count + (count < 32));
       return;
     }
-#if defined(__SSE2__)
+#if AOM_PROB_USE_SSE2
     if (nsymbs == 3) {
       int32_t cdf32;
       memcpy(&cdf32, cdf, sizeof(cdf32));

@@ -12,30 +12,18 @@
 #define AOM_AV1_COMMON_X86_AV1_TXFM_SSE2_H_
 
 #include <emmintrin.h>  // SSE2
-#ifdef __SSE4_1__
-#include <smmintrin.h>  // SSE4.1
-#endif
 
 #include "config/aom_config.h"
 #include "config/av1_rtcd.h"
 
 #include "aom/aom_integer.h"
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/x86/transpose_sse2.h"
 #include "aom_dsp/x86/txfm_common_sse2.h"
 #include "av1/common/av1_txfm.h"
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-#ifndef AOM_NOINLINE
-#if defined(__GNUC__) || defined(__clang__)
-#define AOM_NOINLINE __attribute__((noinline))
-#elif defined(_MSC_VER)
-#define AOM_NOINLINE __declspec(noinline)
-#else
-#define AOM_NOINLINE
-#endif
 #endif
 
 static inline void btf_16_w4_sse2(
@@ -129,31 +117,19 @@ static inline __m128i load_32bit_to_16bit_w4(const int32_t *a) {
 
 // Store 4 16 bit values. Sign extend the values.
 static inline void store_16bit_to_32bit_w4(const __m128i a, int32_t *const b) {
-#ifdef __SSE4_1__
-  _mm_store_si128((__m128i *)b, _mm_cvtepi16_epi32(a));
-#else
   const __m128i a_lo = _mm_unpacklo_epi16(a, a);
   const __m128i a_1 = _mm_srai_epi32(a_lo, 16);
   _mm_store_si128((__m128i *)b, a_1);
-#endif
 }
 
 // Store 8 16 bit values. Sign extend the values.
 static inline void store_16bit_to_32bit(__m128i a, int32_t *b) {
-#ifdef __SSE4_1__
-  const __m128i a_1 = _mm_cvtepi16_epi32(a);
-  const __m128i a_hi = _mm_unpackhi_epi16(a, a);
-  const __m128i a_2 = _mm_srai_epi32(a_hi, 16);
-  _mm_store_si128((__m128i *)b, a_1);
-  _mm_store_si128((__m128i *)(b + 4), a_2);
-#else
   const __m128i a_lo = _mm_unpacklo_epi16(a, a);
   const __m128i a_hi = _mm_unpackhi_epi16(a, a);
   const __m128i a_1 = _mm_srai_epi32(a_lo, 16);
   const __m128i a_2 = _mm_srai_epi32(a_hi, 16);
   _mm_store_si128((__m128i *)b, a_1);
   _mm_store_si128((__m128i *)(b + 4), a_2);
-#endif
 }
 
 static inline __m128i scale_round_sse2(const __m128i a, const int scale) {

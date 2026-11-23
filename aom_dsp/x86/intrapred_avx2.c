@@ -12,6 +12,7 @@
 #include <immintrin.h>
 
 #include "config/av1_rtcd.h"
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/x86/intrapred_x86.h"
 #include "aom_dsp/x86/intrapred_utils.h"
 #include "aom_dsp/x86/lpf_common_sse2.h"
@@ -790,11 +791,6 @@ void aom_paeth_predictor_16x16_avx2(uint8_t *dst, ptrdiff_t stride,
   const __m256i dt = _mm256_sub_epi16(top, tl16);
   const __m256i pl = _mm256_abs_epi16(dt);
 
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#elif defined(__clang__)
-#pragma clang loop unroll(disable)
-#endif
   for (int i = 0; i < 16; ++i) {
     const __m256i l16 = _mm256_shuffle_epi8(l, rep);
     const __m128i row = paeth_16x1_pred_pre(l16, top, tl16, dt, pl);
@@ -816,11 +812,6 @@ void aom_paeth_predictor_16x32_avx2(uint8_t *dst, ptrdiff_t stride,
   const __m256i pl = _mm256_abs_epi16(dt);
 
   int i;
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#elif defined(__clang__)
-#pragma clang loop unroll(disable)
-#endif
   for (i = 0; i < 16; ++i) {
     const __m256i l16 = _mm256_shuffle_epi8(l, rep);
     const __m128i row = paeth_16x1_pred_pre(l16, top, tl16, dt, pl);
@@ -832,11 +823,6 @@ void aom_paeth_predictor_16x32_avx2(uint8_t *dst, ptrdiff_t stride,
 
   l = get_left_vector(left + 16);
   rep = _mm256_set1_epi16((short)0x8000);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#elif defined(__clang__)
-#pragma clang loop unroll(disable)
-#endif
   for (i = 0; i < 16; ++i) {
     const __m256i l16 = _mm256_shuffle_epi8(l, rep);
     const __m128i row = paeth_16x1_pred_pre(l16, top, tl16, dt, pl);
@@ -859,11 +845,6 @@ void aom_paeth_predictor_16x64_avx2(uint8_t *dst, ptrdiff_t stride,
   for (int j = 0; j < 4; ++j) {
     const __m256i l = get_left_vector(left + j * 16);
     __m256i rep = _mm256_set1_epi16((short)0x8000);
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC unroll 1
-#elif defined(__clang__)
-#pragma clang loop unroll(disable)
-#endif
     for (int i = 0; i < 16; ++i) {
       const __m256i l16 = _mm256_shuffle_epi8(l, rep);
       const __m128i row = paeth_16x1_pred_pre(l16, top, tl16, dt, pl);
@@ -4010,9 +3991,8 @@ void av1_dr_prediction_z1_avx2(uint8_t *dst, ptrdiff_t stride, int bw, int bh,
   return;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep Z2 helpers out of line so the dispatcher avoids stack-frame spilling.
+AOM_NOINLINE
 static void dr_prediction_z2_Nx4_avx2(int N, uint8_t *dst, ptrdiff_t stride,
                                       const uint8_t *above, const uint8_t *left,
                                       int upsample_above, int upsample_left,
@@ -4149,9 +4129,8 @@ static void dr_prediction_z2_Nx4_avx2(int N, uint8_t *dst, ptrdiff_t stride,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep Z2 helpers out of line so the dispatcher avoids stack-frame spilling.
+AOM_NOINLINE
 static void dr_prediction_z2_Nx8_avx2(int N, uint8_t *dst, ptrdiff_t stride,
                                       const uint8_t *above, const uint8_t *left,
                                       int upsample_above, int upsample_left,
@@ -4301,9 +4280,8 @@ static void dr_prediction_z2_Nx8_avx2(int N, uint8_t *dst, ptrdiff_t stride,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep Z2 helpers out of line so the dispatcher avoids stack-frame spilling.
+AOM_NOINLINE
 static void dr_prediction_z2_HxW_avx2(int H, int W, uint8_t *dst,
                                       ptrdiff_t stride, const uint8_t *above,
                                       const uint8_t *left, int upsample_above,

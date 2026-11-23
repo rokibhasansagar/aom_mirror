@@ -9,6 +9,8 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
+
 #include "config/av1_rtcd.h"
 
 #include "av1/common/enums.h"
@@ -2555,9 +2557,8 @@ static AOM_FORCE_INLINE void fwd_txfm8x8_row_dual_store_avx2(int type,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_8x8_non_dct_avx2(const int16_t *input,
                                               int32_t *output, int stride,
                                               TX_TYPE tx_type, int bd) {
@@ -2574,7 +2575,7 @@ static void lowbd_fwd_txfm2d_8x8_non_dct_avx2(const int16_t *input,
   fwd_txfm8x8_col_dual_avx2(vtx_tab[tx_type], p, b);
   assert(shift[1] < 0);
   round_shift_transpose_8x8_dual_avx2(b, -shift[1], p);
-  if (UNLIKELY(lr_flip)) {
+  if (lr_flip) {
     // In mirrored order a left-right flip is a register swap.
     const __m256i t0 = p[0];
     const __m256i t1 = p[1];
@@ -2589,7 +2590,7 @@ static void lowbd_fwd_txfm2d_8x8_non_dct_avx2(const int16_t *input,
 
 static void av1_lowbd_fwd_txfm2d_8x8_avx2(const int16_t *input, int32_t *output,
                                           int stride, TX_TYPE tx_type, int bd) {
-  if (UNLIKELY(tx_type != DCT_DCT)) {
+  if (tx_type != DCT_DCT) {
     lowbd_fwd_txfm2d_8x8_non_dct_avx2(input, output, stride, tx_type, bd);
     return;
   }
@@ -2656,9 +2657,8 @@ static AOM_FORCE_INLINE void transpose_round_shift_16bit_16x16_avx2(
 #undef LOADR_RS
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_16x16_non_dct_avx2(const int16_t *input,
                                                 int32_t *output, int stride,
                                                 TX_TYPE tx_type, int bd) {
@@ -2675,7 +2675,7 @@ static void lowbd_fwd_txfm2d_16x16_non_dct_avx2(const int16_t *input,
   transpose_round_shift_16bit_16x16_avx2(buf0, buf1, 2);
 
   __m256i *buf;
-  if (UNLIKELY(lr_flip)) {
+  if (lr_flip) {
     buf = buf0;
     flip_buf_avx2(buf1, buf, 16);
   } else {
@@ -2686,7 +2686,7 @@ static void lowbd_fwd_txfm2d_16x16_non_dct_avx2(const int16_t *input,
 
 static void lowbd_fwd_txfm2d_16x16_avx2(const int16_t *input, int32_t *output,
                                         int stride, TX_TYPE tx_type, int bd) {
-  if (UNLIKELY(tx_type != DCT_DCT)) {
+  if (tx_type != DCT_DCT) {
     lowbd_fwd_txfm2d_16x16_non_dct_avx2(input, output, stride, tx_type, bd);
     return;
   }
@@ -2886,9 +2886,8 @@ static void lowbd_fwd_txfm2d_16x16_avx2(const int16_t *input, int32_t *output,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_32x32_non_dct_avx2(const int16_t *input,
                                                 int32_t *output, int stride,
                                                 TX_TYPE tx_type, int bd) {
@@ -2995,9 +2994,8 @@ static void lowbd_fwd_txfm2d_64x64_avx2(const int16_t *input, int32_t *output,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_16x32_non_dct_avx2(const int16_t *input,
                                                 int32_t *output, int stride,
                                                 TX_TYPE tx_type, int bd) {
@@ -3053,9 +3051,8 @@ static void lowbd_fwd_txfm2d_16x32_avx2(const int16_t *input, int32_t *output,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_32x16_non_dct_avx2(const int16_t *input,
                                                 int32_t *output, int stride,
                                                 TX_TYPE tx_type, int bd) {
@@ -3206,7 +3203,6 @@ static void lowbd_fwd_txfm2d_16x64_avx2(const int16_t *input, int32_t *output,
   const int width = tx_size_wide[tx_size];
   const int height = tx_size_high[tx_size];
   const transform_1d_avx2 col_txfm = fdct16x64_new_avx2;
-  const transform_1d_avx2 row_txfm = fdct16x16_new_avx2;
   const int width_div16 = (width >> 4);
   const int height_div16 = (height >> 4);
 
@@ -3222,7 +3218,7 @@ static void lowbd_fwd_txfm2d_16x64_avx2(const int16_t *input, int32_t *output,
 
   for (int i = 0; i < AOMMIN(2, height_div16); i++) {
     __m256i *buf = buf1 + width * i;
-    row_txfm(buf, buf, cos_bit_row);
+    fdct16x16_new_avx2(buf, buf, cos_bit_row);
     round_shift_16bit_w16_avx2(buf, width, shift[2]);
     store_buffer_16bit_to_32bit_w16_avx2(buf, output + width * i, 32, width);
   }
@@ -3242,7 +3238,8 @@ static void lowbd_fwd_txfm2d_64x16_avx2(const int16_t *input, int32_t *output,
   const int cos_bit_row = av1_fwd_cos_bit_row[txw_idx][txh_idx];
   const int width = tx_size_wide[tx_size];
   const int height = tx_size_high[tx_size];
-  const transform_1d_avx2 col_txfm = fdct16x16_new_avx2;
+  assert(cos_bit_col == 13);
+  const transform_1d_avx2 col_txfm = fdct16x16_cb13_avx2;
   const transform_1d_avx2 row_txfm = fdct16x64_new_avx2;
   const int width_div16 = (width >> 4);
   const int height_div16 = (height >> 4);
@@ -3782,9 +3779,8 @@ static AOM_FORCE_INLINE void load_8x16_dual_sll2_avx2(const int16_t *in,
   }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_8x16_non_dct_avx2(const int16_t *input,
                                                int32_t *output, int stride,
                                                TX_TYPE tx_type, int bd) {
@@ -3803,7 +3799,7 @@ static void lowbd_fwd_txfm2d_8x16_non_dct_avx2(const int16_t *input,
   transpose2_8x8_avx2(buf0, buf1);
 
   __m256i *buf;
-  if (UNLIKELY(lr_flip)) {
+  if (lr_flip) {
     buf = buf0;
     flip_buf_avx2(buf1, buf, 8);
   } else {
@@ -3815,7 +3811,7 @@ static void lowbd_fwd_txfm2d_8x16_non_dct_avx2(const int16_t *input,
 
 static void lowbd_fwd_txfm2d_8x16_avx2(const int16_t *input, int32_t *output,
                                        int stride, TX_TYPE tx_type, int bd) {
-  if (UNLIKELY(tx_type != DCT_DCT)) {
+  if (tx_type != DCT_DCT) {
     lowbd_fwd_txfm2d_8x16_non_dct_avx2(input, output, stride, tx_type, bd);
     return;
   }
@@ -3877,9 +3873,8 @@ static void lowbd_fwd_txfm2d_8x16_avx2(const int16_t *input, int32_t *output,
   store_rect_buffer_16bit_to_32bit_w16_avx2(buf1, output, 16, 8);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
+// Keep non-DCT path out of line to limit code bloat on the DCT_DCT fast path.
+AOM_NOINLINE
 static void lowbd_fwd_txfm2d_16x8_non_dct_avx2(const int16_t *input,
                                                int32_t *output, int stride,
                                                TX_TYPE tx_type, int bd) {
@@ -3898,7 +3893,7 @@ static void lowbd_fwd_txfm2d_16x8_non_dct_avx2(const int16_t *input,
   transpose2_8x8_avx2(buf0, buf1);
 
   __m256i *buf;
-  if (UNLIKELY(lr_flip)) {
+  if (lr_flip) {
     buf = buf0;
     for (int i = 0; i < 8; ++i) {
       buf[i] = _mm256_permute4x64_epi64(buf1[7 - i], 0x4e);
@@ -3914,7 +3909,7 @@ static void lowbd_fwd_txfm2d_16x8_non_dct_avx2(const int16_t *input,
 
 static void lowbd_fwd_txfm2d_16x8_avx2(const int16_t *input, int32_t *output,
                                        int stride, TX_TYPE tx_type, int bd) {
-  if (UNLIKELY(tx_type != DCT_DCT)) {
+  if (tx_type != DCT_DCT) {
     lowbd_fwd_txfm2d_16x8_non_dct_avx2(input, output, stride, tx_type, bd);
     return;
   }

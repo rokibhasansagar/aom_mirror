@@ -16,7 +16,7 @@
 #include "config/av1_rtcd.h"
 
 void av1_filter_intra_edge_sse4_1(uint8_t *p, int sz, int strength) {
-  if (!strength) return;
+  if (!strength || sz <= 1) return;
 
   DECLARE_ALIGNED(16, static const int8_t, shuf_pairs[4][16]) = {
     { 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8 },
@@ -51,7 +51,8 @@ void av1_filter_intra_edge_sse4_1(uint8_t *p, int sz, int strength) {
       _mm_storel_epi64((__m128i *)out, d0);
       len -= 8;
       if (len <= 0) break;
-      __m128i in1 = _mm_lddqu_si128((__m128i *)(in + 16));
+      __m128i in1 =
+          (len <= 8) ? last : _mm_loadl_epi64((const __m128i *)(in + 16));
       in0 = _mm_alignr_epi8(in1, in0, 8);
       in += 8;
       out += 8;
@@ -74,7 +75,11 @@ void av1_filter_intra_edge_sse4_1(uint8_t *p, int sz, int strength) {
       _mm_storel_epi64((__m128i *)out, d0);
       len -= 8;
       if (len <= 0) break;
-      __m128i in1 = _mm_lddqu_si128((__m128i *)(in + 16));
+      __m128i in1 =
+          (len < 8)
+              ? last
+              : ((len == 8) ? _mm_insert_epi8(last, in[16], 0)
+                            : _mm_loadl_epi64((const __m128i *)(in + 16)));
       in0 = _mm_alignr_epi8(in1, in0, 8);
       in += 8;
       out += 8;

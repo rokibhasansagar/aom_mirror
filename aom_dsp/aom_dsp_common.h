@@ -30,6 +30,16 @@ extern "C" {
 #define AOM_FORCE_INLINE __inline__ __attribute__((always_inline))
 #endif
 
+#ifndef AOM_NOINLINE
+#if defined(__GNUC__) || defined(__clang__)
+#define AOM_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define AOM_NOINLINE __declspec(noinline)
+#else
+#define AOM_NOINLINE
+#endif
+#endif  // AOM_NOINLINE
+
 #define PI 3.141592653589793238462643383279502884
 
 #define AOMMIN(x, y) (((x) < (y)) ? (x) : (y))
