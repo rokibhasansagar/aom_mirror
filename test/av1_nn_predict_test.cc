@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <cstring>
 #include <tuple>
 
 #include "gtest/gtest.h"
@@ -130,6 +131,17 @@ void NnPredictTest::RunNnPredictTest(const NN_CONFIG *const shape) {
             << "Excessive relative error between reference and test ("
             << shape_str << ")";
       }
+    }
+
+    float outputs_test_rp[NN_MAX_NODES_PER_LAYER] = { 0 };
+    float outputs_expected_rp[NN_MAX_NODES_PER_LAYER] = { 0 };
+    memcpy(outputs_expected_rp, outputs_test,
+           sizeof(outputs_expected_rp[0]) * shape->num_outputs);
+    av1_nn_output_prec_reduce(outputs_expected_rp, shape->num_outputs);
+    target_func_(inputs, &nn_config, 1, outputs_test_rp);
+    for (int node = 0; node < shape->num_outputs; node++) {
+      ASSERT_EQ(outputs_test_rp[node], outputs_expected_rp[node])
+          << "reduce_prec output mismatch (" << shape_str << ")";
     }
   }
 }
