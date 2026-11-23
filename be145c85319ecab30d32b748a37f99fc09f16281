@@ -1,0 +1,50 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "b8cfd4ac_bd562e66",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 4
+      },
+      "lineNbr": 72,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-23T16:07:02Z",
+      "side": 1,
+      "message": "there\u0027s very little encoder speed up on these two test conditions compared with others. Is this because they were running speed 2 (instead of 0 and 1) so `exhaustive_mesh_search` is not used?",
+      "range": {
+        "startLine": 68,
+        "startChar": 1,
+        "endLine": 72,
+        "endChar": 61
+      },
+      "revId": "be145c85319ecab30d32b748a37f99fc09f16281",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "eb3a1e25_23374c58",
+        "filename": "av1/encoder/mcomp.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 1572,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-23T16:07:02Z",
+      "side": 1,
+      "message": "so this sounds like an existing issue? would be good to clarify in the comment here.",
+      "range": {
+        "startLine": 1572,
+        "startChar": 5,
+        "endLine": 1572,
+        "endChar": 9
+      },
+      "revId": "be145c85319ecab30d32b748a37f99fc09f16281",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
