@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2ea2568a_c95fe451",
+        "filename": "av1/encoder/pyramid_me.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 1112,
+      "author": {
+        "id": 5185
+      },
+      "writtenOn": "2026-11-23T20:30:58Z",
+      "side": 0,
+      "message": "Why is this section removed? This is needed for release build?",
+      "revId": "d131c37795e7c2937af19115574f018a4d3682c2",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
