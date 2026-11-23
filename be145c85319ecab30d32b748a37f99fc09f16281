@@ -24,6 +24,31 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "d9288775_1d60528a",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 4
+      },
+      "lineNbr": 72,
+      "author": {
+        "id": 4965117
+      },
+      "writtenOn": "2026-11-23T16:45:23Z",
+      "side": 1,
+      "message": "`exhaustive_mesh_search()` is still used at `cpu-used\u003d2` (`prune_mesh_search` does not kick in until `cpu-used \u003e\u003d 3`); the gap vs `screendata` / `desktop_credits` is mainly content type (no IntraBC and a 32x higher mesh threshold), plus clip size/motion:\n\n- On `--tune-content\u003dscreen`, `intrabc_mesh_patterns` runs `range\u003d256, step\u003d1` (~263k candidates/call) at `cpu-used` 0-1 and `exhaustive_searches_thresh` is 32x lower (`1 \u003c\u003c 20` vs `1 \u003c\u003c 25`). Instrumented candidate counts:\n  - `screendata` `cpu-used\u003d1` (10f): 301k calls / 1.81B candidates (~181M/frame, 93% `step \u003d\u003d 1`, 29.7k IntraBC calls)\n  - `desktop_credits` `cpu-used\u003d1` (6f): 77k calls / 1.23B candidates (~205M/frame, 99% `step \u003d\u003d 1`, 15.3k IntraBC calls)\n  - `niklas` 720p `cpu-used\u003d2` (8f): 733k calls / 173M candidates (~21.6M/frame, 0 IntraBC calls, 29.6% `step \u003d\u003d 1`)\n  - `paris` CIF `cpu-used\u003d1` (12f): 24.6k calls / 10.9M candidates (~0.91M/frame, 0 IntraBC calls, 66.2% `step \u003d\u003d 1`)\n  - `paris` CIF `cpu-used\u003d2` (30f): 41.6k calls / 9.1M candidates (~0.30M/frame, 0 IntraBC calls, 30.9% `step \u003d\u003d 1`)\n\nAdded `cpu-used\u003d1` standalone runs for both clips to the commit message (clang 19, `n\u003d3`, pinned 1T):\n- `niklas` `cpu-used\u003d1` (6f): -0.83% time, -0.80% cycles, -1.01% instructions (vs -0.89% / -0.94% / -1.41% at `cpu-used\u003d2`)\n- `paris` `cpu-used\u003d1` (12f): -0.27% time, -0.45% cycles, -0.31% instructions (vs -0.10% / -0.22% / -0.31% at `cpu-used\u003d2`)\n\nThe relative speedup is similar or slightly lower at `cpu-used\u003d1` because total non-mesh encode cost also jumps (~1.5x-1.8x instructions/frame vs `cpu-used\u003d2`), and a larger fraction of mesh candidates (~66% vs ~30%) are already in `step \u003d\u003d 1` (`sdx4df`-batched) passes.",
+      "parentUuid": "b8cfd4ac_bd562e66",
+      "range": {
+        "startLine": 68,
+        "startChar": 1,
+        "endLine": 72,
+        "endChar": 61
+      },
+      "isAi": true,
+      "revId": "be145c85319ecab30d32b748a37f99fc09f16281",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "eb3a1e25_23374c58",
@@ -43,6 +68,31 @@
         "endLine": 1572,
         "endChar": 9
       },
+      "revId": "be145c85319ecab30d32b748a37f99fc09f16281",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "2fe74257_6cc99ce7",
+        "filename": "av1/encoder/mcomp.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 1572,
+      "author": {
+        "id": 4965117
+      },
+      "writtenOn": "2026-11-23T16:45:23Z",
+      "side": 1,
+      "message": "Yes — pre-existing off-by-one inherited from the initial `libvpx` import (`vp9/encoder/vp9_mcomp.c` still has the same `for (i \u003d 0; i \u003c end_col - c; ++i)` tail loop). Updated the `TODO` comment in patchset 5 to make that explicit.",
+      "parentUuid": "eb3a1e25_23374c58",
+      "range": {
+        "startLine": 1572,
+        "startChar": 5,
+        "endLine": 1572,
+        "endChar": 9
+      },
+      "isAi": true,
       "revId": "be145c85319ecab30d32b748a37f99fc09f16281",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
