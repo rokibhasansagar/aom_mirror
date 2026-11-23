@@ -511,6 +511,162 @@ static void nn_propagate_8to4(const int num_inputs, const float *const inputs,
   vst1q_f32(output_nodes, outputs);
 }
 
+static void nn_propagate_6to8(const float *const inputs,
+                              const float *const weights,
+                              const float *const layer_bias,
+                              float *const output_nodes, bool output_layer) {
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  const float *const w0 = weights;
+  const float *const w1 = weights + 6;
+  const float *const w2 = weights + 12;
+  const float *const w3 = weights + 18;
+  const float *const w4 = weights + 24;
+  const float *const w5 = weights + 30;
+  const float *const w6 = weights + 36;
+  const float *const w7 = weights + 42;
+
+  const float32x4_t in_0_3 = vld1q_f32(inputs);
+  const float32x4_t mul0 = vmulq_f32(in_0_3, vld1q_f32(w0));
+  const float32x4_t mul1 = vmulq_f32(in_0_3, vld1q_f32(w1));
+  const float32x4_t mul2 = vmulq_f32(in_0_3, vld1q_f32(w2));
+  const float32x4_t mul3 = vmulq_f32(in_0_3, vld1q_f32(w3));
+  const float32x4_t mul4 = vmulq_f32(in_0_3, vld1q_f32(w4));
+  const float32x4_t mul5 = vmulq_f32(in_0_3, vld1q_f32(w5));
+  const float32x4_t mul6 = vmulq_f32(in_0_3, vld1q_f32(w6));
+  const float32x4_t mul7 = vmulq_f32(in_0_3, vld1q_f32(w7));
+
+#if AOM_ARCH_AARCH64
+  const float32x4_t p0 = vpaddq_f32(mul0, mul1);
+  const float32x4_t p1 = vpaddq_f32(mul2, mul3);
+  const float32x4_t p2 = vpaddq_f32(mul4, mul5);
+  const float32x4_t p3 = vpaddq_f32(mul6, mul7);
+  float32x4_t outputs_l = vaddq_f32(vld1q_f32(layer_bias), vpaddq_f32(p0, p1));
+  float32x4_t outputs_h =
+      vaddq_f32(vld1q_f32(layer_bias + 4), vpaddq_f32(p2, p3));
+#else
+  const float32x4_t p0 =
+      vcombine_f32(vpadd_f32(vget_low_f32(mul0), vget_high_f32(mul0)),
+                   vpadd_f32(vget_low_f32(mul1), vget_high_f32(mul1)));
+  const float32x4_t p1 =
+      vcombine_f32(vpadd_f32(vget_low_f32(mul2), vget_high_f32(mul2)),
+                   vpadd_f32(vget_low_f32(mul3), vget_high_f32(mul3)));
+  const float32x4_t p2 =
+      vcombine_f32(vpadd_f32(vget_low_f32(mul4), vget_high_f32(mul4)),
+                   vpadd_f32(vget_low_f32(mul5), vget_high_f32(mul5)));
+  const float32x4_t p3 =
+      vcombine_f32(vpadd_f32(vget_low_f32(mul6), vget_high_f32(mul6)),
+                   vpadd_f32(vget_low_f32(mul7), vget_high_f32(mul7)));
+  const float32x4_t sum_l =
+      vcombine_f32(vpadd_f32(vget_low_f32(p0), vget_high_f32(p0)),
+                   vpadd_f32(vget_low_f32(p1), vget_high_f32(p1)));
+  const float32x4_t sum_h =
+      vcombine_f32(vpadd_f32(vget_low_f32(p2), vget_high_f32(p2)),
+                   vpadd_f32(vget_low_f32(p3), vget_high_f32(p3)));
+  float32x4_t outputs_l = vaddq_f32(vld1q_f32(layer_bias), sum_l);
+  float32x4_t outputs_h = vaddq_f32(vld1q_f32(layer_bias + 4), sum_h);
+#endif
+
+  const float32x2_t in_4_5 = vld1_f32(inputs + 4);
+  const float32x4_t t02 = vcombine_f32(vld1_f32(w0 + 4), vld1_f32(w2 + 4));
+  const float32x4_t t13 = vcombine_f32(vld1_f32(w1 + 4), vld1_f32(w3 + 4));
+  const float32x4x2_t wl = vtrnq_f32(t02, t13);
+  outputs_l = vmlaq_lane_f32(outputs_l, wl.val[0], in_4_5, 0);
+  outputs_l = vmlaq_lane_f32(outputs_l, wl.val[1], in_4_5, 1);
+
+  const float32x4_t t46 = vcombine_f32(vld1_f32(w4 + 4), vld1_f32(w6 + 4));
+  const float32x4_t t57 = vcombine_f32(vld1_f32(w5 + 4), vld1_f32(w7 + 4));
+  const float32x4x2_t wh = vtrnq_f32(t46, t57);
+  outputs_h = vmlaq_lane_f32(outputs_h, wh.val[0], in_4_5, 0);
+  outputs_h = vmlaq_lane_f32(outputs_h, wh.val[1], in_4_5, 1);
+
+  if (!output_layer) nn_activate8(&outputs_h, &outputs_l, &zero);
+  vst1q_f32(output_nodes, outputs_l);
+  vst1q_f32(output_nodes + 4, outputs_h);
+}
+
+static void nn_propagate_9to8(const float *const inputs,
+                              const float *const weights,
+                              const float *const layer_bias,
+                              float *const output_nodes, bool output_layer) {
+  const float32x4_t zero = vdupq_n_f32(0.0f);
+  const float *const w0 = weights;
+  const float *const w1 = weights + 9;
+  const float *const w2 = weights + 18;
+  const float *const w3 = weights + 27;
+  const float *const w4 = weights + 36;
+  const float *const w5 = weights + 45;
+  const float *const w6 = weights + 54;
+  const float *const w7 = weights + 63;
+
+  const float32x4_t in_0_3 = vld1q_f32(inputs);
+  const float32x4_t in_4_7 = vld1q_f32(inputs + 4);
+
+  float32x4_t vadd0 = vmulq_f32(in_0_3, vld1q_f32(w0));
+  float32x4_t vadd1 = vmulq_f32(in_0_3, vld1q_f32(w1));
+  float32x4_t vadd2 = vmulq_f32(in_0_3, vld1q_f32(w2));
+  float32x4_t vadd3 = vmulq_f32(in_0_3, vld1q_f32(w3));
+  float32x4_t vadd4 = vmulq_f32(in_0_3, vld1q_f32(w4));
+  float32x4_t vadd5 = vmulq_f32(in_0_3, vld1q_f32(w5));
+  float32x4_t vadd6 = vmulq_f32(in_0_3, vld1q_f32(w6));
+  float32x4_t vadd7 = vmulq_f32(in_0_3, vld1q_f32(w7));
+
+  vadd0 = vmlaq_f32(vadd0, in_4_7, vld1q_f32(w0 + 4));
+  vadd1 = vmlaq_f32(vadd1, in_4_7, vld1q_f32(w1 + 4));
+  vadd2 = vmlaq_f32(vadd2, in_4_7, vld1q_f32(w2 + 4));
+  vadd3 = vmlaq_f32(vadd3, in_4_7, vld1q_f32(w3 + 4));
+  vadd4 = vmlaq_f32(vadd4, in_4_7, vld1q_f32(w4 + 4));
+  vadd5 = vmlaq_f32(vadd5, in_4_7, vld1q_f32(w5 + 4));
+  vadd6 = vmlaq_f32(vadd6, in_4_7, vld1q_f32(w6 + 4));
+  vadd7 = vmlaq_f32(vadd7, in_4_7, vld1q_f32(w7 + 4));
+
+#if AOM_ARCH_AARCH64
+  const float32x4_t p0 = vpaddq_f32(vadd0, vadd1);
+  const float32x4_t p1 = vpaddq_f32(vadd2, vadd3);
+  const float32x4_t p2 = vpaddq_f32(vadd4, vadd5);
+  const float32x4_t p3 = vpaddq_f32(vadd6, vadd7);
+  float32x4_t outputs_l = vaddq_f32(vld1q_f32(layer_bias), vpaddq_f32(p0, p1));
+  float32x4_t outputs_h =
+      vaddq_f32(vld1q_f32(layer_bias + 4), vpaddq_f32(p2, p3));
+#else
+  const float32x4_t p0 =
+      vcombine_f32(vpadd_f32(vget_low_f32(vadd0), vget_high_f32(vadd0)),
+                   vpadd_f32(vget_low_f32(vadd1), vget_high_f32(vadd1)));
+  const float32x4_t p1 =
+      vcombine_f32(vpadd_f32(vget_low_f32(vadd2), vget_high_f32(vadd2)),
+                   vpadd_f32(vget_low_f32(vadd3), vget_high_f32(vadd3)));
+  const float32x4_t p2 =
+      vcombine_f32(vpadd_f32(vget_low_f32(vadd4), vget_high_f32(vadd4)),
+                   vpadd_f32(vget_low_f32(vadd5), vget_high_f32(vadd5)));
+  const float32x4_t p3 =
+      vcombine_f32(vpadd_f32(vget_low_f32(vadd6), vget_high_f32(vadd6)),
+                   vpadd_f32(vget_low_f32(vadd7), vget_high_f32(vadd7)));
+  const float32x4_t sum_l =
+      vcombine_f32(vpadd_f32(vget_low_f32(p0), vget_high_f32(p0)),
+                   vpadd_f32(vget_low_f32(p1), vget_high_f32(p1)));
+  const float32x4_t sum_h =
+      vcombine_f32(vpadd_f32(vget_low_f32(p2), vget_high_f32(p2)),
+                   vpadd_f32(vget_low_f32(p3), vget_high_f32(p3)));
+  float32x4_t outputs_l = vaddq_f32(vld1q_f32(layer_bias), sum_l);
+  float32x4_t outputs_h = vaddq_f32(vld1q_f32(layer_bias + 4), sum_h);
+#endif
+
+  const float in_8 = inputs[8];
+  float32x4_t wl = vld1q_dup_f32(&w0[8]);
+  wl = vld1q_lane_f32(&w1[8], wl, 1);
+  wl = vld1q_lane_f32(&w2[8], wl, 2);
+  wl = vld1q_lane_f32(&w3[8], wl, 3);
+  float32x4_t wh = vld1q_dup_f32(&w4[8]);
+  wh = vld1q_lane_f32(&w5[8], wh, 1);
+  wh = vld1q_lane_f32(&w6[8], wh, 2);
+  wh = vld1q_lane_f32(&w7[8], wh, 3);
+  outputs_l = vmlaq_n_f32(outputs_l, wl, in_8);
+  outputs_h = vmlaq_n_f32(outputs_h, wh, in_8);
+
+  if (!output_layer) nn_activate8(&outputs_h, &outputs_l, &zero);
+  vst1q_f32(output_nodes, outputs_l);
+  vst1q_f32(output_nodes + 4, outputs_h);
+}
+
 static AOM_FORCE_INLINE void nn_predict_layer_neon(
     const float *const input_nodes, const float *const layer_weights,
     const float *const layer_bias, int num_inputs, int num_outputs,
@@ -555,6 +711,20 @@ static AOM_FORCE_INLINE void nn_predict_layer_neon(
                         &layer_weights[out * num_inputs], &layer_bias[out],
                         &output_nodes[out], output_layer);
       out++;
+    } while (out != num_outputs);
+  } else if (num_inputs == 9 && (num_outputs & 7) == 0) {
+    int out = 0;
+    do {
+      nn_propagate_9to8(input_nodes, &layer_weights[out * 9], &layer_bias[out],
+                        &output_nodes[out], output_layer);
+      out += 8;
+    } while (out != num_outputs);
+  } else if (num_inputs == 6 && (num_outputs & 7) == 0) {
+    int out = 0;
+    do {
+      nn_propagate_6to8(input_nodes, &layer_weights[out * 6], &layer_bias[out],
+                        &output_nodes[out], output_layer);
+      out += 8;
     } while (out != num_outputs);
   } else if (num_inputs > 8) {
     int out = 0;

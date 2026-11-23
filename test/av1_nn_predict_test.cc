@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <cstring>
 #include <tuple>
 
 #include "gtest/gtest.h"
@@ -131,6 +132,17 @@ void NnPredictTest::RunNnPredictTest(const NN_CONFIG *const shape) {
             << shape_str << ")";
       }
     }
+
+    float outputs_test_rp[NN_MAX_NODES_PER_LAYER] = { 0 };
+    float outputs_expected_rp[NN_MAX_NODES_PER_LAYER] = { 0 };
+    memcpy(outputs_expected_rp, outputs_test,
+           sizeof(outputs_expected_rp[0]) * shape->num_outputs);
+    av1_nn_output_prec_reduce(outputs_expected_rp, shape->num_outputs);
+    target_func_(inputs, &nn_config, 1, outputs_test_rp);
+    for (int node = 0; node < shape->num_outputs; node++) {
+      ASSERT_EQ(outputs_test_rp[node], outputs_expected_rp[node])
+          << "reduce_prec output mismatch (" << shape_str << ")";
+    }
   }
 }
 
@@ -185,7 +197,11 @@ static const NN_CONFIG kShapes[] = {
   { 4, 3, 0, { 64 }, {}, {} },      { 9, 5, 0, { 0 }, {}, {} },
   { 6, 5, 0, { 0 }, {}, {} },       { 3, 2, 0, { 0 }, {}, {} },
   { 13, 13, 1, { 13 }, {}, {} },    { 6, 5, 1, { 5 }, {}, {} },
-  { 32, 8, 0, { 0 }, {}, {} },
+  { 32, 8, 0, { 0 }, {}, {} },      { 6, 8, 0, { 0 }, {}, {} },
+  { 6, 1, 1, { 8 }, {}, {} },       { 6, 24, 0, { 0 }, {}, {} },
+  { 6, 4, 1, { 24 }, {}, {} },      { 4, 8, 1, { 6 }, {}, {} },
+  { 9, 8, 0, { 0 }, {}, {} },       { 9, 1, 1, { 8 }, {}, {} },
+  { 9, 32, 0, { 0 }, {}, {} },      { 4, 8, 1, { 9 }, {}, {} },
 };
 
 void NnPredictTest::RunNnPredictTest_all(const NN_CONFIG *const shapes,
