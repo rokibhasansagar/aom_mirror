@@ -69,7 +69,11 @@ void av1_setup_in_frame_q_adj(AV1_COMP *cpi) {
 
   // Make SURE use of floating point in this function is safe.
 
-  if (resolution_change) {
+  // Disable segmentation on resolution changes or when base_qindex is 0.
+  // A qindex of 0 with zero DC/AC deltas is lossless (4x4 WHT only), and AQ
+  // mode 2 reassigns segment IDs after mode selection without re-running RD,
+  // so lossless and lossy segments must not be mixed.
+  if (resolution_change || base_qindex == 0) {
     memset(cpi->enc_seg.map, 0, cm->mi_params.mi_rows * cm->mi_params.mi_cols);
     av1_clearall_segfeatures(seg);
     av1_disable_segmentation(seg);
@@ -107,16 +111,30 @@ void av1_setup_in_frame_q_adj(AV1_COMP *cpi) {
           cpi, cm->current_frame.frame_type, base_qindex,
           aq_c_q_adj_factor[aq_strength][segment]);
 
-      // For AQ complexity mode, we dont allow Q0 in a segment if the base
-      // Q is not 0. Q0 (lossless) implies 4x4 only and in AQ mode 2 a segment
-      // Q delta is sometimes applied without going back around the rd loop.
-      // This could lead to an illegal combination of partition size and q.
-      if ((base_qindex != 0) && ((base_qindex + qindex_delta) == 0)) {
+      // Do not allow segment qindex 0 when base_qindex is non-zero. Q0
+      // (lossless) implies 4x4-only transforms, and AQ mode 2 can apply a
+      // segment Q delta without re-running RD.
+      if (base_qindex + qindex_delta <= 0) {
         qindex_delta = -base_qindex + 1;
       }
-      if ((base_qindex + qindex_delta) > 0) {
+      if (qindex_delta != 0) {
         av1_enable_segfeature(seg, segment, SEG_LVL_ALT_Q);
         av1_set_segdata(seg, segment, SEG_LVL_ALT_Q, qindex_delta);
+      }
+    }
+  } else if (seg->enabled && cm->prev_frame && cm->prev_frame->seg.enabled) {
+    // Disable inherited segmentation if a negative delta from the reference
+    // frame would clamp a segment to qindex 0 at the current base_qindex.
+    for (int segment = 0; segment < AQ_C_SEGMENTS; ++segment) {
+      if (segfeature_active(&cm->prev_frame->seg, segment, SEG_LVL_ALT_Q) &&
+          base_qindex +
+                  get_segdata(&cm->prev_frame->seg, segment, SEG_LVL_ALT_Q) <=
+              0) {
+        memset(cpi->enc_seg.map, 0,
+               cm->mi_params.mi_rows * cm->mi_params.mi_cols);
+        av1_clearall_segfeatures(seg);
+        av1_disable_segmentation(seg);
+        break;
       }
     }
   }
@@ -129,7 +147,10 @@ void av1_setup_in_frame_q_adj(AV1_COMP *cpi) {
 // bits for the block vs a target average and its spatial complexity.
 void av1_caq_select_segment(const AV1_COMP *cpi, MACROBLOCK *mb, BLOCK_SIZE bs,
                             int mi_row, int mi_col, int projected_rate) {
-  if ((!is_frame_aq_enabled(cpi)) || (!is_sb_aq_enabled(cpi))) return;
+  if (!is_frame_aq_enabled(cpi) || !is_sb_aq_enabled(cpi) ||
+      !cpi->common.seg.enabled) {
+    return;
+  }
   const AV1_COMMON *const cm = &cpi->common;
   const int num_planes = av1_num_planes(cm);
 
