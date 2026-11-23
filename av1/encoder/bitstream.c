@@ -16,6 +16,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "config/aom_config.h"
+
+#if HAVE_SSE2 &&                                  \
+    (defined(__SSE2__) || defined(_M_X64) ||      \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && \
+    (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT)
+#include <emmintrin.h>
+#define BITSTREAM_USE_SSE2 1
+#else
+#define BITSTREAM_USE_SSE2 0
+#endif
+
 #include "aom/aom_encoder.h"
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/binary_codes_writer.h"
@@ -50,15 +62,12 @@
 #include "av1/encoder/pickrst.h"
 #include "av1/encoder/segmentation.h"
 #include "av1/encoder/tokenize.h"
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 
 #define ENC_MISMATCH_DEBUG 0
 #define SETUP_TIME_OH_CONST 5     // Setup time overhead constant per worker
 #define JOB_DISP_TIME_OH_CONST 1  // Job dispatch time overhead per tile
 
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
 static AOM_FORCE_INLINE void update_cdf_10_sse2(aom_cdf_prob *cdf, int8_t val) {
   const int count = cdf[10];
   const int rate = 5 + (count >> 4);
@@ -234,7 +243,8 @@ static inline void write_uniform(aom_writer *w, int n, int v) {
 }
 
 #if !CONFIG_REALTIME_ONLY
-static __attribute__((noinline)) void loop_restoration_write_sb_coeffs(
+// Keep cold loop-restoration SB coeff encoding out of write_modes_sb.
+static AOM_NOINLINE void loop_restoration_write_sb_coeffs(
     const AV1_COMMON *const cm, MACROBLOCKD *xd, int runit_idx,
     aom_writer *const w, int plane, FRAME_COUNTS *counts);
 #endif
@@ -246,7 +256,7 @@ static inline void write_intra_y_mode_kf(FRAME_CONTEXT *frame_ctx,
                                          PREDICTION_MODE mode, aom_writer *w) {
   assert(!is_intrabc_block(mi));
   (void)mi;
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
   write_symbol_13_sse2(w, mode, get_y_mode_cdf(frame_ctx, above_mi, left_mi));
 #else
   aom_write_symbol(w, mode, get_y_mode_cdf(frame_ctx, above_mi, left_mi),
@@ -940,9 +950,11 @@ static inline void write_palette_colors_uv(const MACROBLOCKD *const xd,
   }
 }
 
-static __attribute__((noinline)) void write_palette_mode_info(
-    const AV1_COMMON *cm, const MACROBLOCKD *xd, const MB_MODE_INFO *const mbmi,
-    aom_writer *w) {
+// Keep cold palette mode writing out of write_intra_prediction_modes.
+static AOM_NOINLINE void write_palette_mode_info(const AV1_COMMON *cm,
+                                                 const MACROBLOCKD *xd,
+                                                 const MB_MODE_INFO *const mbmi,
+                                                 aom_writer *w) {
   const int num_planes = av1_num_planes(cm);
   const BLOCK_SIZE bsize = mbmi->bsize;
   assert(av1_allow_palette(cm->features.allow_screen_content_tools, bsize));
@@ -1001,7 +1013,7 @@ void av1_write_tx_type(const AV1_COMMON *const cm, const MACROBLOCKD *xd,
     assert(av1_ext_tx_used[tx_set_type][tx_type]);
     const int symb = av1_ext_tx_ind[tx_set_type][tx_type];
     if (is_inter) {
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
       aom_cdf_prob *cdf = ec_ctx->inter_ext_tx_cdf[eset][square_tx_size];
       aom_write_cdf(w, symb, cdf, num_ext_tx);
       if (w->allow_update_cdf) {
@@ -1018,7 +1030,7 @@ void av1_write_tx_type(const AV1_COMMON *const cm, const MACROBLOCKD *xd,
             fimode_to_intradir[mbmi->filter_intra_mode_info.filter_intra_mode];
       else
         intra_dir = mbmi->mode;
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
       aom_cdf_prob *cdf =
           ec_ctx->intra_ext_tx_cdf[eset][square_tx_size][intra_dir];
       aom_write_cdf(w, symb, cdf, num_ext_tx);
@@ -1038,7 +1050,7 @@ static inline void write_intra_y_mode_nonkf(FRAME_CONTEXT *frame_ctx,
                                             BLOCK_SIZE bsize,
                                             PREDICTION_MODE mode,
                                             aom_writer *w) {
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
   write_symbol_13_sse2(w, mode,
                        frame_ctx->y_mode_cdf[size_group_lookup[bsize]]);
 #else
@@ -1052,7 +1064,7 @@ static inline void write_intra_uv_mode(FRAME_CONTEXT *frame_ctx,
                                        PREDICTION_MODE y_mode,
                                        CFL_ALLOWED_TYPE cfl_allowed,
                                        aom_writer *w) {
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
   write_symbol_uv_sse2(w, uv_mode, frame_ctx->uv_mode_cdf[cfl_allowed][y_mode],
                        UV_INTRA_MODES - !cfl_allowed);
 #else
@@ -1067,7 +1079,7 @@ static inline void write_cfl_alphas(FRAME_CONTEXT *const ec_ctx, uint8_t idx,
   // Magnitudes are only signaled for nonzero codes.
   if (CFL_SIGN_U(joint_sign) != CFL_SIGN_ZERO) {
     aom_cdf_prob *cdf_u = ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_U(joint_sign)];
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
     write_symbol_16_sse2(w, CFL_IDX_U(idx), cdf_u);
 #else
     aom_write_symbol(w, CFL_IDX_U(idx), cdf_u, CFL_ALPHABET_SIZE);
@@ -1075,7 +1087,7 @@ static inline void write_cfl_alphas(FRAME_CONTEXT *const ec_ctx, uint8_t idx,
   }
   if (CFL_SIGN_V(joint_sign) != CFL_SIGN_ZERO) {
     aom_cdf_prob *cdf_v = ec_ctx->cfl_alpha_cdf[CFL_CONTEXT_V(joint_sign)];
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
     write_symbol_16_sse2(w, CFL_IDX_V(idx), cdf_v);
 #else
     aom_write_symbol(w, CFL_IDX_V(idx), cdf_v, CFL_ALPHABET_SIZE);
@@ -1391,7 +1403,7 @@ static inline void pack_inter_mode_mvs(AV1_COMP *cpi, ThreadData *const td,
           aom_write_symbol(w, mbmi->use_wedge_interintra,
                            ec_ctx->wedge_interintra_cdf[bsize], 2);
           if (mbmi->use_wedge_interintra) {
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
             write_symbol_16_sse2(w, mbmi->interintra_wedge_index,
                                  ec_ctx->wedge_idx_cdf[bsize]);
 #else
@@ -1447,7 +1459,7 @@ static inline void pack_inter_mode_mvs(AV1_COMP *cpi, ThreadData *const td,
 
         if (mbmi->interinter_comp.type == COMPOUND_WEDGE) {
           assert(is_interinter_compound_used(COMPOUND_WEDGE, bsize));
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
           write_symbol_16_sse2(w, mbmi->interinter_comp.wedge_index,
                                ec_ctx->wedge_idx_cdf[bsize]);
 #else
@@ -1809,7 +1821,7 @@ static inline void write_partition(const AV1_COMMON *const cm,
     if (bsize <= BLOCK_8X8) {
       aom_write_symbol(w, p, ec_ctx->partition_cdf[ctx], PARTITION_TYPES);
     } else if (bsize < BLOCK_128X128) {
-#if defined(__SSE2__)
+#if BITSTREAM_USE_SSE2
       write_symbol_10_sse2(w, p, ec_ctx->partition_cdf[ctx]);
 #else
       aom_write_symbol(w, p, ec_ctx->partition_cdf[ctx], EXT_PARTITION_TYPES);
@@ -2150,7 +2162,7 @@ static inline void write_sgrproj_filter(const SgrprojInfo *sgrproj_info,
   *ref_sgrproj_info = *sgrproj_info;
 }
 
-static __attribute__((noinline)) void loop_restoration_write_sb_coeffs(
+static AOM_NOINLINE void loop_restoration_write_sb_coeffs(
     const AV1_COMMON *const cm, MACROBLOCKD *xd, int runit_idx,
     aom_writer *const w, int plane, FRAME_COUNTS *counts) {
   const RestorationUnitInfo *rui = &cm->rst_info[plane].unit_info[runit_idx];

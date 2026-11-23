@@ -11,11 +11,10 @@
 
 #include <assert.h>
 #include <emmintrin.h>  // SSE2
-#if defined(__AVX2__)
-#include <immintrin.h>  // AVX2
-#endif
+#include <stddef.h>
 
 #include "aom/aom_integer.h"
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_dsp/x86/mem_sse2.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/txb_common.h"
@@ -319,6 +318,7 @@ static inline void get_4_nz_map_contexts_hv(const uint8_t *levels,
   int col = is_hor ? AOMMIN(width, ((last_idx + 15) >> 4) << 2) : width;
 
   assert(!(width % 4));
+  assert(col >= 4);
 
   do {
     load_levels_4x4x5_sse2(levels, stride, offsets, level);
@@ -416,6 +416,7 @@ static inline void get_8_coeff_contexts_hv(const uint8_t *levels,
   __m128i level[5];
 
   assert(!(width % 2));
+  assert(col >= 2);
 
   do {
     load_levels_8x2x5_sse2(levels, stride, offsets, level);
@@ -613,6 +614,7 @@ static inline void get_16n_coeff_contexts_ver(const uint8_t *levels,
   const int h_rows = (height == 32 && last_idx > (width << 4)) ? 32 : 16;
 
   assert(!(height % 16));
+  assert(col >= 1);
 
   do {
     __m128i pos_to_offset =
@@ -658,6 +660,7 @@ static inline void get_16n_coeff_contexts_hor(const uint8_t *levels,
       width, (height == 16) ? ((last_idx + 15) >> 4) : ((last_idx + 31) >> 5));
 
   assert(!(height % 16));
+  assert(col >= 1);
 
   pos_to_offset[0] = _mm_set1_epi8(SIG_COEF_CONTEXTS_2D + 0);
   pos_to_offset[1] = _mm_set1_epi8(SIG_COEF_CONTEXTS_2D + 5);
@@ -682,14 +685,10 @@ static inline void get_16n_coeff_contexts_hor(const uint8_t *levels,
   } while (--col);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void get_nz_map_contexts_hv_sse2(const uint8_t *const levels,
-                                        const int width, const int height,
-                                        const int last_idx,
-                                        const TX_CLASS tx_class,
-                                        int8_t *const coeff_contexts) {
+// Keep cold 1D transform context calculation out of the 2D hot path.
+static AOM_NOINLINE void get_nz_map_contexts_hv_sse2(
+    const uint8_t *const levels, const int width, const int height,
+    const int last_idx, const TX_CLASS tx_class, int8_t *const coeff_contexts) {
   const int stride = height + TX_PAD_HOR;
   const int is_hor = (tx_class == TX_CLASS_HORIZ);
   const int step = is_hor ? stride : 1;
@@ -731,7 +730,7 @@ void av1_get_nz_map_contexts_sse2(const uint8_t *const levels,
   const int width = get_txb_wide(tx_size);
   const int height = get_txb_high(tx_size);
 
-  if (LIKELY(tx_class == TX_CLASS_2D)) {
+  if (tx_class == TX_CLASS_2D) {
     if (tx_size == TX_4X4) {
       get_4x4_2d_sse2(levels, coeff_contexts);
     } else if (tx_size == TX_8X8) {

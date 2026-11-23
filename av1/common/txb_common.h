@@ -12,6 +12,9 @@
 #ifndef AOM_AV1_COMMON_TXB_COMMON_H_
 #define AOM_AV1_COMMON_TXB_COMMON_H_
 
+#include <assert.h>
+#include <string.h>
+
 #include "av1/common/av1_common_int.h"
 
 #ifdef __cplusplus
@@ -426,14 +429,11 @@ static inline uint64_t load_entropy_ctx_u64(const ENTROPY_CONTEXT *p,
   return v;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
-                                const TX_SIZE tx_size, const int plane,
-                                const ENTROPY_CONTEXT *const a,
-                                const ENTROPY_CONTEXT *const l,
-                                TXB_CTX *const txb_ctx) {
+static inline void get_txb_ctx_general(const BLOCK_SIZE plane_bsize,
+                                       const TX_SIZE tx_size, const int plane,
+                                       const ENTROPY_CONTEXT *const a,
+                                       const ENTROPY_CONTEXT *const l,
+                                       TXB_CTX *const txb_ctx) {
   const int txb_w_unit = tx_size_wide_unit[tx_size];
   const int txb_h_unit = tx_size_high_unit[tx_size];
   const uint64_t va0 = (txb_w_unit == 16) ? load_entropy_ctx_u64(a, 8)
@@ -499,7 +499,7 @@ static inline void get_txb_ctx(const BLOCK_SIZE plane_bsize,
     memcpy(&vl4, l, 4);
     va = va4;
     vl = vl4;
-  } else if (LIKELY(tx_size == TX_32X32)) {
+  } else if (tx_size == TX_32X32) {
     memcpy(&va, a, 8);
     memcpy(&vl, l, 8);
   } else {

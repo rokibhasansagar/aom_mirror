@@ -11,8 +11,22 @@
 
 #include "av1/encoder/encodetxb.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include "config/aom_config.h"
+
+#if HAVE_SSE2 &&                                  \
+    (defined(__SSE2__) || defined(_M_X64) ||      \
+     (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && \
+    (AOM_ARCH_X86_64 || !CONFIG_RUNTIME_CPU_DETECT)
+#include <emmintrin.h>
+#define ENCODETXB_USE_SSE2 1
+#else
+#define ENCODETXB_USE_SSE2 0
+#endif
+
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/mem.h"
 #include "av1/common/blockd.h"
 #include "av1/common/idct.h"
@@ -26,13 +40,19 @@
 #include "av1/encoder/rdopt.h"
 #include "av1/encoder/tokenize.h"
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 #define TXB_RESTRICT __restrict
 #else
 #define TXB_RESTRICT
 #endif
 
-#if HAVE_SSE2 && defined(__SSE2__) && !CONFIG_ENTROPY_STATS
+#if defined(__GNUC__) || defined(__clang__)
+typedef uint16_t __attribute__((__may_alias__)) txb_u16;
+#else
+typedef uint16_t txb_u16;
+#endif
+
+#if ENCODETXB_USE_SSE2 && !CONFIG_ENTROPY_STATS
 DECLARE_ALIGNED(32, static const uint64_t,
                 kCdf4Mask[4]) = { 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFF0000ULL,
                                   0xFFFFFFFF00000000ULL,
@@ -168,7 +188,7 @@ static AOM_FORCE_INLINE void update_cdf_2_local(aom_cdf_prob *cdf, int val) {
   }
 }
 
-#if HAVE_SSE2 && defined(__SSE2__) && !CONFIG_ENTROPY_STATS
+#if ENCODETXB_USE_SSE2 && !CONFIG_ENTROPY_STATS
 static AOM_FORCE_INLINE void update_cdf_3_mask(aom_cdf_prob *cdf, uint32_t val,
                                                const uint64_t *mask_tab,
                                                __m128i top_vec) {
@@ -230,7 +250,13 @@ static inline void update_cdf_eob_sse2(aom_cdf_prob *cdf, int8_t val,
     return;
   }
   const __m128i sym_vec = _mm_set1_epi16(val);
-  __m128i c0 = _mm_loadu_si128((const __m128i *)cdf);
+  __m128i c0;
+  if (nsyms == 6) {
+    c0 = _mm_insert_epi16(_mm_loadl_epi64((const __m128i *)cdf),
+                          (int16_t)cdf[4], 4);
+  } else {
+    c0 = _mm_loadu_si128((const __m128i *)cdf);
+  }
   const __m128i m0 = _mm_cmpgt_epi16(idx, sym_vec);
   const __m128i diff = _mm_sub_epi16(_mm_or_si128(m0, top), c0);
   int rate_scalar = 7;
@@ -264,7 +290,7 @@ static inline void update_cdf_eob_sse2(aom_cdf_prob *cdf, int8_t val,
 }
 #endif
 
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
 static inline void update_cdf_ext_tx_intra_sse2(aom_cdf_prob *cdf, int8_t val,
                                                 int nsymbs) {
   const int count = cdf[nsymbs];
@@ -284,7 +310,16 @@ static inline void update_cdf_ext_tx_intra_sse2(aom_cdf_prob *cdf, int8_t val,
 static inline void update_cdf_ext_tx_inter_sse2(aom_cdf_prob *cdf, int8_t val,
                                                 int nsymbs) {
   const int count = cdf[nsymbs];
-  const __m128i rate = _mm_cvtsi32_si128(4 + (count >> 4) + (nsymbs > 3));
+  if (nsymbs == 2) {
+    const int rate = 4 + (count >> 4);
+    const int mask = val - 1;
+    const int c = cdf[0];
+    cdf[0] = (aom_cdf_prob)(c - mask + (((mask | CDF_PROB_TOP) - c) >> rate));
+    cdf[2] = (aom_cdf_prob)(count + (count < 32));
+    return;
+  }
+  assert(nsymbs >= 9 && nsymbs <= 16);
+  const __m128i rate = _mm_cvtsi32_si128(5 + (count >> 4));
   const __m128i sym_vec = _mm_set1_epi16(val);
   const __m128i top = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
   __m128i c0 = _mm_loadu_si128((const __m128i *)cdf);
@@ -407,7 +442,7 @@ static inline void update_eob_context(int eob, TX_SIZE tx_size, TX_SIZE txs_ctx,
   aom_cdf_prob *const eob_cdf =
       get_eob_flag_cdf(ec_ctx, eob_s, plane, eob_multi_ctx);
   const int nsyms = eob_s + 5;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
   update_cdf_eob_sse2(eob_cdf, (int8_t)(eob_pt - 1), nsyms);
 #else
   update_cdf(eob_cdf, (int8_t)(eob_pt - 1), nsyms);
@@ -503,7 +538,7 @@ static AOM_FORCE_INLINE tran_low_t pack_txb_coeff_token(tran_low_t level,
 //   followed by AC sign bitpack (when !TXB_HAS_GOLOMB_FLAG) or DC/AC Golomb.
 static AOM_FORCE_INLINE uint16_t pack_fast_br_tok16(uint32_t base_tok,
                                                     uint32_t level, int br_ctx,
-                                                    uint16_t **hi_out,
+                                                    txb_u16 **hi_out,
                                                     uint32_t *max_lvl) {
   const uint32_t br = level - (1u + NUM_BASE_LEVELS);
   uint32_t k0 = br;
@@ -558,7 +593,7 @@ static AOM_FORCE_INLINE uint16_t pack_fast_br_tok16(uint32_t base_tok,
     EC_NORMALIZE_LOCAL(enc_ptr, low_var, rng_var, cnt_var);               \
   } while (0)
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if AOM_ARCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
 #define EC_ENCODE_CDF4_LOCAL(enc_ptr, low_var, rng_var, cnt_var, symb_val, \
                              cdf_ptr)                                      \
   do {                                                                     \
@@ -571,8 +606,8 @@ static AOM_FORCE_INLINE uint16_t pack_fast_br_tok16(uint32_t base_tok,
     const unsigned r_sh_ = (rng_var) >> 8;                                 \
     const unsigned mp_ = (unsigned)(EC_MIN_PROB * (3u - s4_));             \
     const unsigned fl_q_ = (uint32_t)((uint16_t)pair_) >> EC_PROB_SHIFT;   \
-    const unsigned fh_q_ =                                                 \
-        ((uint32_t)(pair_ >> (16 + EC_PROB_SHIFT))) & 0x3FFu;              \
+    const unsigned fh_q_ = ((uint32_t)(pair_ >> (16 + EC_PROB_SHIFT))) &   \
+                           ((1u << (16 - EC_PROB_SHIFT)) - 1u);            \
     const unsigned v_ = ((r_sh_ * fh_q_) >> (7 - EC_PROB_SHIFT)) + mp_;    \
     unsigned u_ =                                                          \
         ((r_sh_ * fl_q_) >> (7 - EC_PROB_SHIFT)) + mp_ + EC_MIN_PROB;      \
@@ -593,7 +628,7 @@ static AOM_FORCE_INLINE uint16_t pack_fast_br_tok16(uint32_t base_tok,
   do {                                                                         \
     const int se_ = (symb_val);                                                \
     const aom_cdf_prob *const ecdf_ = (cdf_ptr);                               \
-    if (LIKELY(se_ == 0)) {                                                    \
+    if (se_ == 0) {                                                            \
       const unsigned v_ =                                                      \
           ((((rng_var) >> 8) * (uint32_t)(ecdf_[0] >> EC_PROB_SHIFT)) >>       \
            (7 - EC_PROB_SHIFT)) +                                              \
@@ -659,10 +694,10 @@ static void write_sym_slow(aom_writer *w, int symb, aom_cdf_prob *cdf,
   aom_write_symbol(w, symb, cdf, nsymbs);
 }
 
-static void write_coeffs_txb_multi_slow(aom_writer *w, FRAME_CONTEXT *ec_ctx,
-                                        const tran_low_t *tcoeff,
-                                        int eob_and_flags, int plane_and_ctx,
-                                        TX_SIZE txs_ctx) {
+// Keep fallback/slow token encoding out of write_coeffs_txb_multi.
+static AOM_NOINLINE void write_coeffs_txb_multi_slow(
+    aom_writer *w, FRAME_CONTEXT *ec_ctx, const tran_low_t *tcoeff,
+    int eob_and_flags, int plane_and_ctx, TX_SIZE txs_ctx) {
   const PLANE_TYPE plane_type = (PLANE_TYPE)(plane_and_ctx & 0xFF);
   const TX_SIZE br_txs_ctx = AOMMIN(txs_ctx, TX_32X32);
   aom_cdf_prob(*const base_cdfs)[CDF_SIZE(4)] =
@@ -672,8 +707,8 @@ static void write_coeffs_txb_multi_slow(aom_writer *w, FRAME_CONTEXT *ec_ctx,
 #if ENCODETXB_FAST_PACK
   const int eob = eob_and_flags & (int)TXB_EOB_MASK;
   if (eob_and_flags & (int)TXB_FAST_MULTI_FLAG) {
-    const uint16_t *const tp = (const uint16_t *)tcoeff;
-    const uint16_t *hi_ptr = tp + eob;
+    const txb_u16 *const tp = (const txb_u16 *)tcoeff;
+    const txb_u16 *hi_ptr = tp + eob;
     for (int i = 0; i < eob; ++i) {
       const uint16_t tok = tp[i];
       const int symb = (int)(tok & 3u);
@@ -774,14 +809,12 @@ static void write_coeffs_txb_multi_slow(aom_writer *w, FRAME_CONTEXT *ec_ctx,
 }
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, aligned(64)))
-#endif
-static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
-                                   FRAME_CONTEXT *TXB_RESTRICT ec_ctx,
-                                   const tran_low_t *TXB_RESTRICT tcoeff,
-                                   int eob_and_flags, int plane_and_ctx,
-                                   TX_SIZE txs_ctx) {
+// Keep eob > 1 multi-coeff loop out of av1_write_coeffs_txb's eob <= 1 hot
+// path.
+static AOM_NOINLINE void write_coeffs_txb_multi(
+    aom_writer *TXB_RESTRICT w, FRAME_CONTEXT *TXB_RESTRICT ec_ctx,
+    const tran_low_t *TXB_RESTRICT tcoeff, int eob_and_flags, int plane_and_ctx,
+    TX_SIZE txs_ctx) {
   const PLANE_TYPE plane_type = (PLANE_TYPE)(plane_and_ctx & 0xFF);
   const TX_SIZE br_txs_ctx = AOMMIN(txs_ctx, TX_32X32);
 #if ENCODETXB_FAST_PACK
@@ -792,8 +825,8 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
     return;
   }
   const intptr_t eob = (intptr_t)(eob_and_flags & (int)TXB_EOB_MASK);
-  const uint16_t *TXB_RESTRICT const tp = (const uint16_t *)tcoeff;
-  const uint16_t *TXB_RESTRICT hi_ptr = tp + eob;
+  const txb_u16 *const tp = (const txb_u16 *)tcoeff;
+  const txb_u16 *hi_ptr = tp + eob;
   od_ec_enc *TXB_RESTRICT const enc = &w->ec;
   od_ec_enc_window low = enc->low;
   unsigned rng = enc->rng;
@@ -802,7 +835,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
       ec_ctx->coeff_base_cdf[txs_ctx][plane_type];
   aom_cdf_prob(*const br_cdfs)[CDF_SIZE(BR_CDF_SIZE)] =
       ec_ctx->coeff_br_cdf[br_txs_ctx][plane_type];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
   const uint64_t *const k_mask = kCdf4Mask;
   const __m128i top_vec = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
 #endif
@@ -813,7 +846,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
     aom_cdf_prob *const eob_cdf =
         ec_ctx->coeff_base_eob_cdf[txs_ctx][plane_type][coeff_ctx];
     EC_ENCODE_EOB_BASE_LOCAL(enc, low, rng, cnt, (int)symb, eob_cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_3_mask(eob_cdf, symb, k_mask, top_vec);
 #else
     update_cdf(eob_cdf, (int8_t)symb, 3);
@@ -822,7 +855,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
       aom_cdf_prob *const cdf = br_cdfs[(tok >> 8) & 0x1Fu];
       const uint32_t k0 = (tok >> 13) & 3u;
       EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, k0, cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_cdf_4_mask(cdf, k0, k_mask, top_vec);
 #else
       update_cdf(cdf, (int8_t)k0, BR_CDF_SIZE);
@@ -832,7 +865,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
         for (int idx = 3; idx < COEFF_BASE_RANGE; idx += BR_CDF_SIZE - 1) {
           const uint32_t k = (uint32_t)AOMMIN(br - idx, BR_CDF_SIZE - 1);
           EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, k, cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
           update_cdf_4_mask(cdf, k, k_mask, top_vec);
 #else
           update_cdf(cdf, (int8_t)k, BR_CDF_SIZE);
@@ -842,8 +875,8 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
       }
     }
   }
-  const uint16_t *TXB_RESTRICT cur = tp + 1;
-  const uint16_t *const end = tp + eob;
+  const txb_u16 *cur = tp + 1;
+  const txb_u16 *const end = tp + eob;
   uint16_t last_tok;
   do {
     const uint16_t tok = *cur++;
@@ -851,7 +884,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
     const uint32_t symb = tok & 3u;
     aom_cdf_prob *TXB_RESTRICT const base_cdf = base_cdfs[(tok >> 2) & 0x3Fu];
     EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, symb, base_cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_4_mask(base_cdf, symb, k_mask, top_vec);
 #else
     update_cdf(base_cdf, (int8_t)symb, 4);
@@ -860,7 +893,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
       aom_cdf_prob *TXB_RESTRICT const cdf = br_cdfs[(tok >> 8) & 0x1Fu];
       const uint32_t k0 = (tok >> 13) & 3u;
       EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, k0, cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_cdf_4_mask(cdf, k0, k_mask, top_vec);
 #else
       update_cdf(cdf, (int8_t)k0, BR_CDF_SIZE);
@@ -870,7 +903,7 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
         for (int idx = 3; idx < COEFF_BASE_RANGE; idx += BR_CDF_SIZE - 1) {
           const uint32_t k = (uint32_t)AOMMIN(br - idx, BR_CDF_SIZE - 1);
           EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, k, cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
           update_cdf_4_mask(cdf, k, k_mask, top_vec);
 #else
           update_cdf(cdf, (int8_t)k, BR_CDF_SIZE);
@@ -1008,9 +1041,6 @@ static void write_coeffs_txb_multi(aom_writer *TXB_RESTRICT w,
 #endif
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((aligned(64)))
-#endif
 void av1_write_coeffs_txb(const AV1_COMMON *const cm, MACROBLOCK *const x,
                           aom_writer *w, int blk_row, int blk_col, int plane,
                           int block, TX_SIZE tx_size) {
@@ -1096,7 +1126,7 @@ void av1_write_coeffs_txb(const AV1_COMMON *const cm, MACROBLOCK *const x,
       rng -= v;
       EC_NORMALIZE_LOCAL(enc, low, rng, cnt);
       if (LIKELY(allow_update_cdf)) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
         update_cdf_eob_sse2(eob_cdf, 0, eob_nsyms);
 #else
         update_cdf(eob_cdf, 0, eob_nsyms);
@@ -1111,7 +1141,7 @@ void av1_write_coeffs_txb(const AV1_COMMON *const cm, MACROBLOCK *const x,
     aom_cdf_prob *const base_eob_cdf =
         ec_ctx->coeff_base_eob_cdf[txs_ctx][plane_type][0];
     EC_ENCODE_EOB_BASE_LOCAL(enc, low, rng, cnt, (int)symb, base_eob_cdf);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     const uint64_t *const k_mask = kCdf4Mask;
     const __m128i top_vec = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
     if (LIKELY(allow_update_cdf)) {
@@ -1128,7 +1158,7 @@ void av1_write_coeffs_txb(const AV1_COMMON *const cm, MACROBLOCK *const x,
         const uint32_t k = (uint32_t)AOMMIN(base_range - idx, BR_CDF_SIZE - 1);
         EC_ENCODE_CDF4_LOCAL(enc, low, rng, cnt, k, cdf);
         if (LIKELY(allow_update_cdf)) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
           update_cdf_4_mask(cdf, k, k_mask, top_vec);
 #else
           update_cdf(cdf, (int8_t)k, BR_CDF_SIZE);
@@ -1154,7 +1184,7 @@ void av1_write_coeffs_txb(const AV1_COMMON *const cm, MACROBLOCK *const x,
   const int eob_pt = av1_get_eob_pos_token(eob, &eob_extra);
   EC_ENCODE_CDF_LOCAL(enc, low, rng, cnt, eob_pt - 1, eob_cdf, eob_nsyms);
   if (LIKELY(allow_update_cdf)) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_eob_sse2(eob_cdf, (int8_t)(eob_pt - 1), eob_nsyms);
 #else
     update_cdf(eob_cdf, (int8_t)(eob_pt - 1), eob_nsyms);
@@ -1370,7 +1400,7 @@ static void update_tx_type_count(const AV1_COMP *cpi, const AV1_COMMON *cm,
           av1_get_ext_tx_set_type(tx_size, is_inter, reduced_tx_set_used);
       if (is_inter) {
         if (allow_update_cdf) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
           update_cdf_ext_tx_inter_sse2(
               fc->inter_ext_tx_cdf[eset][txsize_sqr_map[tx_size]],
               av1_ext_tx_ind[tx_set_type][tx_type],
@@ -1397,7 +1427,7 @@ static void update_tx_type_count(const AV1_COMP *cpi, const AV1_COMMON *cm,
                               [av1_ext_tx_ind[tx_set_type][tx_type]];
 #endif  // CONFIG_ENTROPY_STATS
         if (allow_update_cdf) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
           update_cdf_ext_tx_intra_sse2(
               fc->intra_ext_tx_cdf[eset][txsize_sqr_map[tx_size]][intra_dir],
               av1_ext_tx_ind[tx_set_type][tx_type],
@@ -1417,7 +1447,7 @@ static void update_tx_type_count(const AV1_COMP *cpi, const AV1_COMMON *cm,
 #if !CONFIG_ENTROPY_STATS
 static AOM_FORCE_INLINE void update_br_cdf_loop(aom_cdf_prob *br_cdf,
                                                 int base_range
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
                                                 ,
                                                 const uint64_t *mask_tab,
                                                 __m128i top_vec
@@ -1425,7 +1455,7 @@ static AOM_FORCE_INLINE void update_br_cdf_loop(aom_cdf_prob *br_cdf,
 ) {
   for (int idx = 0; idx < COEFF_BASE_RANGE; idx += BR_CDF_SIZE - 1) {
     const uint32_t k = (uint32_t)AOMMIN(base_range - idx, BR_CDF_SIZE - 1);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_4_mask(br_cdf, k, mask_tab, top_vec);
 #else
     update_cdf(br_cdf, (int8_t)k, BR_CDF_SIZE);
@@ -1439,17 +1469,15 @@ static uint32_t update_and_record_txb_context_multi(
     tran_low_t *TXB_RESTRICT tcoeff, int eob,
     const int16_t *TXB_RESTRICT const scan, uint32_t packed_tx);
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, aligned(64)))
-#endif
-static uint32_t update_and_record_txb_context_2d_small(
+// Keep 2D small-eob fast path out-of-line so the dispatcher stays compact.
+static AOM_NOINLINE uint32_t update_and_record_txb_context_2d_small(
     FRAME_CONTEXT *TXB_RESTRICT ec_ctx, const tran_low_t *TXB_RESTRICT qcoeff,
     tran_low_t *TXB_RESTRICT tcoeff, int eob,
     const int16_t *TXB_RESTRICT const scan, uint32_t packed_tx) {
   const PLANE_TYPE plane_type = (PLANE_TYPE)(packed_tx & 0xFu);
   const TX_SIZE tx_size = (TX_SIZE)((packed_tx >> 4) & 0xFFu);
   const TX_SIZE txsize_ctx = (TX_SIZE)((packed_tx >> 12) & 0xFFu);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
   const uint64_t *const k_mask = kCdf4Mask;
   const __m128i top_vec = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
 #endif
@@ -1457,15 +1485,15 @@ static uint32_t update_and_record_txb_context_2d_small(
     const int pos1 = scan[1];
     const tran_low_t v1 = qcoeff[pos1];
     const tran_low_t v0 = qcoeff[0];
-    if (UNLIKELY(((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-                 ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS))) {
+    if (((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+        ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS)) {
       return update_and_record_txb_context_multi(ec_ctx, qcoeff, tcoeff, eob,
                                                  scan, packed_tx);
     }
     const uint32_t level1 = (uint32_t)abs(v1);
     const uint32_t level0 = (uint32_t)abs(v0);
     const uint32_t symb1 = level1 - 1u;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_3_mask(ec_ctx->coeff_base_eob_cdf[txsize_ctx][plane_type][1],
                       symb1, k_mask, top_vec);
     update_cdf_4_mask(ec_ctx->coeff_base_cdf[txsize_ctx][plane_type][0], level0,
@@ -1477,7 +1505,7 @@ static uint32_t update_and_record_txb_context_2d_small(
                (int8_t)level0, 4);
 #endif
 #if ENCODETXB_FAST_PACK
-    uint16_t *TXB_RESTRICT const out = (uint16_t *)tcoeff;
+    txb_u16 *const out = (txb_u16 *)tcoeff;
     out[0] = (uint16_t)(symb1 | (1u << 2));
     out[1] = (uint16_t)level0;
     out[2] = 1u;
@@ -1496,9 +1524,9 @@ static uint32_t update_and_record_txb_context_2d_small(
     const tran_low_t v2 = qcoeff[pos2];
     const tran_low_t v1 = qcoeff[pos1];
     const tran_low_t v0 = qcoeff[0];
-    if (UNLIKELY(((uint32_t)(v2 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-                 ((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-                 ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS))) {
+    if (((uint32_t)(v2 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+        ((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+        ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS)) {
       return update_and_record_txb_context_multi(ec_ctx, qcoeff, tcoeff, eob,
                                                  scan, packed_tx);
     }
@@ -1515,7 +1543,7 @@ static uint32_t update_and_record_txb_context_2d_small(
     const uint32_t symb2 = level2 - 1u;
     aom_cdf_prob(*const base_cdfs)[CDF_SIZE(4)] =
         ec_ctx->coeff_base_cdf[txsize_ctx][plane_type];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_3_mask(ec_ctx->coeff_base_eob_cdf[txsize_ctx][plane_type][1],
                       symb2, k_mask, top_vec);
     update_cdf_4_mask(base_cdfs[ctx1], level1, k_mask, top_vec);
@@ -1527,7 +1555,7 @@ static uint32_t update_and_record_txb_context_2d_small(
     update_cdf(base_cdfs[0], (int8_t)level0, 4);
 #endif
 #if ENCODETXB_FAST_PACK
-    uint16_t *TXB_RESTRICT const out = (uint16_t *)tcoeff;
+    txb_u16 *const out = (txb_u16 *)tcoeff;
     const uint32_t nz1 = (v1 != 0);
     const uint32_t s2 = (uint32_t)v2 >> 31;
     out[0] = (uint16_t)(symb2 | (1u << 2));
@@ -1553,10 +1581,10 @@ static uint32_t update_and_record_txb_context_2d_small(
   const tran_low_t v2 = qcoeff[pos2];
   const tran_low_t v1 = qcoeff[pos1];
   const tran_low_t v0 = qcoeff[0];
-  if (UNLIKELY(((uint32_t)(v3 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-               ((uint32_t)(v2 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-               ((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
-               ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS))) {
+  if (((uint32_t)(v3 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+      ((uint32_t)(v2 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+      ((uint32_t)(v1 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS) |
+      ((uint32_t)(v0 + NUM_BASE_LEVELS) > 2u * NUM_BASE_LEVELS)) {
     return update_and_record_txb_context_multi(ec_ctx, qcoeff, tcoeff, eob,
                                                scan, packed_tx);
   }
@@ -1583,7 +1611,7 @@ static uint32_t update_and_record_txb_context_2d_small(
   const uint32_t symb3 = level3 - 1u;
   aom_cdf_prob(*const base_cdfs)[CDF_SIZE(4)] =
       ec_ctx->coeff_base_cdf[txsize_ctx][plane_type];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
   update_cdf_3_mask(ec_ctx->coeff_base_eob_cdf[txsize_ctx][plane_type][ctx3],
                     symb3, k_mask, top_vec);
   update_cdf_4_mask(base_cdfs[ctx2], level2, k_mask, top_vec);
@@ -1597,7 +1625,7 @@ static uint32_t update_and_record_txb_context_2d_small(
   update_cdf(base_cdfs[0], (int8_t)level0, 4);
 #endif
 #if ENCODETXB_FAST_PACK
-  uint16_t *TXB_RESTRICT const out = (uint16_t *)tcoeff;
+  txb_u16 *const out = (txb_u16 *)tcoeff;
   const uint32_t nz2 = (v2 != 0);
   const uint32_t nz1 = (v1 != 0);
   uint32_t sbits = ((uint32_t)v3 >> 31);
@@ -1620,11 +1648,9 @@ static uint32_t update_and_record_txb_context_2d_small(
 }
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, aligned(64)))
-#endif
 #if CONFIG_ENTROPY_STATS
-static int update_and_record_txb_context_multi(
+// Keep multi-coeff stats + context recording out of the eob <= 1 hot path.
+static AOM_NOINLINE int update_and_record_txb_context_multi(
     const AV1_COMP *cpi, ThreadData *td, FRAME_CONTEXT *ec_ctx,
     const tran_low_t *qcoeff, tran_low_t *tcoeff, int eob,
     const int16_t *const scan, uint32_t packed_tx, uint8_t allow_update_cdf) {
@@ -1636,10 +1662,19 @@ static int update_and_record_txb_context_multi(
   const int bhl = get_txb_bhl(tx_size);
   const int width = get_txb_wide(tx_size);
   const int height = get_txb_high(tx_size);
+  int init_width = width;
+#if !HAVE_NEON
+  if (tx_class == TX_CLASS_2D) {
+    if (eob <= 10)
+      init_width = 4;
+    else if (eob <= 36 && bhl >= 3)
+      init_width = AOMMIN(width, 8);
+  }
+#endif
   uint8_t levels_buf[TX_PAD_2D];
   uint8_t *const levels = set_levels(levels_buf, height);
   DECLARE_ALIGNED(16, int8_t, coeff_contexts[1024]);
-  av1_txb_init_levels(qcoeff, width, height, levels);
+  av1_txb_init_levels(qcoeff, init_width, height, levels);
   av1_get_nz_map_contexts(levels, scan, eob, tx_size, tx_class, coeff_contexts);
 
   const intptr_t stride = height + TX_PAD_HOR;
@@ -1759,16 +1794,16 @@ static int update_and_record_txb_context_multi(
 #if ENCODETXB_FAST_PACK
 static uint32_t finish_txb_tail(
     const tran_low_t *qcoeff, tran_low_t *tcoeff, const int16_t *scan,
-    const uint8_t *levels, const int8_t *coeff_contexts, uint16_t *hi_out,
+    const uint8_t *levels, const int8_t *coeff_contexts, txb_u16 *hi_out,
     const uint64_t *sign_chunks, const uint8_t *chunk_lens, uint64_t sign_acc,
     int eob, int n_chunks, uint32_t n_ac, uint32_t max_lvl, int cap_u16,
     int bhl, intptr_t stride, TX_CLASS tx_class, uint32_t abs_sum) {
-  uint16_t *const cap_end = (uint16_t *)tcoeff + cap_u16;
+  txb_u16 *const cap_end = (txb_u16 *)tcoeff + cap_u16;
   uint32_t total_ac = n_ac;
   for (int chk = 0; chk < n_chunks; ++chk) total_ac += chunk_lens[chk];
   if (max_lvl <= (uint32_t)(COEFF_BASE_RANGE + NUM_BASE_LEVELS)) {
     const int sign_u16 = (int)((total_ac + 15u) >> 4);
-    if (hi_out + 1 + sign_u16 <= cap_end) {
+    if (cap_end - hi_out >= 1 + sign_u16) {
       *hi_out++ = (uint16_t)total_ac;
       uint32_t bitbuf = 0;
       uint32_t nbits = 0;
@@ -1797,7 +1832,7 @@ static uint32_t finish_txb_tail(
     }
   } else if (max_lvl <= 32767u) {
     const int has_dc = (qcoeff[0] != 0) ? 1 : 0;
-    if (hi_out + has_dc + 1 + (int)total_ac <= cap_end) {
+    if (cap_end - hi_out >= has_dc + 1 + (ptrdiff_t)total_ac) {
       if (has_dc) {
         const uint32_t lvl0 = (uint32_t)abs(qcoeff[0]);
         *hi_out++ = (uint16_t)((lvl0 > 14u) ? (lvl0 - 14u) : 0u);
@@ -1831,10 +1866,8 @@ static uint32_t finish_txb_tail(
 }
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline, aligned(64)))
-#endif
-static uint32_t update_and_record_txb_context_multi(
+// Keep multi-coeff context updating out of the eob <= 4 hot paths.
+static AOM_NOINLINE uint32_t update_and_record_txb_context_multi(
     FRAME_CONTEXT *TXB_RESTRICT ec_ctx, const tran_low_t *TXB_RESTRICT qcoeff,
     tran_low_t *TXB_RESTRICT tcoeff, int eob,
     const int16_t *TXB_RESTRICT const scan, uint32_t packed_tx) {
@@ -1846,14 +1879,14 @@ static uint32_t update_and_record_txb_context_multi(
   const int width = get_txb_wide(tx_size);
   const int height = get_txb_high(tx_size);
   int init_width = width;
-  if (LIKELY(tx_class == TX_CLASS_2D)) {
+#if !HAVE_NEON
+  if (tx_class == TX_CLASS_2D) {
     if (eob <= 10)
       init_width = 4;
-    else if (eob <= 36 && height >= 8 && width > 8)
-      init_width = 8;
-    else if (eob <= 136 && height >= 16 && width > 16)
-      init_width = 16;
+    else if (eob <= 36 && bhl >= 3)
+      init_width = AOMMIN(width, 8);
   }
+#endif
   uint8_t levels_buf[TX_PAD_2D];
   uint8_t *const levels = set_levels(levels_buf, height);
   DECLARE_ALIGNED(16, int8_t, coeff_contexts[1024]);
@@ -1864,15 +1897,15 @@ static uint32_t update_and_record_txb_context_multi(
       ec_ctx->coeff_base_cdf[txsize_ctx][plane_type];
   aom_cdf_prob(*TXB_RESTRICT const br_cdfs)[CDF_SIZE(BR_CDF_SIZE)] =
       ec_ctx->coeff_br_cdf[AOMMIN(txsize_ctx, TX_32X32)][plane_type];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
   const uint64_t *const k_mask = kCdf4Mask;
   const __m128i top_vec = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
 #endif
   const intptr_t stride = height + TX_PAD_HOR;
   uint32_t abs_sum;
 #if ENCODETXB_FAST_PACK
-  uint16_t *TXB_RESTRICT out = (uint16_t *)tcoeff;
-  uint16_t *hi_out = out + eob;
+  txb_u16 *out = (txb_u16 *)tcoeff;
+  txb_u16 *hi_out = out + eob;
   uint64_t sign_chunks[17];
   uint8_t chunk_lens[17];
   int n_chunks = 0;
@@ -1889,7 +1922,7 @@ static uint32_t update_and_record_txb_context_multi(
     const uint32_t symb = AOMMIN(level, 3u) - 1u;
     abs_sum = level;
     assert(coeff_ctx < 4);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_3_mask(
         ec_ctx->coeff_base_eob_cdf[txsize_ctx][plane_type][coeff_ctx], symb,
         k_mask, top_vec);
@@ -1903,7 +1936,7 @@ static uint32_t update_and_record_txb_context_multi(
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
       const int br_ctx = get_br_ctx_eob(pos, bhl, tx_class);
       aom_cdf_prob *const br_cdf = br_cdfs[br_ctx];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(br_cdf, (int)level - 1 - NUM_BASE_LEVELS, k_mask,
                          top_vec);
 #else
@@ -1918,7 +1951,7 @@ static uint32_t update_and_record_txb_context_multi(
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
       const int br_ctx = get_br_ctx_eob(pos, bhl, tx_class);
       aom_cdf_prob *const br_cdf = br_cdfs[br_ctx];
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(br_cdf, (int)level - 1 - NUM_BASE_LEVELS, k_mask,
                          top_vec);
 #else
@@ -1939,7 +1972,7 @@ static uint32_t update_and_record_txb_context_multi(
       const uint32_t level = (uint32_t)abs(v);
       const uint32_t symb = AOMMIN(level, 3u);
       abs_sum += level;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_cdf_4_mask(base_cdfs[coeff_ctx], symb, k_mask, top_vec);
 #else
       update_cdf(base_cdfs[coeff_ctx], (int8_t)symb, 4);
@@ -1951,7 +1984,7 @@ static uint32_t update_and_record_txb_context_multi(
       if (UNLIKELY(level > NUM_BASE_LEVELS)) {
         const int br_ctx =
             get_br_ctx_simple_stride(levels, pos, bhl, stride, tx_class);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
         update_br_cdf_loop(br_cdfs[br_ctx], (int)level - 1 - NUM_BASE_LEVELS,
                            k_mask, top_vec);
 #else
@@ -1977,7 +2010,7 @@ static uint32_t update_and_record_txb_context_multi(
     const uint32_t level = (uint32_t)abs(v);
     const uint32_t symb = AOMMIN(level, 3u);
     abs_sum += level;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_4_mask(base_cdfs[coeff_ctx], symb, k_mask, top_vec);
 #else
     update_cdf(base_cdfs[coeff_ctx], (int8_t)symb, 4);
@@ -1986,7 +2019,7 @@ static uint32_t update_and_record_txb_context_multi(
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
       const int br_ctx =
           get_br_ctx_simple_stride(levels, pos, bhl, stride, tx_class);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(br_cdfs[br_ctx], (int)level - 1 - NUM_BASE_LEVELS,
                          k_mask, top_vec);
 #else
@@ -2003,7 +2036,7 @@ static uint32_t update_and_record_txb_context_multi(
     const uint32_t level = (uint32_t)abs(v);
     const uint32_t symb = AOMMIN(level, 3u);
     abs_sum += level;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     update_cdf_4_mask(base_cdfs[coeff_ctx], symb, k_mask, top_vec);
 #else
     update_cdf(base_cdfs[coeff_ctx], (int8_t)symb, 4);
@@ -2012,7 +2045,7 @@ static uint32_t update_and_record_txb_context_multi(
     const uint32_t base_tok = symb | (coeff_ctx << 2);
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
       const int br_ctx = get_br_ctx_stride(levels, 0, bhl, stride, tx_class);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(br_cdfs[br_ctx], (int)level - 1 - NUM_BASE_LEVELS,
                          k_mask, top_vec);
 #else
@@ -2026,7 +2059,7 @@ static uint32_t update_and_record_txb_context_multi(
     uint32_t tok = level | ((uint32_t)(v < 0) << 20) | (coeff_ctx << 21);
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
       const int br_ctx = get_br_ctx_stride(levels, 0, bhl, stride, tx_class);
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(br_cdfs[br_ctx], (int)level - 1 - NUM_BASE_LEVELS,
                          k_mask, top_vec);
 #else
@@ -2042,7 +2075,8 @@ static uint32_t update_and_record_txb_context_multi(
   if (LIKELY(max_lvl <= (uint32_t)(COEFF_BASE_RANGE + NUM_BASE_LEVELS) &&
              n_chunks == 0)) {
     const int sign_u16 = (int)((n_ac + 15u) >> 4);
-    if (LIKELY(hi_out + 1 + sign_u16 <= (uint16_t *)tcoeff + cap_u16)) {
+    const txb_u16 *const cap_end = (const txb_u16 *)tcoeff + cap_u16;
+    if (LIKELY(cap_end - hi_out >= 1 + sign_u16)) {
       *hi_out++ = (uint16_t)n_ac;
       *hi_out++ = (uint16_t)sign_acc;
       for (uint32_t rem = n_ac; UNLIKELY(rem > 16u);) {
@@ -2062,10 +2096,8 @@ static uint32_t update_and_record_txb_context_multi(
 }
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static void update_and_record_txb_context_output(
+// Keep txb context recording out-of-line from av1_update_intra_mb_txb_context.
+static AOM_NOINLINE void update_and_record_txb_context_output(
     int plane, int block, int blk_row, int blk_col, BLOCK_SIZE plane_bsize,
     TX_SIZE tx_size, struct tokenize_b_args *const args) {
   const AV1_COMP *cpi = args->cpi;
@@ -2201,7 +2233,7 @@ static void update_and_record_txb_context_output(
     }
 #else
     const uint32_t symb = AOMMIN((uint32_t)level, 3u) - 1u;
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
     const uint64_t *const k_mask = kCdf4Mask;
     const __m128i top_vec = _mm_set1_epi16((int16_t)CDF_PROB_TOP);
     update_cdf_3_mask(ec_ctx->coeff_base_eob_cdf[txsize_ctx][plane_type][0],
@@ -2211,7 +2243,7 @@ static void update_and_record_txb_context_output(
                (int8_t)symb, 3);
 #endif
     if (UNLIKELY(level > NUM_BASE_LEVELS)) {
-#if HAVE_SSE2 && defined(__SSE2__)
+#if ENCODETXB_USE_SSE2
       update_br_cdf_loop(
           ec_ctx->coeff_br_cdf[AOMMIN(txsize_ctx, TX_32X32)][plane_type][0],
           level - 1 - NUM_BASE_LEVELS, k_mask, top_vec);
@@ -2222,7 +2254,7 @@ static void update_and_record_txb_context_output(
 #endif
     }
 #endif
-    if (UNLIKELY(cpi->mt_info.pack_bs_mt_enabled)) td->abs_sum_level += level;
+    if (cpi->mt_info.pack_bs_mt_enabled) td->abs_sum_level += level;
   } else {
     tran_low_t *const tcoeff =
         cb_coef_buff->tcoeff[plane] + cb_offset + block_offset;
@@ -2252,27 +2284,31 @@ static void update_and_record_txb_context_output(
     const int abs_sum = (int)ret;
 #endif
 #endif
-    if (UNLIKELY(cpi->mt_info.pack_bs_mt_enabled)) td->abs_sum_level += abs_sum;
+    if (cpi->mt_info.pack_bs_mt_enabled) td->abs_sum_level += abs_sum;
   }
 }
 
 #if !CONFIG_ENTROPY_STATS
-static uint32_t record_txb_context_multi(const tran_low_t *qcoeff,
-                                         tran_low_t *tcoeff, int eob,
-                                         const int16_t *const scan,
-                                         uint32_t packed_tx) {
+// Keep cold non-CDF multi-coeff recording out of record_txb_context_output.
+static AOM_NOINLINE uint32_t record_txb_context_multi(const tran_low_t *qcoeff,
+                                                      tran_low_t *tcoeff,
+                                                      int eob,
+                                                      const int16_t *const scan,
+                                                      uint32_t packed_tx) {
   const TX_SIZE tx_size = (TX_SIZE)(packed_tx & 0xFFu);
   const TX_CLASS tx_class = (TX_CLASS)(packed_tx >> 8);
   const int bhl = get_txb_bhl(tx_size);
   const int width = get_txb_wide(tx_size);
   const int height = get_txb_high(tx_size);
   int init_width = width;
+#if !HAVE_NEON
   if (tx_class == TX_CLASS_2D) {
     if (eob <= 10)
       init_width = 4;
-    else if (eob <= 36 && height >= 8 && width > 8)
-      init_width = 8;
+    else if (eob <= 36 && bhl >= 3)
+      init_width = AOMMIN(width, 8);
   }
+#endif
   const intptr_t stride = height + TX_PAD_HOR;
   uint8_t levels_buf[TX_PAD_2D];
   uint8_t *const levels = set_levels(levels_buf, height);
@@ -2298,10 +2334,10 @@ static uint32_t record_txb_context_multi(const tran_low_t *qcoeff,
 }
 #endif
 
-static void record_txb_context_output(int plane, int block, int blk_row,
-                                      int blk_col, BLOCK_SIZE plane_bsize,
-                                      TX_SIZE tx_size,
-                                      struct tokenize_b_args *const args) {
+// Keep cold non-CDF-updating output path out of the hot loop.
+static AOM_NOINLINE void record_txb_context_output(
+    int plane, int block, int blk_row, int blk_col, BLOCK_SIZE plane_bsize,
+    TX_SIZE tx_size, struct tokenize_b_args *const args) {
   const AV1_COMP *cpi = args->cpi;
   const AV1_COMMON *cm = &cpi->common;
   ThreadData *const td = args->td;
@@ -2400,6 +2436,7 @@ static void record_txb_context_output(int plane, int block, int blk_row,
   DECLARE_ALIGNED(16, int8_t, coeff_contexts[1024]);
 
   if (eob == 1) {
+    coeff_contexts[0] = 0;
     tcoeff[0] = qcoeff[0];
   } else {
     av1_txb_init_levels(qcoeff, width, height, levels);
@@ -2445,7 +2482,9 @@ static void record_txb_context_output(int plane, int block, int blk_row,
     }
     if (level > NUM_BASE_LEVELS) {
       const int base_range = level - 1 - NUM_BASE_LEVELS;
-      const int br_ctx = get_br_ctx(levels, pos, bhl, tx_class);
+      const int br_ctx = (c == eob - 1) ? get_br_ctx_eob(pos, bhl, tx_class)
+                                        : get_br_ctx_stride(levels, pos, bhl,
+                                                            stride, tx_class);
       for (int idx = 0; idx < COEFF_BASE_RANGE; idx += BR_CDF_SIZE - 1) {
         const int k = AOMMIN(base_range - idx, BR_CDF_SIZE - 1);
         for (int lps = 0; lps < BR_CDF_SIZE - 1; lps++) {

@@ -10,11 +10,21 @@
  */
 
 #include "av1/encoder/txb_rdopt.h"
+
+#include "config/aom_config.h"
+
 #include "av1/encoder/txb_rdopt_utils.h"
 #include "av1/encoder/rdopt_utils.h"
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/mem.h"
 #include "av1/common/idct.h"
+
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#define TXB_RESTRICT __restrict
+#else
+#define TXB_RESTRICT
+#endif
 
 static AOM_FORCE_INLINE int get_br_cost_fast(tran_low_t level,
                                              const int *coeff_lps) {
@@ -49,7 +59,7 @@ static AOM_FORCE_INLINE tran_low_t update_coeff_last(
   const int *const base_eob = txb_costs->base_eob_cost[coeff_ctx];
   const tran_low_t abs_qc_low = abs_qc - 1;
   int rate, rate_low;
-  if (LIKELY(abs_qc == 2)) {
+  if (abs_qc == 2) {
     rate = base_eob[1] + av1_cost_literal(1);
     rate_low = base_eob[0] + av1_cost_literal(1);
   } else {
@@ -67,7 +77,7 @@ static AOM_FORCE_INLINE tran_low_t update_coeff_last(
     }
   }
   int dqv = dequant[1];
-  if (LIKELY(iqmatrix != NULL)) {
+  if (iqmatrix != NULL) {
     dqv = ((iqmatrix[ci] * dqv) + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
   }
   tran_low_t qc_low, dqc_low;
@@ -77,7 +87,7 @@ static AOM_FORCE_INLINE tran_low_t update_coeff_last(
   const int64_t rd_low_rate = RDCOST(rdmult, rate_low, 0);
   int64_t dist_diff_0, dist_diff_low_0;
   int64_t scaled_qm = 0;
-  if (LIKELY(qmatrix != NULL)) {
+  if (qmatrix != NULL) {
     scaled_qm = (int64_t)qmatrix[ci] << shift;
     dist_diff_0 = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm);
     dist_diff_low_0 = get_coeff_dist_scaled_qm(tqc, dqc_low, scaled_qm);
@@ -104,7 +114,7 @@ static AOM_FORCE_INLINE tran_low_t update_coeff_last(
     chosen_dist = dist_diff_0;
   }
   if (need_accu_dist) {
-    if (LIKELY(qmatrix != NULL)) {
+    if (qmatrix != NULL) {
       chosen_dist -= get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
     }
     *accu_dist += chosen_dist;
@@ -148,7 +158,7 @@ typedef struct {
   int min_eob_cutoff;
 } TxbOptCtx;
 
-static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *__restrict ctx) {
+static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *TXB_RESTRICT ctx) {
   tran_low_t *const qcoeff = ctx->qcoeff;
   const tran_low_t qc = qcoeff[0];
   const TX_CLASS tx_class = (TX_CLASS)ctx->tx_class;
@@ -194,7 +204,7 @@ static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *__restrict ctx) {
     const int64_t rd_low_rate = RDCOST(rdmult, rate_low, 0);
     const qm_val_t *const qmatrix = ctx->qmatrix;
     int64_t dist_diff_0, dist_diff_low_0;
-    if (LIKELY(qmatrix != NULL)) {
+    if (qmatrix != NULL) {
       const int64_t scaled_qm = (int64_t)qmatrix[0] << shift;
       dist_diff_0 = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm);
       dist_diff_low_0 = (abs_qc == 1)
@@ -227,15 +237,14 @@ static AOM_FORCE_INLINE void update_coeff_dc(TxbOptCtx *__restrict ctx) {
 // get_nz_mag_stride() neighborhood contains position c (called after
 // levels[c] changes). (dc, dr) are offsets in (col, row) = (ci >> bhl,
 // ci & (height - 1)) units, matching get_nz_mag_stride().
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int patch_ctx_neighbors(int c, const TxbOptCtx *__restrict ctx,
-                               int ret_rate) {
+// Keep rare neighbor context patching out-of-line from hot RD loops.
+static AOM_NOINLINE int patch_ctx_neighbors(int c,
+                                            const TxbOptCtx *TXB_RESTRICT ctx,
+                                            int ret_rate) {
   const int bhl = ctx->bhl;
   const unsigned int col = (unsigned int)c >> bhl;
   const uint8_t *const lv_c = ctx->levels + c + (col << TX_PAD_HOR_LOG2);
-  int8_t *__restrict cc = ctx->cc;
+  int8_t *TXB_RESTRICT cc = ctx->cc;
   const intptr_t stride = ctx->stride;
   const TX_CLASS tx_class = (TX_CLASS)ctx->tx_class;
   const int step = 1 << bhl;
@@ -332,15 +341,13 @@ static AOM_FORCE_INLINE int eval_better_qm_exact(tran_low_t tqc, tran_low_t dqc,
   return dist_diff * (1 << RDDIV_BITS) > rd_thresh;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint64_t finish_try_lower(intptr_t ci, unsigned int abs_qc, int rate,
-                                 int rate_low, tran_low_t dqc_low,
-                                 const TxbOptCtx *__restrict ctx) {
+// Keep rare high-level or QM fallback lowering out of hot coefficient loops.
+static AOM_NOINLINE uint64_t
+finish_try_lower(intptr_t ci, unsigned int abs_qc, int rate, int rate_low,
+                 tran_low_t dqc_low, const TxbOptCtx *TXB_RESTRICT ctx) {
   const tran_low_t tqc = ctx->tcoeff[ci];
   const tran_low_t dqc = ctx->dqcoeff[ci];
-  const int sign_mask = tqc >> 31;
+  const int sign_mask = AOMSIGN(tqc);
   if (UNLIKELY(abs_qc >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE)) {
     const tran_low_t full_abs = (tran_low_t)abs_qc;
     const int br_ctx = get_br_ctx_simple_fast(
@@ -426,12 +433,10 @@ static uint64_t finish_try_lower(intptr_t ci, unsigned int abs_qc, int rate,
   return (uint64_t)(uint32_t)rate | ((uint64_t)abs_qc << 32);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static uint64_t update_coeff_simple_gt1_try_lower(
+// Keep > 2 AC level-lowering check out of the main simple scan loop.
+static AOM_NOINLINE uint64_t update_coeff_simple_gt1_try_lower(
     intptr_t ci, unsigned int abs_qc, const int *bc4,
-    const TxbOptCtx *__restrict ctx) {
+    const TxbOptCtx *TXB_RESTRICT ctx) {
   if (UNLIKELY(abs_qc >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE)) {
     return finish_try_lower(ci, abs_qc, bc4[3], 0, 0, ctx);
   }
@@ -439,11 +444,10 @@ static uint64_t update_coeff_simple_gt1_try_lower(
       ctx->levels, ci, ctx->bhl, ctx->stride, (TX_CLASS)ctx->tx_class);
   const int *const lps_flat = ctx->txb_costs->lps_cost[br_ctx];
   const int base_rate = bc4[3];
-  int rate_m1 =
-      base_rate + lps_flat[((int)abs_qc - (2 + NUM_BASE_LEVELS)) & 15];
   const int rate = base_rate + lps_flat[abs_qc - (1 + NUM_BASE_LEVELS)];
-  int c2 = bc4[2];
-  const int rate_low = (abs_qc == 3) ? c2 : rate_m1;
+  const int rate_low =
+      (abs_qc == 3) ? bc4[2]
+                    : (base_rate + lps_flat[abs_qc - (2 + NUM_BASE_LEVELS)]);
 
   const tran_low_t tqc = ctx->tcoeff[ci];
   const tran_low_t dqc = ctx->dqcoeff[ci];
@@ -453,7 +457,7 @@ static uint64_t update_coeff_simple_gt1_try_lower(
     dqv = ((iqmatrix[ci] * dqv) + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
   }
   const int shift = ctx->shift;
-  const int sign_mask = tqc >> 31;
+  const int sign_mask = AOMSIGN(tqc);
   const tran_low_t abs_dqc_low =
       (tran_low_t)(((int)(abs_qc - 1) * dqv) >> shift);
   const tran_low_t dqc_low = (abs_dqc_low ^ sign_mask) - sign_mask;
@@ -477,7 +481,7 @@ static uint64_t update_coeff_simple_gt1_try_lower(
 }
 
 static AOM_FORCE_INLINE void update_coeff_simple_eq2_qm_acc(
-    intptr_t ci, const int *bc4, const TxbOptCtx *__restrict ctx,
+    intptr_t ci, const int *bc4, const TxbOptCtx *TXB_RESTRICT ctx,
     int *local_rate, unsigned int *simple_cul) {
   const tran_low_t tqc = ctx->tcoeff[ci];
   const tran_low_t dqc = ctx->dqcoeff[ci];
@@ -486,7 +490,7 @@ static AOM_FORCE_INLINE void update_coeff_simple_eq2_qm_acc(
   const int shift = ctx->shift;
   const int64_t scaled_qm = (int64_t)ctx->qmatrix[ci] << shift;
   const int64_t sq_qm = scaled_qm * scaled_qm;
-  const int sign_mask = tqc >> 31;
+  const int sign_mask = AOMSIGN(tqc);
   const tran_low_t dqc_low =
       ((raw_dqv >> (AOM_QM_BITS + shift)) ^ sign_mask) - sign_mask;
   const int64_t sum_term = (int64_t)tqc * 2 - (int64_t)dqc - (int64_t)dqc_low;
@@ -508,15 +512,15 @@ static AOM_FORCE_INLINE void update_coeff_simple_eq2_qm_acc(
 }
 
 static AOM_FORCE_INLINE uint64_t update_coeff_simple_eq2_noqm(
-    intptr_t ci, const int *bc4, const TxbOptCtx *__restrict ctx) {
+    intptr_t ci, const int *bc4, const TxbOptCtx *TXB_RESTRICT ctx) {
   const tran_low_t tqc = ctx->tcoeff[ci];
   const tran_low_t dqc = ctx->dqcoeff[ci];
   int dqv = ctx->dequant_ac;
   const int shift = ctx->shift;
-  const int sign_mask = tqc >> 31;
+  const int sign_mask = AOMSIGN(tqc);
   const int rate = bc4[2];
   const int rate_low = bc4[1];
-  if (UNLIKELY(((uintptr_t)ctx->iqmatrix | (uintptr_t)ctx->qmatrix) != 0)) {
+  if (((uintptr_t)ctx->iqmatrix | (uintptr_t)ctx->qmatrix) != 0) {
     if (ctx->iqmatrix != NULL) {
       dqv =
           ((ctx->iqmatrix[ci] * dqv) + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
@@ -535,13 +539,11 @@ static AOM_FORCE_INLINE uint64_t update_coeff_simple_eq2_noqm(
   return (uint64_t)(uint32_t)rate | (2ULL << 32);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int update_coeff_simple_nz(intptr_t ci, tran_low_t qc,
-                                  intptr_t coeff_ctx,
-                                  const TxbOptCtx *__restrict ctx) {
-  const LV_MAP_COEFF_COST *__restrict txb_costs = ctx->txb_costs;
+// Keep sharpness == 0 simple-coeff RD check out of the main loop.
+static AOM_NOINLINE int update_coeff_simple_nz(
+    intptr_t ci, tran_low_t qc, intptr_t coeff_ctx,
+    const TxbOptCtx *TXB_RESTRICT ctx) {
+  const LV_MAP_COEFF_COST *TXB_RESTRICT txb_costs = ctx->txb_costs;
   const int *const base_cost = txb_costs->base_cost[coeff_ctx];
   if ((unsigned int)(qc + 1) > 2) {
     const unsigned int abs_qc = (unsigned int)abs(qc);
@@ -557,7 +559,7 @@ static int update_coeff_simple_nz(intptr_t ci, tran_low_t qc,
   const int rate = base_cost[5];
   if (abs_dqc < abs_tqc) return rate;
 
-  const qm_val_t *__restrict qmatrix = ctx->qmatrix;
+  const qm_val_t *TXB_RESTRICT qmatrix = ctx->qmatrix;
   const int shift = ctx->shift;
   int64_t dist_diff_0;
   if (qmatrix == NULL) {
@@ -581,17 +583,16 @@ static int update_coeff_simple_nz(intptr_t ci, tran_low_t qc,
   return rate;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
-                                TX_CLASS tx_class, TxbOptCtx *__restrict ctx) {
-  const LV_MAP_COEFF_COST *__restrict txb_costs = ctx->txb_costs;
+// Keep > 1 AC EOB-phase RD check out of the main EOB scan loop.
+static AOM_NOINLINE int update_coeff_eob_gt1(int si, int ci, tran_low_t qc,
+                                             int coeff_ctx, TX_CLASS tx_class,
+                                             TxbOptCtx *TXB_RESTRICT ctx) {
+  const LV_MAP_COEFF_COST *TXB_RESTRICT txb_costs = ctx->txb_costs;
   const tran_low_t abs_qc = abs(qc);
   const tran_low_t abs_qc_low = abs_qc - 1;
   const int bhl = ctx->bhl;
   const intptr_t stride = ctx->stride;
-  uint8_t *__restrict levels = ctx->levels;
+  uint8_t *TXB_RESTRICT levels = ctx->levels;
   const int sign = (qc < 0) ? 1 : 0;
   const int sign_cost = UNLIKELY(ci == 0)
                             ? txb_costs->dc_sign_cost[ctx->dc_sign_ctx][sign]
@@ -601,7 +602,7 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
   const tran_low_t dqc = ctx->dqcoeff[ci];
   const int shift = ctx->shift;
   int rate, rate_low;
-  if (LIKELY(abs_qc == 2)) {
+  if (abs_qc == 2) {
     rate = base_cost[2] + sign_cost;
     rate_low = base_cost[1] + sign_cost;
   } else {
@@ -619,16 +620,16 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
     }
   }
   int dqv = UNLIKELY(ci == 0) ? ctx->dequant[0] : ctx->dequant_ac;
-  if (LIKELY(ctx->iqmatrix != NULL)) {
+  if (ctx->iqmatrix != NULL) {
     dqv = ((ctx->iqmatrix[ci] * dqv) + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS;
   }
   tran_low_t qc_low, dqc_low;
   get_qc_dqc_low(abs_qc, sign, dqv, shift, &qc_low, &dqc_low);
 
-  const qm_val_t *__restrict qmatrix = ctx->qmatrix;
+  const qm_val_t *TXB_RESTRICT qmatrix = ctx->qmatrix;
   int64_t dist, dist_low;
   int64_t scaled_qm = 0;
-  if (LIKELY(qmatrix != NULL)) {
+  if (qmatrix != NULL) {
     scaled_qm = (int64_t)qmatrix[ci] << shift;
     dist = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm);
     dist_low = get_coeff_dist_scaled_qm(tqc, dqc_low, scaled_qm);
@@ -643,10 +644,10 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
   const int min_eob_cutoff = ctx->min_eob_cutoff;
   const int sharpness = ctx->sharpness;
   const int new_eob = si + 1;
-  if (LIKELY(sharpness != 0) && new_eob < min_eob_cutoff) {
+  if (sharpness != 0 && new_eob < min_eob_cutoff) {
     ctx->nz_ci[ctx->nz_num++] = ci;
     const int full_rate = accu_rate + rate;
-    if (LIKELY(abs_qc > 2)) {
+    if (abs_qc > 2) {
       const int full_rate_low = accu_rate + rate_low;
       const int64_t rd_keep =
           RDCOST(rdmult, full_rate, 0) + dist * (1 << RDDIV_BITS);
@@ -664,7 +665,7 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
     return full_rate;
   }
 
-  if (LIKELY(qmatrix != NULL)) {
+  if (qmatrix != NULL) {
     const int64_t dist0 = get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
     dist -= dist0;
     dist_low -= dist0;
@@ -693,7 +694,7 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
     const int *const base_eob_cost =
         txb_costs->base_eob_cost[coeff_ctx_new_eob];
     int rate_coeff_eob, rate_coeff_eob_low;
-    if (LIKELY(abs_qc == 2)) {
+    if (abs_qc == 2) {
       rate_coeff_eob = new_eob_cost + base_eob_cost[1] + sign_cost;
       rate_coeff_eob_low = new_eob_cost + base_eob_cost[0] + sign_cost;
     } else {
@@ -725,9 +726,9 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
     }
 
     if (rd_new_eob < rd) {
-      tran_low_t *__restrict qcoeff = ctx->qcoeff;
-      tran_low_t *__restrict dqcoeff = ctx->dqcoeff;
-      const int *__restrict nz_ci = ctx->nz_ci;
+      tran_low_t *TXB_RESTRICT qcoeff = ctx->qcoeff;
+      tran_low_t *TXB_RESTRICT dqcoeff = ctx->dqcoeff;
+      const int *TXB_RESTRICT nz_ci = ctx->nz_ci;
       const int nz_num = ctx->nz_num;
       for (int ni = 0; ni < nz_num; ++ni) {
         int last_ci = nz_ci[ni];
@@ -760,12 +761,10 @@ static int update_coeff_eob_gt1(int si, int ci, tran_low_t qc, int coeff_ctx,
   return accu_rate;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
-                                TxbOptCtx *__restrict ctx) {
-  const LV_MAP_COEFF_COST *__restrict txb_costs = ctx->txb_costs;
+// Keep EOB truncation check for |qc| == 1 out of the main scan loop.
+static AOM_NOINLINE int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
+                                             TxbOptCtx *TXB_RESTRICT ctx) {
+  const LV_MAP_COEFF_COST *TXB_RESTRICT txb_costs = ctx->txb_costs;
   const int sign_cost =
       UNLIKELY(ci == 0)
           ? txb_costs->dc_sign_cost[ctx->dc_sign_ctx][ctx->qcoeff[0] < 0]
@@ -785,9 +784,9 @@ static int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
   const tran_low_t tqc = ctx->tcoeff[ci];
   const tran_low_t dqc = ctx->dqcoeff[ci];
   const int shift = ctx->shift;
-  const qm_val_t *__restrict qmatrix = ctx->qmatrix;
+  const qm_val_t *TXB_RESTRICT qmatrix = ctx->qmatrix;
   int64_t dist;
-  if (LIKELY(qmatrix != NULL)) {
+  if (qmatrix != NULL) {
     const int64_t scaled_qm = (int64_t)qmatrix[ci] << shift;
     const int64_t dist0 = get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
     dist = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) - dist0;
@@ -800,7 +799,7 @@ static int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
   int64_t rd = RDCOST(rdmult, accu_rate + rate, accu_dist + dist);
   int lower_level = 0;
 
-  if (UNLIKELY(ctx->sharpness == 0)) {
+  if (ctx->sharpness == 0) {
     const int rate_low = base_cost[0];
     const int64_t rd_low = RDCOST(rdmult, accu_rate + rate_low, accu_dist);
     if (rd_low < rd) {
@@ -812,11 +811,11 @@ static int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
   }
 
   const int64_t rd_new_eob = RDCOST(rdmult, rate_coeff_eob, dist_orig);
-  uint8_t *__restrict levels = ctx->levels;
+  uint8_t *TXB_RESTRICT levels = ctx->levels;
   if (rd_new_eob < rd) {
-    tran_low_t *__restrict qcoeff = ctx->qcoeff;
-    tran_low_t *__restrict dqcoeff = ctx->dqcoeff;
-    const int *__restrict nz_ci = ctx->nz_ci;
+    tran_low_t *TXB_RESTRICT qcoeff = ctx->qcoeff;
+    tran_low_t *TXB_RESTRICT dqcoeff = ctx->dqcoeff;
+    const int *TXB_RESTRICT nz_ci = ctx->nz_ci;
     const int nz_num = ctx->nz_num;
     for (int ni = 0; ni < nz_num; ++ni) {
       int last_ci = nz_ci[ni];
@@ -844,11 +843,10 @@ static int update_coeff_eob_eq1(int si, int ci, int coeff_ctx,
   return accu_rate;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int update_coeff_eob_nz(int si, int ci, tran_low_t qc, int coeff_ctx,
-                               TxbOptCtx *__restrict ctx) {
+// Keep EOB-phase coefficient update and neighbor patching out of the scan loop.
+static AOM_NOINLINE int update_coeff_eob_nz(int si, int ci, tran_low_t qc,
+                                            int coeff_ctx,
+                                            TxbOptCtx *TXB_RESTRICT ctx) {
   const int old_eob = ctx->eob;
   const int old_nz_num = ctx->nz_num;
   const int old_nz0 = ctx->nz_ci[0];
@@ -931,12 +929,19 @@ static AOM_FORCE_INLINE int64_t calc_coeff_dist0(intptr_t ci,
                                                  int shift) {
   const tran_low_t tqc = tcoeff[ci];
   const tran_low_t dqc = dqcoeff[ci];
-  if (LIKELY(qmatrix != NULL)) {
+  if (qmatrix != NULL) {
     const int64_t scaled_qm = (int64_t)qmatrix[ci] << shift;
     const int64_t dist0 = get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
     return get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) - dist0;
   }
   return ((int64_t)dqc * (dqc - (int64_t)tqc * 2)) * (1LL << (2 * shift));
+}
+
+static AOM_FORCE_INLINE int64_t rdcost_split(int64_t rm, int64_t r, int64_t d) {
+  return (r >> AV1_PROB_COST_SHIFT) * rm +
+         ROUND_POWER_OF_TWO((r & ((1 << AV1_PROB_COST_SHIFT) - 1)) * rm,
+                            AV1_PROB_COST_SHIFT) +
+         d * (1 << RDDIV_BITS);
 }
 
 // Lower-level contexts are read from cc[] (precomputed by
@@ -951,7 +956,7 @@ static AOM_FORCE_INLINE void update_coeff_eob_facade(
   int nz_num = ctx->nz_num;
   const int *local_base_cost4 = &txb_costs->base_cost[0][4];
   const tran_low_t *local_qcoeff = qcoeff;
-  if (LIKELY(sharpness != 0)) {
+  if (sharpness != 0) {
     const int min_s_phase1 = ctx->min_eob_cutoff - 1;
     const int16_t *scan_p = scan + s;
     const int16_t *const p1_end = scan + min_s_phase1;
@@ -987,14 +992,18 @@ static AOM_FORCE_INLINE void update_coeff_eob_facade(
           const int rate_keep =
               local_rate + local_base_cost4[((size_t)coeff_ctx << 3) + 1];
           const int64_t rdmult = ctx->rdmult;
+          const int64_t dr = (int64_t)rate_coeff_eob - rate_keep;
+          // Split dr before multiplying by rdmult to avoid signed int64
+          // overflow on 12-bit high-qindex blocks while remaining bit-exact.
           const int64_t approx_dr =
-              ((int64_t)(rate_coeff_eob - rate_keep) * rdmult) >>
-              AV1_PROB_COST_SHIFT;
+              (dr >> AV1_PROB_COST_SHIFT) * rdmult +
+              (((dr & ((1 << AV1_PROB_COST_SHIFT) - 1)) * rdmult) >>
+               AV1_PROB_COST_SHIFT);
           const int64_t d_eob = approx_dr - local_dist * (1 << RDDIV_BITS);
           if (LIKELY(d_eob >= 0) ||
               (UNLIKELY(d_eob == -1) &&
-               RDCOST(rdmult, rate_coeff_eob, 0) >=
-                   RDCOST(rdmult, rate_keep, local_dist))) {
+               rdcost_split(rdmult, rate_coeff_eob, 0) >=
+                   rdcost_split(rdmult, rate_keep, local_dist))) {
             if (nz_num < 2 && scan_p > p1_end) {
               local_dist += calc_coeff_dist0(ci, ctx->tcoeff, ctx->dqcoeff,
                                              ctx->qmatrix, ctx->shift);
@@ -1070,10 +1079,10 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
   const int16_t *scan_end = scan + 1;
   int local_rate = ctx->accu_rate;
   unsigned int simple_cul = 0;
-  if (LIKELY(sharpness != 0)) {
+  if (sharpness != 0) {
     const int *local_base_cost4 = &txb_costs->base_cost[0][4];
     const tran_low_t *local_qcoeff = qcoeff;
-    if (LIKELY(ctx->iqmatrix != NULL && ctx->qmatrix != NULL)) {
+    if (ctx->iqmatrix != NULL && ctx->qmatrix != NULL) {
       for (;;) {
         intptr_t ci;
         tran_low_t qc;
@@ -1089,7 +1098,7 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
         }
         const int *const bc4 = &local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
         const unsigned int abs_qc = (unsigned int)abs(qc);
-        if (LIKELY(abs_qc == 2)) {
+        if (abs_qc == 2) {
           update_coeff_simple_eq2_qm_acc(ci, bc4, ctx, &local_rate,
                                          &simple_cul);
         } else {
@@ -1117,7 +1126,7 @@ static AOM_FORCE_INLINE unsigned int update_coeff_simple_facade(
         const int *const bc4 = &local_base_cost4[(size_t)(uint8_t)cc[ci] << 3];
         const unsigned int abs_qc = (unsigned int)abs(qc);
         const uint64_t packed =
-            LIKELY(abs_qc == 2)
+            (abs_qc == 2)
                 ? update_coeff_simple_eq2_noqm(ci, bc4, ctx)
                 : update_coeff_simple_gt1_try_lower(ci, abs_qc, bc4, ctx);
         local_rate += (int)(uint32_t)packed;
@@ -1203,18 +1212,23 @@ static inline int64_t get_txb_rdmult_mbmi(
 
 static AOM_FORCE_INLINE int get_init_levels_width_2d(int width, int bhl,
                                                      int eob) {
+#if !HAVE_NEON
   if (eob <= 10) return 4;
   if (eob <= 36 && bhl >= 3) return AOMMIN(width, 8);
+#else
+  // encodetxb_neon.c scans all width columns regardless of eob.
+  (void)bhl;
+  (void)eob;
+#endif
   return width;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
-                           int block, TX_SIZE tx_size, TX_TYPE tx_type,
-                           const TXB_CTX *const txb_ctx, int *rate_cost,
-                           int sharpness) {
+// Keep eob > 1 optimization path separate from the eob == 1 fast path.
+AOM_NOINLINE int av1_optimize_txb_multi(const struct AV1_COMP *cpi,
+                                        MACROBLOCK *x, int plane, int block,
+                                        TX_SIZE tx_size, TX_TYPE tx_type,
+                                        const TXB_CTX *const txb_ctx,
+                                        int *rate_cost, int sharpness) {
   MACROBLOCKD *const xd = &x->e_mbd;
   const struct macroblock_plane *p = &x->plane[plane];
   int eob = p->eobs[block];
@@ -1233,7 +1247,7 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   const qm_val_t *qmatrix = NULL;
   if (LIKELY(tx_type < IDTX)) {
     iqmatrix = xd->plane[plane].seg_iqmatrix[seg_id][tx_size];
-    if (LIKELY(cpi->oxcf.tune_cfg.dist_metric == AOM_DIST_METRIC_QM_PSNR)) {
+    if (cpi->oxcf.tune_cfg.dist_metric == AOM_DIST_METRIC_QM_PSNR) {
       qmatrix = xd->plane[plane].seg_qmatrix[seg_id][tx_size];
     }
   }
@@ -1270,7 +1284,7 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   tran_low_t last_abs_qc = abs(qc);
   const int sign = qc < 0;
   const int min_eob_cutoff = is_noise_pattern ? 8 : 5;
-  const int need_accu_dist = (int)UNLIKELY(sharpness == 0);
+  const int need_accu_dist = (sharpness == 0);
   if (last_abs_qc >= 2) {
     last_abs_qc = update_coeff_last(&accu_rate, &accu_dist, si, ci, last_abs_qc,
                                     sign, tx_class, bhl, eob_shift, rdmult,
@@ -1286,9 +1300,9 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   }
   --si;
 
-  if (si <= 3 && LIKELY(sharpness != 0 && tx_class == TX_CLASS_2D)) {
+  if (si <= 3 && sharpness != 0 && tx_class == TX_CLASS_2D) {
     const tran_low_t qc_dc = qcoeff[0];
-    if (LIKELY((unsigned int)(qc_dc + 2) <= 4)) {
+    if ((unsigned int)(qc_dc + 2) <= 4) {
       unsigned int ac_cul = (unsigned int)last_abs_qc;
       if (si == 0) goto fast2d_done;
       const int ci1 = scan[1];
@@ -1369,7 +1383,8 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   if (UNLIKELY(si == 0 &&
                (qcoeff[0] == 0 ||
                 (sharpness != 0 && (unsigned int)(qcoeff[0] + 2) <= 4)))) {
-    av1_txb_init_levels(qcoeff, width, height, levels);
+    if (tx_class != TX_CLASS_2D)
+      av1_txb_init_levels(qcoeff, width, height, levels);
     const int coeff_ctx = get_lower_levels_ctx_dc(levels, stride, tx_class);
     const tran_low_t qc_dc = qcoeff[0];
     if (qc_dc == 0) {
@@ -1442,14 +1457,14 @@ int av1_optimize_txb_multi(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
         ctx_ptr->accu_rate +=
             dc_costs->base_cost[coeff_ctx][abs(qc_dc)] +
             dc_costs->dc_sign_cost[ctx_ptr->dc_sign_ctx][qc_dc < 0];
-      } else if (LIKELY(ctx_ptr->sharpness != 0)) {
+      } else if (ctx_ptr->sharpness != 0) {
         ctx_ptr->accu_rate = update_coeff_eob_gt1(
             0, 0, qc_dc, coeff_ctx, (TX_CLASS)ctx_ptr->tx_class, ctx_ptr);
       } else {
         ctx_ptr->accu_rate =
             update_coeff_eob_nz(0, 0, qc_dc, coeff_ctx, ctx_ptr);
       }
-      if (UNLIKELY(ctx_ptr->sharpness == 0) && ctx_ptr->nz_num <= max_nz_num) {
+      if (ctx_ptr->sharpness == 0 && ctx_ptr->nz_num <= max_nz_num) {
         const int skip_cost =
             ctx_ptr->txb_costs->txb_skip_cost[txb_ctx->txb_skip_ctx][1];
         update_skip(&ctx_ptr->accu_rate, ctx_ptr->accu_dist, &ctx_ptr->eob,
@@ -1527,7 +1542,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   if (abs_qc == 1) {
     accu_rate += txb_costs->base_eob_cost[0][0] +
                  txb_costs->dc_sign_cost[txb_ctx->dc_sign_ctx][sign];
-    if (UNLIKELY(sharpness == 0)) {
+    if (sharpness == 0) {
       const int64_t rdmult = get_txb_rdmult_mbmi(
           cpi, x, xd, mbmi, is_inter, plane, plane_type, sharpness, NULL);
       const tran_low_t tqc = p->coeff[block_offset];
@@ -1539,7 +1554,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
               ? xd->plane[plane].seg_qmatrix[mbmi->segment_id][tx_size]
               : NULL;
       int64_t accu_dist;
-      if (LIKELY(qmatrix != NULL)) {
+      if (qmatrix != NULL) {
         const int64_t scaled_qm = (int64_t)qmatrix[0] << shift;
         const int64_t dist0 = get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
         accu_dist = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) - dist0;
@@ -1579,7 +1594,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
     tran_low_t qc_low, dqc_low;
     get_qc_dqc_low(abs_qc, sign, dqv, shift, &qc_low, &dqc_low);
     int rate, rate_low;
-    if (LIKELY(abs_qc == 2)) {
+    if (abs_qc == 2) {
       rate = txb_costs->base_eob_cost[0][1] + dc_sign_cost;
       rate_low = txb_costs->base_eob_cost[0][0] + dc_sign_cost;
     } else {
@@ -1592,7 +1607,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
       }
     }
     int64_t dist_diff_0, dist_diff_low_0;
-    if (LIKELY(qmatrix != NULL)) {
+    if (qmatrix != NULL) {
       const int64_t scaled_qm = (int64_t)qmatrix[0] << shift;
       const int64_t dist0 = get_coeff_dist_scaled_qm(tqc, 0, scaled_qm);
       dist_diff_0 = get_coeff_dist_scaled_qm(tqc, dqc, scaled_qm) - dist0;
@@ -1617,7 +1632,7 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
       accu_rate += rate;
       accu_dist = dist_diff_0;
     }
-    if (UNLIKELY(sharpness == 0)) {
+    if (sharpness == 0) {
       if (RDCOST(rdmult, skip_cost, 0) <
           RDCOST(rdmult, accu_rate + non_skip_cost, accu_dist)) {
         qcoeff[0] = 0;
@@ -1641,10 +1656,8 @@ int av1_optimize_txb(const struct AV1_COMP *cpi, MACROBLOCK *x, int plane,
   return 1;
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int warehouse_efficients_txb_multi(
+// Keep eob > 2 multi-coeff costing out of av1_cost_coeffs_txb hot path.
+static AOM_NOINLINE int cost_coeffs_txb_multi(
     const tran_low_t *const qcoeff, const TX_SIZE tx_size,
     const TXB_CTX *const txb_ctx, const int eob,
     const LV_MAP_COEFF_COST *const coeff_costs, const TX_TYPE tx_type,
@@ -1877,7 +1890,7 @@ static int av1_cost_coeffs_txb_estimate(const MACROBLOCK *x, const int plane,
   return cost;
 }
 
-static AOM_FORCE_INLINE int warehouse_efficients_txb_laplacian(
+static AOM_FORCE_INLINE int cost_coeffs_txb_laplacian(
     const MACROBLOCK *x, const int plane, const int block,
     const TX_SIZE tx_size, const TXB_CTX *const txb_ctx, const int eob,
     const PLANE_TYPE plane_type, const LV_MAP_COEFF_COST *const coeff_costs,
@@ -1975,8 +1988,8 @@ int av1_cost_coeffs_txb(const MACROBLOCK *x, const int plane, const int block,
     return cost;
   }
 
-  return warehouse_efficients_txb_multi(qcoeff, tx_size, txb_ctx, eob,
-                                        coeff_costs, tx_type, tx_class, cost);
+  return cost_coeffs_txb_multi(qcoeff, tx_size, txb_ctx, eob, coeff_costs,
+                               tx_type, tx_class, cost);
 }
 
 int av1_cost_coeffs_txb_laplacian(const MACROBLOCK *x, const int plane,
@@ -2010,7 +2023,7 @@ int av1_cost_coeffs_txb_laplacian(const MACROBLOCK *x, const int plane,
   const MACROBLOCKD *const xd = &x->e_mbd;
   const TX_CLASS tx_class = tx_type_to_class[tx_type];
 
-  return warehouse_efficients_txb_laplacian(
-      x, plane, block, tx_size, txb_ctx, eob, plane_type, coeff_costs, xd,
-      tx_type, tx_class, reduced_tx_set_used);
+  return cost_coeffs_txb_laplacian(x, plane, block, tx_size, txb_ctx, eob,
+                                   plane_type, coeff_costs, xd, tx_type,
+                                   tx_class, reduced_tx_set_used);
 }
