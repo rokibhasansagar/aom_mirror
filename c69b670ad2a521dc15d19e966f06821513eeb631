@@ -18,6 +18,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "baeb3ac2_7eb467e1",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 26,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-23T17:00:48Z",
+      "side": 1,
+      "message": "Done. Removed #include \"av1/encoder/encodetxb.h\".",
+      "parentUuid": "a183d3b3_8360d859",
+      "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "69bf0f32_2ed61751",
@@ -31,6 +49,24 @@
       "writtenOn": "2026-11-23T16:31:44Z",
       "side": 1,
       "message": "A few small cleanups in `Pack32Levels` / `TxbInitLevels`:\n- **Line 107**: `TX_PAD_HOR` and `TX_PAD_BOTTOM` are compile-time constants, so prefer `static_assert(TX_PAD_HOR \u003d\u003d 4 \u0026\u0026 TX_PAD_BOTTOM \u003d\u003d 4, ...)`.\n- **Lines 125–128, 151–162, 185–208**: Extract a tiny `StoreRowWithPad(d, row, dst)` helper (`hn::StoreU(row, d, dst); memset(dst + hn::MaxLanes(d), 0, TX_PAD_HOR);`) to eliminate the 14 repeated `StoreU` + `memset` pairs (especially the 8-row block in `height \u003d\u003d 8`).\n- **Lines 53, 113–114**: `Pack32Levels` can reuse `int8x32_tag` instead of redefining `d8`, and `zero32`/`zero16` can be scoped down next to the trailing zero stores (`zero32` isn\u0027t used in `height \u003d\u003d 32`/`16` under AVX-512).",
+      "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "0c276450_3d206162",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 107,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-23T17:00:48Z",
+      "side": 1,
+      "message": "Done. Switched the TX_PAD_HOR/TX_PAD_BOTTOM check to static_assert, extracted StoreRowWithPad for the row stores + padding, reused int8x32_tag in Pack32Levels, and scoped zero32/zero16 down next to the trailing zero stores.",
+      "parentUuid": "69bf0f32_2ed61751",
       "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -52,6 +88,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "93962099_01acfeb7",
+        "filename": "av1/encoder/encodetxb_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 344,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-23T17:00:48Z",
+      "side": 1,
+      "message": "Done. Templated LoadLevels5x64\u003cint kHeight, TX_CLASS kTxClass\u003e for compile-time neighbor displacements (removing offsets from the helpers), simplified pos_to_offset[0] to Set1_64(16), hoisted the small-block av1_get_nz_map_contexts_sse2 fallback before the tx_class branch, added the tx_class \u003d\u003d TX_CLASS_VERT and width % kColsPerStep \u003d\u003d 0 asserts, and used reinterpret_cast\u003cintptr_t\u003e(coeff_contexts).",
+      "parentUuid": "3e5a12fc_9005660a",
+      "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "41224486_c6af0e5f",
@@ -65,6 +119,24 @@
       "writtenOn": "2026-11-23T16:31:44Z",
       "side": 1,
       "message": "On AVX2 (8 lanes) and AVX-512 (16 lanes), summing all four `int32_t` accumulators before widening fits for `N \u003c 8192`. However, this header also compiles cleanly for 128-bit targets (`HWY_SSE4` / `HWY_NEON`, 4 `int32_t` lanes), where adding `(sum0 + sum1) + (sum2 + sum3)` in 32-bit puts `N / 4` products per lane and overflows `int32_t` starting at `N \u003d 4160` (`1040 * 32767 * 64 \u003e INT32_MAX`, flipping the sign bit at `N \u003d 4160`..`8128`).\n\nMatching `av1_wedge_sign_from_residuals_sse2`, either widen `sum0 + sum1` and `sum2 + sum3` to `int64_t` before summing them on targets with `\u003c 8` `int32_t` lanes (zero extra instructions on AVX2/AVX-512 via `if constexpr (hn::MaxLanes(int32xN_tag) \u003e\u003d 8)`), or guard with a lane-aware `assert`.\n\nNit: lines 41 \u0026 113 could also mirror line 80 with `static_assert(64 % kStep \u003d\u003d 0, ...)`.",
+      "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "bc7f8ca4_eb372bf8",
+        "filename": "av1/encoder/wedge_utils_hwy.h",
+        "patchSetId": 11
+      },
+      "lineNbr": 99,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-23T17:00:48Z",
+      "side": 1,
+      "message": "Done! Added if constexpr (hn::MaxLanes(int32xN_tag) \u003e\u003d 8) to widen sum0 + sum1 and sum2 + sum3 to int64_t before adding them on 128-bit targets (verified under UBSan up to N \u003d 8128), and added static_assert(64 % kStep \u003d\u003d 0, ...) to WedgeSseFromResiduals and WedgeComputeDeltaSquares.",
+      "parentUuid": "41224486_c6af0e5f",
       "revId": "c69b670ad2a521dc15d19e966f06821513eeb631",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
