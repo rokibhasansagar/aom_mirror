@@ -6213,4 +6213,90 @@ TEST(EncodeAPI, ConfigSetAllKeyFramesAndLargerSize) {
     ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
   }
 }
+
+// Regression test for bug 494653438: exercise motion_mode_rd() with
+// do_tx_search == 0 and sharpness == 3 (realtime I422 profile 2 at cpu-used 6).
+// Realtime is required because only its speed features set
+// inter_mode_rd_model_estimation = 2, which skips the transform search for
+// blocks larger than 16x16. Without the fix, this test only fails under UBSan
+// (signed-integer-overflow) or MSan, since the overflow depends on a stale
+// INT64_MAX in the uninitialized rd_stats_y.
+TEST(EncodeAPI, RealtimeI422Sharpness3) {
+  constexpr int kWidth = 256;
+  constexpr int kHeight = 144;
+  constexpr int kFrames = 8;
+
+  aom_codec_iface_t *const iface = aom_codec_av1_cx();
+  aom_codec_enc_cfg_t cfg;
+  ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_REALTIME),
+            AOM_CODEC_OK);
+  cfg.g_profile = 2;
+  cfg.g_w = kWidth;
+  cfg.g_h = kHeight;
+  cfg.g_timebase.num = 1;
+  cfg.g_timebase.den = 30;
+  cfg.g_pass = AOM_RC_ONE_PASS;
+  cfg.rc_end_usage = AOM_VBR;
+
+  aom_codec_ctx_t enc_ctx;
+  ASSERT_EQ(aom_codec_enc_init(&enc_ctx, iface, &cfg, 0), AOM_CODEC_OK);
+  struct CodecDeleter {
+    void operator()(aom_codec_ctx_t *c) const { aom_codec_destroy(c); }
+  };
+  std::unique_ptr<aom_codec_ctx_t, CodecDeleter> enc(&enc_ctx);
+  ASSERT_EQ(aom_codec_control(enc.get(), AOME_SET_CPUUSED, 6), AOM_CODEC_OK);
+  ASSERT_EQ(aom_codec_control(enc.get(), AOME_SET_SHARPNESS, 3), AOM_CODEC_OK);
+
+  std::unique_ptr<aom_image_t, decltype(&aom_img_free)> img(
+      aom_img_alloc(nullptr, AOM_IMG_FMT_I422, kWidth, kHeight, 16),
+      &aom_img_free);
+  ASSERT_NE(img.get(), nullptr);
+
+  int encoded_frames = 0;
+  for (int f = 0; f < kFrames; ++f) {
+    // Alternating multi-scale moving patterns mix <=16x16 splits
+    // (do_tx_search == 1) with larger inter blocks (do_tx_search == 0).
+    for (int r = 0; r < kHeight; ++r) {
+      uint8_t *const row =
+          img->planes[AOM_PLANE_Y] + r * img->stride[AOM_PLANE_Y];
+      for (int c = 0; c < kWidth; ++c) {
+        const int x = c + f * 5;
+        const int y = r + f * 3;
+        if (((c / 64 + r / 64) & 1) == 0) {
+          row[c] = static_cast<uint8_t>(32 + ((x * 7 + y * 11) % 180));
+        } else {
+          row[c] = (((x >> 1) ^ (y >> 2)) & 1) ? 200 : 50;
+        }
+      }
+    }
+    const int uv_h = aom_img_plane_height(img.get(), AOM_PLANE_U);
+    const int uv_w = aom_img_plane_width(img.get(), AOM_PLANE_U);
+    for (int r = 0; r < uv_h; ++r) {
+      uint8_t *const u_row =
+          img->planes[AOM_PLANE_U] + r * img->stride[AOM_PLANE_U];
+      uint8_t *const v_row =
+          img->planes[AOM_PLANE_V] + r * img->stride[AOM_PLANE_V];
+      for (int c = 0; c < uv_w; ++c) {
+        u_row[c] = static_cast<uint8_t>(96 + ((c + r + f * 3) & 0x3f));
+        v_row[c] = static_cast<uint8_t>(160 - ((c * 2 + r + f * 5) & 0x3f));
+      }
+    }
+    ASSERT_EQ(aom_codec_encode(enc.get(), img.get(), f, 1, 0), AOM_CODEC_OK);
+    aom_codec_iter_t iter = nullptr;
+    while (const aom_codec_cx_pkt_t *pkt =
+               aom_codec_get_cx_data(enc.get(), &iter)) {
+      if (pkt->kind == AOM_CODEC_CX_FRAME_PKT) ++encoded_frames;
+    }
+  }
+  img.reset();
+  ASSERT_EQ(aom_codec_encode(enc.get(), nullptr, 0, 0, 0), AOM_CODEC_OK);
+  aom_codec_iter_t iter = nullptr;
+  while (const aom_codec_cx_pkt_t *pkt =
+             aom_codec_get_cx_data(enc.get(), &iter)) {
+    if (pkt->kind == AOM_CODEC_CX_FRAME_PKT) ++encoded_frames;
+  }
+  EXPECT_EQ(encoded_frames, kFrames);
+  ASSERT_EQ(aom_codec_destroy(enc.release()), AOM_CODEC_OK);
+}
+
 }  // namespace
