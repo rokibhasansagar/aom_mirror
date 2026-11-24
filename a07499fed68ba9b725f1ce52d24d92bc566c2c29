@@ -1,0 +1,123 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9eef8600_6e2472d5",
+        "filename": "av1/encoder/aq_cyclicrefresh.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 560,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "Two small items in this file:\n- Here `memset` clears `mi_rows * mi_cols` elements, whereas `encoder.c:1116` and `svc_layercontext.c:44` clear `map_size` elements; clearing `cr-\u003emap_size * sizeof(*cr-\u003emap)` here too avoids leaving stale non-zero entries in the buffer tail across internal resizes (`RESIZE_DYNAMIC` / `AOME_SET_SCALEMODE`).\n- Consider a small `assert_cyclic_refresh_map_valid(cr, mi_rows, mi_cols)` helper for the repeated `assert(cr-\u003emap !\u003d NULL)` + `assert(cr-\u003emap_size \u003e\u003d ...)` pair at lines 175, 205, 315, and 558.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "0668f2f9_90ef3795",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1105,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "This grow-or-clear block (`aom_free`, zeroing `map`/`map_size`, `CHECK_MEM_ERROR(cm, ..., aom_calloc(...))`, `else memset`) is duplicated for `lc-\u003emap` in `reset_layer_cyclic_refresh()` (`svc_layercontext.c:36`). Consider extracting a small shared helper (e.g. in `encoder_alloc.h` or `aq_cyclicrefresh.h`) and checking `map_size \u003c get_cyclic_refresh_map_size(cpi)` consistently in both places.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "527e16d1_4cb19920",
+        "filename": "av1/encoder/encoder.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1128,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "This loop duplicates the counter/map reset in `reset_layer_cyclic_refresh()` (`svc_layercontext.c:28`), and on an upscale with `CYCLIC_REFRESH_AQ` it `memset`s `lc-\u003emap` right before `av1_update_layer_context_change_config()` (line 1161) frees and reallocates it. Could we handle `size_changed` inside `svc_layercontext.c` (e.g. via `av1_update_layer_context_change_config()` or a small helper there) so `LAYER_CONTEXT` state stays encapsulated in one place?",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "4ef80a12_703eb009",
+        "filename": "av1/encoder/encoder_alloc.h",
+        "patchSetId": 8
+      },
+      "lineNbr": 108,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "Nit: since `size_in_mi()` is monotonic and `size_in_mi(0) \u003d\u003d 0`, you can take `AOMMAX` across `frm_dim_cfg-\u003ewidth`, `cpi-\u003edata_alloc_width`, and `frm_dim_cfg-\u003eforced_max_frame_width` in pixels first (and likewise for height) and call `size_in_mi()` once per dimension instead of four `if` branches.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "47eed4a5_5f35a36a",
+        "filename": "av1/encoder/svc_layercontext.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 18,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "Style nit: omit top-level `const` on pointer parameters in `swap_cyclic_refresh_map()` and `reset_layer_cyclic_refresh()` (`CYCLIC_REFRESH *cr`, `LAYER_CONTEXT *lc`, `AV1_COMP *cpi`), per `knowledge_base/rules/general/no-top-level-const-on-function-params.md`.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "b81158ea_5b976b07",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 8
+      },
+      "lineNbr": 5648,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "Optional: the ~25-line realtime CBR + cyclic-refresh encoder/image setup is repeated across all three tests, and `encode_superframe` is duplicated between the two SVC tests. Adding a default `aom_enc_frame_flags_t flags \u003d 0` parameter to `EncodeOne()` (line 104) and sharing a small setup/`EncodeSuperframe()` helper would trim ~80 lines of boilerplate.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ebb1aa17_e3df12f8",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 8
+      },
+      "lineNbr": 5890,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T19:39:34Z",
+      "side": 1,
+      "message": "With `av1/` reverted to `main`, this test currently passes because `AV1E_SET_AQ_MODE` is still `3` during `aom_codec_enc_config_set()` here, allowing the old `av1_change_config()` block to reallocate `cpi-\u003ecyclic_refresh-\u003emap`. Disabling AQ (`AV1E_SET_AQ_MODE \u003d 0`) right before this upscale and re-enabling `AV1E_SET_AQ_MODE \u003d 3` right after makes the test reproduce the `heap-buffer-overflow` on `main` too while still exercising the keyframe swap path.",
+      "revId": "a07499fed68ba9b725f1ce52d24d92bc566c2c29",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
