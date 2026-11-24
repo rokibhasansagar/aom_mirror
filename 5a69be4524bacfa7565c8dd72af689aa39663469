@@ -16,6 +16,24 @@
       "message": "This looks like it could be split out as a clean up to limit this change to functional changes only.",
       "revId": "5a69be4524bacfa7565c8dd72af689aa39663469",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "f9b2e4c7_65fdcf99",
+        "filename": "av1/encoder/ethread.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 593,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T15:23:46Z",
+      "side": 1,
+      "message": "Done. Split the pc_root init/free helpers and error-path cleanup out to https://aomedia-review.googlesource.com/c/aom/+/222781 so this patch is limited to the functional VAR_BASED_PARTITION reuse changes.",
+      "parentUuid": "a5bf228d_e903271f",
+      "revId": "5a69be4524bacfa7565c8dd72af689aa39663469",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
