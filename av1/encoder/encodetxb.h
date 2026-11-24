@@ -128,13 +128,15 @@ static inline uint8_t av1_get_txb_entropy_context(const tran_low_t *qcoeff,
                                                   int eob);
 
 /*!\brief Update the probability model (cdf) and the entropy context related to
- * coefficient coding for all transform blocks in the intra macroblock.
+ * coefficient coding for an intra macroblock.
  *
  * \ingroup coefficient_coding
  *
- * This function will go through each transform block in the intra macorblock
- * and call \ref av1_update_and_record_txb_context to update the probability
- * model and entropy context properly.
+ * Requires an intra block (!is_inter_block(mbmi)). In OUTPUT_ENABLED mode,
+ * updates the probability model (when allow_update_cdf is non-zero) and records
+ * coefficient and entropy context state for each transform block. In dry-run
+ * mode, skips probability model updates and computes only the bottom-row and
+ * right-column transform-block entropy contexts.
  *
  * \param[in]    cpi               Top-level encoder structure
  * \param[in]    td                Top-level multithreading structure
