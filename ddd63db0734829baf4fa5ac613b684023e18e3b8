@@ -33,6 +33,24 @@
       "message": "Is this defined somewhere?\n\nWhy does this need to be a function? Can the code just be wrapped in one define?",
       "revId": "ddd63db0734829baf4fa5ac613b684023e18e3b8",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "53497308_4ec4a439",
+        "filename": "av1/encoder/intra_mode_search_utils.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 685,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T17:17:01Z",
+      "side": 1,
+      "message": "Done. That `#ifdef` was checking whether generated `config/av1_rtcd.h` emitted `av1_hadamard_satd_8x8_sub` as a macro (when NEON is required, e.g. arm64 or `CONFIG_RUNTIME_CPU_DETECT\u003d0`) vs. an RTCD function pointer (armv7 with runtime CPU detect). Since the RTCD entry points already fall back to the `_c` versions when NEON is disabled at runtime, the helper wasn\u0027t needed — removed `av1_has_fused_hadamard_satd_sub()` and wrapped the fused helpers and NEON fast path under a single `#if HAVE_NEON` block.",
+      "parentUuid": "6df18a45_0d9015d0",
+      "revId": "ddd63db0734829baf4fa5ac613b684023e18e3b8",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
