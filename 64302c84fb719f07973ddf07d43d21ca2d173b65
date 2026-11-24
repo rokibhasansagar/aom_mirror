@@ -16,6 +16,24 @@
       "message": "This needs a rebase to deal with merge conflicts.",
       "revId": "64302c84fb719f07973ddf07d43d21ca2d173b65",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c9d4f5fe_5f056199",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T14:47:15Z",
+      "side": 1,
+      "message": "Done. Rebased onto current main (preserving the direct LBD intra predictor, av1_fill_entropy_ctx_pow2, and av1_optimize_txb changes).",
+      "parentUuid": "1a0c6ae4_c74b5edd",
+      "revId": "64302c84fb719f07973ddf07d43d21ca2d173b65",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
