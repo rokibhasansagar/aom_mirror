@@ -128,6 +128,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "431a494f_41afb59d",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 367,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T19:00:24Z",
+      "side": 1,
+      "message": "Done. Refreshed the commit message benchmark table (post-e7edcefbba) including apply_tf (lvl\u003d0), highbd_apply_tf (lvl\u003d0), and highbd_est_noise (128x128).",
+      "parentUuid": "fc69e583_41d5086d",
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "ec059f63_64e44180",
