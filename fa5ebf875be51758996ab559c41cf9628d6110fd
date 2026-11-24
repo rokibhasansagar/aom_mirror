@@ -16,6 +16,24 @@
       "message": "Nit: I suggest changing INT_MAX to 2024 (the size of the `imgs` vector).",
       "revId": "fa5ebf875be51758996ab559c41cf9628d6110fd",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e8e282a9_3f612e75",
+        "filename": "test/decode_api_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 106,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:08:15Z",
+      "side": 1,
+      "message": "Done in PS2 — replaced INT_MAX with static_cast\u003cint\u003e(imgs.size()) (the vector size is 2048). Also added Bug: 574106934 in the commit message.",
+      "parentUuid": "112d8e93_d786ae8a",
+      "revId": "fa5ebf875be51758996ab559c41cf9628d6110fd",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
