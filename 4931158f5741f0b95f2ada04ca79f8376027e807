@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ba6a488c_7ff2e29b",
+        "filename": "av1/av1_dx_iface.c",
+        "patchSetId": 6
+      },
+      "lineNbr": 796,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:12:16Z",
+      "side": 1,
+      "message": "Minor: if get_fb_cb() returns \u003c 0, the decoder does not own a frame buffer (aom/aom_frame_buffer.h). If a callback writes fb-\u003edata before returning \u003c 0, release_grain_image_frame_buffer() here would invoke release_fb_cb on an unowned buffer. Clearing param-\u003efb (data\u003dNULL, size\u003d0, priv\u003dNULL) on the \u003c 0 error path in AllocWithGetFrameBufferCb() avoids both releasing an unowned buffer and treating a stale fb-\u003edata as cached on a retry.",
+      "revId": "4931158f5741f0b95f2ada04ca79f8376027e807",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ea2139a9_cd209a63",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 6
+      },
+      "lineNbr": 2219,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:12:16Z",
+      "side": 1,
+      "message": "Under -DCONFIG_INSPECTION\u003d1, decoder_decode() routes any non-null user_priv to decoder_inspect() (av1/av1_dx_iface.c:687), which casts user_priv to Av1DecodeReturn* and overwrites it. Here that corrupts tus[t] (std::vector\u003cuint8_t\u003e) and crashes in ~vector() with an ASan bad-free.\n\nPlease guard this test with #if !CONFIG_INSPECTION, or pass nullptr for user_priv and compare distinct frame hashes/bytes across temporal units instead.",
+      "revId": "4931158f5741f0b95f2ada04ca79f8376027e807",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
