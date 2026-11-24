@@ -16,6 +16,24 @@
       "message": "Why is this section removed? This is needed for release build?",
       "revId": "d131c37795e7c2937af19115574f018a4d3682c2",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "2d7ebf89_040faeb5",
+        "filename": "av1/encoder/pyramid_me.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 1112,
+      "author": {
+        "id": 31322
+      },
+      "writtenOn": "2026-11-24T11:53:50Z",
+      "side": 0,
+      "message": "As per Bohan’s suggestion (https://aomedia-review(googlesource.com/c/aom/+/219981/comment/42d0e482_11f7a534/) we have removed the aom_internal_error() and added the assert, also we are doing a study on this and planning to submit a follow up patch.",
+      "parentUuid": "2ea2568a_c95fe451",
+      "revId": "d131c37795e7c2937af19115574f018a4d3682c2",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
