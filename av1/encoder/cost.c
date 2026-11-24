@@ -69,6 +69,11 @@ void av1_cost_tokens_from_cdf(int *costs, const aom_cdf_prob *cdf,
 void av1_cost_tokens_from_cdf_2_batch_c(int *costs, int costs_stride,
                                         const uint16_t *cdf, int cdf_stride,
                                         int n) {
+  assert(n >= 0);
+  if (n == 0) return;
+  assert(costs != NULL && cdf != NULL);
+  assert(costs_stride >= 2);
+  assert(n <= 1 || cdf_stride >= 2);
   for (int i = 0; i < n; ++i)
     av1_cost_tokens_from_cdf_2(costs + i * costs_stride, cdf + i * cdf_stride);
 }
@@ -78,6 +83,64 @@ void av1_cost_tokens_from_cdf_2_batch_c(int *costs, int costs_stride,
 void av1_cost_tokens_from_cdf_4_batch_c(int *costs, int costs_stride,
                                         const uint16_t *cdf, int cdf_stride,
                                         int n) {
+  assert(n >= 0);
+  if (n == 0) return;
+  assert(costs != NULL && cdf != NULL);
+  assert(costs_stride >= 4);
+  assert(n <= 1 || cdf_stride >= 4);
   for (int i = 0; i < n; ++i)
     av1_cost_tokens_from_cdf_4(costs + i * costs_stride, cdf + i * cdf_stride);
+}
+
+// Fills `nsyms` symbol costs for `n` CDFs (inv_map is implicitly NULL).
+void av1_cost_tokens_from_cdf_batch_c(int *costs, int costs_stride,
+                                      const uint16_t *cdf, int cdf_stride,
+                                      int nsyms, int n) {
+  assert(nsyms >= 2);
+  assert(n >= 0);
+  if (n == 0) return;
+  assert(costs != NULL && cdf != NULL);
+  assert(costs_stride >= nsyms);
+  assert(n <= 1 || cdf_stride >= nsyms);
+  for (int c = 0; c < n; ++c) {
+    int *const dst = costs + c * costs_stride;
+    const uint16_t *const src = cdf + c * cdf_stride;
+    int prev_icdf = CDF_PROB_TOP;
+    int i = 0;
+    do {
+      const int cur_icdf = src[i];
+      const int p15 =
+          clamp(prev_icdf - cur_icdf, EC_MIN_PROB, CDF_PROB_TOP - 1);
+      prev_icdf = cur_icdf;
+      dst[i] = av1_cost_symbol_clamped(p15);
+    } while (++i != nsyms);
+  }
+}
+
+// Fills `nsyms` symbol costs for `n` CDFs, scattering output via `inv_map`.
+// Caller guarantees 0 <= inv_map[i] < costs_stride for all 0 <= i < nsyms.
+void av1_cost_tokens_from_cdf_inv_batch_c(int *costs, int costs_stride,
+                                          const uint16_t *cdf, int cdf_stride,
+                                          const int *inv_map, int nsyms,
+                                          int n) {
+  assert(nsyms >= 2);
+  assert(n >= 0);
+  if (n == 0) return;
+  assert(costs != NULL && cdf != NULL && inv_map != NULL);
+  assert(costs_stride >= nsyms);
+  assert(n <= 1 || cdf_stride >= nsyms);
+  for (int c = 0; c < n; ++c) {
+    int *const dst = costs + c * costs_stride;
+    const uint16_t *const src = cdf + c * cdf_stride;
+    int prev_icdf = CDF_PROB_TOP;
+    int i = 0;
+    do {
+      const int cur_icdf = src[i];
+      const int p15 =
+          clamp(prev_icdf - cur_icdf, EC_MIN_PROB, CDF_PROB_TOP - 1);
+      prev_icdf = cur_icdf;
+      assert(inv_map[i] >= 0 && inv_map[i] < costs_stride);
+      dst[inv_map[i]] = av1_cost_symbol_clamped(p15);
+    } while (++i != nsyms);
+  }
 }
