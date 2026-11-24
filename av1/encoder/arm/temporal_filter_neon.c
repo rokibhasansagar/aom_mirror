@@ -326,6 +326,8 @@ void av1_apply_temporal_filter_neon(
 double av1_estimate_noise_from_single_plane_neon(const uint8_t *src, int height,
                                                  int width, int stride,
                                                  int edge_thresh) {
+  // No interior pixels; matches the C reference.
+  if (width <= 2 || height <= 2) return -1.0;
   uint16x8_t thresh = vdupq_n_u16(edge_thresh);
   uint32x4_t acc = vdupq_n_u32(0);
   // Count is in theory positive as it counts the number of times we're under

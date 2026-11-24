@@ -10,6 +10,8 @@
  */
 
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <memory>
 #include <new>
@@ -356,7 +358,7 @@ INSTANTIATE_TEST_SUITE_P(NEON_DOTPROD, TemporalFilterTest,
 #if HAVE_AVX2 || (CONFIG_HIGHWAY && HAVE_AVX512) || HAVE_NEON
 // Width and height for which av1_estimate_noise_from_single_plane() will be
 // tested.
-const int kWidths[] = { 3840, 1920, 1280, 800, 640, 360, 357 };
+const int kWidths[] = { 3840, 1920, 1280, 800, 640, 360, 357, 65, 33 };
 const int kHeights[] = { 2160, 1080, 720, 600, 480, 240, 237 };
 #endif  // HAVE_AVX2 || (CONFIG_HIGHWAY && HAVE_AVX512) || HAVE_NEON
 
@@ -498,6 +500,79 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::Values(av1_estimate_noise_from_single_plane_c),
         ::testing::Values(av1_estimate_noise_from_single_plane_neon),
         ::testing::ValuesIn(kWidths), ::testing::ValuesIn(kHeights)));
+#endif  // HAVE_NEON
+
+constexpr int kNoiseEdgeWidths[] = { 0,  1,  2,  3,  4,  5,  6,  9, 10,
+                                     17, 18, 32, 33, 34, 35, 65, 66 };
+constexpr int kNoiseEdgeHeights[] = { 0, 1, 2, 3, 4, 18 };
+constexpr int kNoiseStridePads[] = { 0, 7 };
+
+using EstimateNoiseFuncPair = std::tuple<EstimateNoiseFunc, EstimateNoiseFunc>;
+
+class EstimateNoiseSmallTest
+    : public ::testing::TestWithParam<EstimateNoiseFuncPair> {};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(EstimateNoiseSmallTest);
+
+// Regression test for bug 590117784: cover width % 32 == 1, SIMD tail
+// boundaries, and degenerate dimensions (<= 2) with exact-sized buffers.
+TEST_P(EstimateNoiseSmallTest, BoundaryAndDegenerateSizes) {
+  const EstimateNoiseFunc ref_func = GET_PARAM(0);
+  const EstimateNoiseFunc tst_func = GET_PARAM(1);
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+
+  for (int pad : kNoiseStridePads) {
+    for (int height : kNoiseEdgeHeights) {
+      for (int width : kNoiseEdgeWidths) {
+        const int stride = width + pad;
+        const size_t buf_size =
+            static_cast<size_t>(height) * static_cast<size_t>(stride);
+        std::unique_ptr<uint8_t[]> src;
+        if (buf_size > 0) {
+          src = std::make_unique<uint8_t[]>(buf_size);
+          // Range [128, 135] caps |Gx| + |Gy| <= 42 < edge_thresh (50) so
+          // every interior pixel contributes to the noise estimate.
+          for (size_t i = 0; i < buf_size; ++i) {
+            src[i] = static_cast<uint8_t>(128 + (rnd.Rand8() & 0x7));
+          }
+        }
+        const double ref_out = ref_func(src.get(), height, width, stride,
+                                        NOISE_ESTIMATION_EDGE_THRESHOLD);
+        const double tst_out = tst_func(src.get(), height, width, stride,
+                                        NOISE_ESTIMATION_EDGE_THRESHOLD);
+        if (width <= 2 || height <= 2) {
+          EXPECT_EQ(ref_out, -1.0) << width << "x" << height;
+        } else if (height == 18) {
+          EXPECT_GT(ref_out, 0.0) << width << "x" << height;
+        }
+        EXPECT_EQ(ref_out, tst_out)
+            << width << "x" << height << " stride=" << stride;
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2
+INSTANTIATE_TEST_SUITE_P(
+    AVX2, EstimateNoiseSmallTest,
+    ::testing::Combine(
+        ::testing::Values(av1_estimate_noise_from_single_plane_c),
+        ::testing::Values(av1_estimate_noise_from_single_plane_avx2)));
+#endif  // HAVE_AVX2
+
+#if CONFIG_HIGHWAY && HAVE_AVX512
+INSTANTIATE_TEST_SUITE_P(
+    AVX512, EstimateNoiseSmallTest,
+    ::testing::Combine(
+        ::testing::Values(av1_estimate_noise_from_single_plane_c),
+        ::testing::Values(av1_estimate_noise_from_single_plane_avx512)));
+#endif  // CONFIG_HIGHWAY && HAVE_AVX512
+
+#if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(
+    NEON, EstimateNoiseSmallTest,
+    ::testing::Combine(
+        ::testing::Values(av1_estimate_noise_from_single_plane_c),
+        ::testing::Values(av1_estimate_noise_from_single_plane_neon)));
 #endif  // HAVE_NEON
 
 #if CONFIG_AV1_HIGHBITDEPTH
@@ -943,6 +1018,75 @@ INSTANTIATE_TEST_SUITE_P(
         ::testing::Values(av1_highbd_estimate_noise_from_single_plane_c),
         ::testing::Values(av1_highbd_estimate_noise_from_single_plane_neon),
         ::testing::ValuesIn(kWidths), ::testing::ValuesIn(kHeights),
+        ::testing::ValuesIn({ 8, 10, 12 })));
+#endif  // HAVE_NEON
+
+using HBDEstimateNoiseFuncTuple =
+    std::tuple<HBDEstimateNoiseFunc, HBDEstimateNoiseFunc, int>;
+
+class HBDEstimateNoiseSmallTest
+    : public ::testing::TestWithParam<HBDEstimateNoiseFuncTuple> {};
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(HBDEstimateNoiseSmallTest);
+
+// Highbd regression test for bug 590117784.
+TEST_P(HBDEstimateNoiseSmallTest, BoundaryAndDegenerateSizes) {
+  const HBDEstimateNoiseFunc ref_func = GET_PARAM(0);
+  const HBDEstimateNoiseFunc tst_func = GET_PARAM(1);
+  const int bitdepth = GET_PARAM(2);
+  const int shift = bitdepth - 8;
+  const int base = 128 << shift;
+  // Mask (8 << shift) - 1 exercises sub-8-bit rounding carries while keeping
+  // ROUND_POWER_OF_TWO(|Gx| + |Gy|, shift) <= 48 < edge_thresh (50).
+  const int mask = (8 << shift) - 1;
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+
+  for (int pad : kNoiseStridePads) {
+    for (int height : kNoiseEdgeHeights) {
+      for (int width : kNoiseEdgeWidths) {
+        const int stride = width + pad;
+        const size_t buf_size =
+            static_cast<size_t>(height) * static_cast<size_t>(stride);
+        std::unique_ptr<uint16_t[]> src;
+        if (buf_size > 0) {
+          src = std::make_unique<uint16_t[]>(buf_size);
+          for (size_t i = 0; i < buf_size; ++i) {
+            src[i] = static_cast<uint16_t>(base + (rnd.Rand8() & mask));
+          }
+        }
+        const double ref_out =
+            ref_func(src.get(), height, width, stride, bitdepth,
+                     NOISE_ESTIMATION_EDGE_THRESHOLD);
+        const double tst_out =
+            tst_func(src.get(), height, width, stride, bitdepth,
+                     NOISE_ESTIMATION_EDGE_THRESHOLD);
+        if (width <= 2 || height <= 2) {
+          EXPECT_EQ(ref_out, -1.0) << width << "x" << height;
+        } else if (height == 18) {
+          EXPECT_GT(ref_out, 0.0) << width << "x" << height;
+        }
+        EXPECT_EQ(ref_out, tst_out)
+            << width << "x" << height << " stride=" << stride
+            << " bd=" << bitdepth;
+      }
+    }
+  }
+}
+
+#if CONFIG_HIGHWAY && HAVE_AVX512
+INSTANTIATE_TEST_SUITE_P(
+    AVX512, HBDEstimateNoiseSmallTest,
+    ::testing::Combine(
+        ::testing::Values(av1_highbd_estimate_noise_from_single_plane_c),
+        ::testing::Values(av1_highbd_estimate_noise_from_single_plane_avx512),
+        ::testing::ValuesIn({ 8, 10, 12 })));
+#endif  // CONFIG_HIGHWAY && HAVE_AVX512
+
+#if HAVE_NEON
+INSTANTIATE_TEST_SUITE_P(
+    NEON, HBDEstimateNoiseSmallTest,
+    ::testing::Combine(
+        ::testing::Values(av1_highbd_estimate_noise_from_single_plane_c),
+        ::testing::Values(av1_highbd_estimate_noise_from_single_plane_neon),
         ::testing::ValuesIn({ 8, 10, 12 })));
 #endif  // HAVE_NEON
 #endif  // CONFIG_AV1_HIGHBITDEPTH
