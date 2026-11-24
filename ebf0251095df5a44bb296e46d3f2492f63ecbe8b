@@ -16,6 +16,125 @@
       "message": "Xiujun: Thank you for the patch!\n\nJerome, Marco: Please review.",
       "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "a0114dc2_1dffc717",
+        "filename": "av1/common/arm/resize_neon.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 691,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Nit: Consider parenthesizing `((dst_height + 5) / 6) * 6` (or matching `(dst_height + 5) - ((dst_height + 5) % 6)` from `scale_plane_4_to_3_*`) so the integer truncation order is immediately clear.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "1b23ddcd_9db8bdfa",
+        "filename": "av1/common/resize.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1060,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Pre-existing nit (worth fixing while touching this loop): `y * 16 * src_h` and `x * 16 * src_w` overflow 32-bit `int` for large 4:3 frames (e.g. `13384x8 -\u003e 10038x6`, triggering UBSan at `x \u003d 10029` and mismatching SSSE3). Casting the numerator to `int64_t` (and `ptrdiff_t` for `src_ptr` row offset) avoids the overflow.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "1893fb64_9a57766c",
+        "filename": "av1/common/resize.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1072,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Nit: Please update this comment to note that `aom_scaled_2d_c()` is also used for the 3x3 blocks in the 4:3 scaling case, not just borders.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "91b235f4_79f3f8fb",
+        "filename": "av1/common/x86/resize_ssse3.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 824,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Nit: Same as in `resize_neon.c`, consider `((dst_height + 5) / 6) * 6` for readability.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3564a3fa_d3d2ea6f",
+        "filename": "test/av1_scale_test.cc",
+        "patchSetId": 8
+      },
+      "lineNbr": 159,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Consider:\n- All sizes in `kSizes` are multiples of 8, so the luma plane height (`3 * height / 4`) is always a multiple of 6 and `border \u003d\u003d 0, num_planes \u003d\u003d 1` never hits the vertical fallback (only chroma does for `num_planes \u003e 1`). An odd-`dst` luma check (e.g. `20x20 -\u003e 15x15`, `num_planes \u003d 1`, `border \u003d 0`) would cover that branch too.\n- On failure, calling `PrintDiff()` (as in `RunTest()`) helps diagnose mismatches.\n- Note that `RunTest4To3()` runs 10,368 resize pairs (~41s under Valgrind on x86_64); calling `ResetResizeImages` also fills `img_` via `FillPlane()` right before overwriting it with `rnd.Rand8()`.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c373bdea_878e5bc1",
+        "filename": "test/av1_scale_test.cc",
+        "patchSetId": 8
+      },
+      "lineNbr": 317,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Nit: If the second `aom_alloc_frame_buffer(\u0026dst, ...)` fails, `ASSERT_EQ` returns without freeing `src`. Calling `EXPECT_EQ` with cleanup (or freeing `src` first) avoids a leak on OOM.",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "c2eedd35_6a3d4deb",
+        "filename": "test/av1_scale_test.cc",
+        "patchSetId": 8
+      },
+      "lineNbr": 330,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T17:13:15Z",
+      "side": 1,
+      "message": "Nit: Reword \"exact 4:3 ratio\" to note integer truncation (`floor(x * 4 * SUBPEL_SHIFTS / 3)` matches `step_q4 \u003d 16 * 4 / 3 \u003d 21` reset every 3 pixels; e.g. `x \u003d 2` gives `42`, not rounded `43`).",
+      "revId": "ebf0251095df5a44bb296e46d3f2492f63ecbe8b",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
