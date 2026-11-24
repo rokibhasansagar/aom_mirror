@@ -43,6 +43,30 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "97fba67e_fafcb48f",
+        "filename": "av1/encoder/aq_complexity.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 123,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T22:30:14Z",
+      "side": 1,
+      "message": "Done in PS 3. The segment loop is back to the main code exactly, so every segment except DEFAULT_AQ2_SEG keeps SEG_LVL_ALT_Q enabled even when its delta is 0, and last_active_segid stays AQ_C_SEGMENTS - 1. The base_qindex \u003d\u003d 0 disable is also scoped inside is_frame_aq_enabled(cpi) (plus the defensive !cm-\u003eseg.enabled guard in av1_caq_select_segment()), so output for non-AQ and base_qindex \u003e 0 frames is unchanged (aomenc SHA-256 matches main for aq-mode 0-3). Added AqComplexityFixedQTest (two-pass, rc_min_quantizer \u003d\u003d rc_max_quantizer at 16/32/48/63 with target bitrate 200 kbps); without the fix all 4 cases hit the av1_neg_interleave() \u0027x \u003c max\u0027 assert.",
+      "parentUuid": "27653dfd_ee30faa6",
+      "range": {
+        "startLine": 120,
+        "startChar": 0,
+        "endLine": 123,
+        "endChar": 9999
+      },
+      "revId": "3b30712c7656b0ac9d6f358fa3d0bc64660c0f08",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "03cad895_9644790b",
         "filename": "av1/encoder/aq_complexity.c",
         "patchSetId": 2
@@ -54,6 +78,24 @@
       "writtenOn": "2026-11-24T17:04:09Z",
       "side": 1,
       "message": "Minor: consider iterating up to `MAX_SEGMENTS` rather than `AQ_C_SEGMENTS` (matching `encodeframe.c` and `segmentation.c`), since `AV1E_SET_AQ_MODE` can be changed dynamically between frames and a prior reference frame (e.g., from `VARIANCE_AQ`) could have negative `SEG_LVL_ALT_Q` deltas in segments 5–7.",
+      "revId": "3b30712c7656b0ac9d6f358fa3d0bc64660c0f08",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "fd8aacf1_d27433ef",
+        "filename": "av1/encoder/aq_complexity.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 128,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T22:30:14Z",
+      "side": 1,
+      "message": "We dropped the inherited-delta branch in PS 3 instead of widening it. On non-AQ frames av1_caq_select_segment() returns early, and segment IDs come from last_frame_seg_map (or enc_seg.map) in av1_set_offsets() before RD, with xd-\u003elossless[] computed per segment. So an inherited segment that lands at qindex 0 is RD\u0027d as lossless, which is valid per-segment lossless; the partition/transform hazard only exists when AQ frames reassign segments after RD. The branch also couldn\u0027t be reached from tests, since every encoder control (including AV1E_SET_AQ_MODE) goes through av1_change_config() -\u003e av1_reset_segment_features(), which disables segmentation.",
+      "parentUuid": "03cad895_9644790b",
       "revId": "3b30712c7656b0ac9d6f358fa3d0bc64660c0f08",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -81,6 +123,30 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "61b7110a_b178fa67",
+        "filename": "test/aq_segment_test.cc",
+        "patchSetId": 2
+      },
+      "lineNbr": 178,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T22:30:14Z",
+      "side": 1,
+      "message": "Done in PS 3. min_qindex_ (256), max_qindex_ (-1), and encoded_frames_ are reset in BeginPassHook(), AOME_GET_LAST_QUANTIZER is sampled only in FramePktHook() via the Encoder* saved in PreEncodeFrameHook() (cleared in EndPassHook()), and RunTest() asserts EXPECT_EQ(encoded_frames_, 5). With cq_level 1 the minimum is still 0, not 1: in AOM_Q the key frame\u0027s TPL-based q (av1_set_size_dependent_vars()) is clamped only to rc_min_quantizer, overriding AOMMAX(1, ...) in rc_pick_q_and_bounds_q_mode(), so LowCq checks min_qindex_ \u003d\u003d 0 for both levels (and max_qindex_ \u003d\u003d 0 vs \u003e 0). FixedQ checks both min_qindex_ and max_qindex_ equal QuantizerToQindex(q_level_). Tests run two-pass only, since in one-pass (LAP) AOM_Q sb64_target_rate is 0 and complexity AQ never selects segments.",
+      "parentUuid": "939ebe81_f5582c28",
+      "range": {
+        "startLine": 174,
+        "startChar": 0,
+        "endLine": 178,
+        "endChar": 9999
+      },
+      "revId": "3b30712c7656b0ac9d6f358fa3d0bc64660c0f08",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "5854c3a7_b893ef92",
@@ -94,6 +160,30 @@
       "writtenOn": "2026-11-24T17:04:09Z",
       "side": 1,
       "message": "A few coverage gaps in `EncodeDecodeTransitionToZeroQ`:\n\n1. With `cfg_.g_lag_in_frames \u003d 0`, `kOnePassGood` sets `num_lap_buffers \u003d 0` -\u003e `has_no_stats_stage(cpi) \u003d\u003d true` -\u003e `sf-\u003ehl_sf.recode_loop \u003d DISALLOW_RECODE`, which takes `encode_without_recode()`. That path never calls `av1_setup_in_frame_q_adj()`, so complexity AQ segmentation is never enabled in the `kOnePassGood` instantiation. (And keeping `g_lag_in_frames \u003e 0` with only 5 frames would overwrite `cq_level` back to `24` on frame 3 before frame 0 leaves the lookahead buffer.)\n2. Even in `kTwoPassGood`, setting `frame_cq \u003d 0` on frame 2 yields `base_qindex \u003d\u003d 0`, which hits the early `if (resolution_change || base_qindex \u003d\u003d 0)` return rather than the new inherited-delta `else if` branch (`aq_complexity.c:125-140`, which only runs when `base_qindex \u003e 0` and `base_qindex + prev_delta \u003c\u003d 0`).\n3. `if (cq_level_ !\u003d 0) return;` causes the `cq_level_ \u003d\u003d 1` instantiations to silently pass as no-ops.\n\nSuggested fix: keep `cfg_.g_lag_in_frames \u003d 0` and instantiate the transition test only for `kTwoPassGood` (where pass 2 runs `encode_with_recode_loop()` -\u003e `av1_setup_in_frame_q_adj()` synchronously on every frame), pass `cq_level_` directly as the frame-2 CQ (`0` to cover `base_qindex \u003d\u003d 0`, and `1` to produce `base_qindex \u003d\u003d 4` on frame 2 so `4 + prev_delta \u003c\u003d 0` exercises `aq_complexity.c:125-140`), and check `EXPECT_EQ(min_qindex_, cq_level_ \u003d\u003d 0 ? 0 : 4)`.",
+      "range": {
+        "startLine": 197,
+        "startChar": 0,
+        "endLine": 206,
+        "endChar": 9999
+      },
+      "revId": "3b30712c7656b0ac9d6f358fa3d0bc64660c0f08",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "5cca42aa_57584e59",
+        "filename": "test/aq_segment_test.cc",
+        "patchSetId": 2
+      },
+      "lineNbr": 206,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-24T22:30:14Z",
+      "side": 1,
+      "message": "Thanks, we dropped EncodeDecodeTransitionToZeroQ in PS 3. Every Control() call goes through av1_change_config() -\u003e av1_reset_segment_features(), so the per-frame CQ change reset segmentation, and with lag 0 only the key frame ran complexity AQ, so the test passed even without the fix. AqComplexityLowCqTest/0 (two-pass, lag 35) already covers an inter AQ frame at base_qindex 0: the hidden ARF is coded at qindex 0 right after the key frame. Without the fix that test hits the tx_size_to_depth() \u0027depth \u003c\u003d MAX_TX_DEPTH\u0027 assert in Debug, and a Release aomenc run of the same setup with --test-decode\u003dfatal fails with \"Corrupt frame detected\".",
+      "parentUuid": "5854c3a7_b893ef92",
       "range": {
         "startLine": 197,
         "startChar": 0,
