@@ -1,0 +1,148 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "34db6898_378ac5b2",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 48,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "Both `EstimateNoiseFromSinglePlaneHwy` and `HighbdEstimateNoiseFromSinglePlaneHwy` (L152) read out of bounds for tiny planes:\n- When `width \u003c\u003d 1` and `height \u003e\u003d 3`, `(width - 2) \u0026 ~(step - 1)` becomes `-step` (`-32` / `-16`), causing the scalar tail (`L116` / `L224`) to index negative offsets (`ASan` `SEGV` verified at `width\u003d1, height\u003d5`).\n- When `height \u003c\u003d 1` and `width \u003e\u003d step + 2`, the outer loop enters and loads row 1 past the end of the buffer (`ASan` `heap-buffer-overflow` verified at `height\u003d1, width\u003d64`).\n\nPlease guard both functions with `if (width \u003c 3 || height \u003c 3 || edge_thresh \u003c\u003d 0) return -1.0;`, clamp `edge_thresh` before `static_cast\u003cint16_t\u003e` at `L50` (`edge_thresh \u003e\u003d 32768` wraps negative and rejects all vectorized pixels), and add `assert(bit_depth \u003e\u003d 8 \u0026\u0026 bit_depth \u003c\u003d 12);` in the high-bit-depth version to protect `shift`.",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "7854f172_10daaab3",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 137,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "`sum_accumulator` accumulates across the entire plane in signed `int32_t` and reduces via `hn::ReduceSum(di32, sum_accumulator)` (`L137` and `L245`), which overflows at `1080p`/`4K` on high-frequency flat-gradient inputs (`gx \u003d gy \u003d 0 \u003c 50`, e.g. checkerboard `0/255` at `1920x1080`: C returns `426.13`, AVX-512 returns `-7.78`; `12-bit`: `427.80` vs `-6.11`). Negative return values below `-2.5` then cause `log(2 * noise_levels[plane] + 5.0) \u003d NaN` in `temporal_filter.c`.\n\nPlease accumulate per-column `int32_t` sums and widen/reduce to `int64_t` (or `uint64_t`, like `highbd_temporal_filter_neon.c`) once per `w` stripe outside the inner `h` loop. Also note `count_row_accum` (`L60`, `int16_t`) wraps if `height \u003e 32769`, and `(6 * count)` at `L140`/`L248` should be `6.0 * count`.",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "34632a3b_4e41bee1",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 367,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "This comment (and `L687-688`) is stale: `temporal_filter_avx2.c` already vectorized `tf_wgt_calc_lvl \u003d\u003d 0` via `exact_exp_neg_pd_avx2` in commit `e7edcefbba`. Because `lvl\u003d0` here falls back to scalar `exp()`, `av1_apply_temporal_filter_avx512` is **~3.1x slower than AVX2** on `64x64` I420 (`72.8 us` vs `23.8 us` GCC 15.2; `71.2 us` vs `22.9 us` Clang 21), and `lvl\u003d0` is the default for good-quality speeds 0–4.\n\nPlease vectorize `lvl\u003d0` using `df64` for both 8-bit and high-bit-depth (note: extending AVX2\u0027s degree-7 Horner polynomial to degree 12 reduces max abs error from `~5e-9` to `~2.2e-16` / `\u003c\u003d 2 ULP`, avoiding rare integer truncation flips vs `libm exp()`). Please also refresh the stale benchmark table in the commit message after rebasing on `e7edcefbba`.",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ec059f63_64e44180",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 406,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "A few performance and hygiene cleanups inside `ApplyTemporalFilterPlaneHwy` / `ApplyTemporalFilterHwy`:\n- `subblock_mses_reg[16]` and `d_factor_mul_n_decay_qr_invs[16]` pre-broadcast `32` ZMM vectors (`2 KB`), overflowing the register file (`~58-60` spills in Clang). Broadcast directly on use via `hn::Set(df64, subblock_mses_scaled[subblock_idx])`.\n- Add `assert(wgt_step \u003c\u003d (block_width \u003e\u003e 2));` (exact fit of `8` for AVX-512 on 4:2:0 32×32 chroma) and `block_width % step \u003d\u003d 0` checks so wider future targets cannot silently mis-index `subblock_idx` or overrun buffers.\n- Skipping `memset(luma_sse_sum, 0, ...)` on `plane \u003d\u003d 0` (pass `nullptr` for Y, and use direct assignment instead of `+\u003d` in the `I422`/`I444` chroma fallback loop) avoids clearing and re-reading 16 KB of zeros on every call.\n- Minor: replace `hn::Sub(zero, scaled_diff_ps)` with `hn::Neg(scaled_diff_ps)`, add `HWY_INLINE` to `ApplyTemporalFilterPlaneHwy` (`L308`/`L626`), and drop unused includes `\u003cstddef.h\u003e` (`L17`) and `\"aom_dsp/mathutils.h\"` (`L25`).",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "af202ad1_d0b95c13",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 549,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "Avoid `reinterpret_cast\u003cconst uint32_t *\u003e(src_0 + j * 2)`, which violates strict aliasing when reading `const uint16_t *`. Load via `hn::ScalableTag\u003cuint16_t\u003e` and `hn::BitCast(du32_vec, hn::LoadU(du16_vec, src_0 + j * 2))` instead (identical codegen, type-safe).",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "0c6d7b6b_252fd19d",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 587,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "`HighbdGetSquaredErrorHwy`, `HighbdLoadAndSum5RowHwy`, `HighbdApplyTemporalFilterPlaneHwy`, and `HighbdApplyTemporalFilterHwy` duplicate the low-bit-depth implementations (~300 lines) nearly verbatim, and `EstimateNoise` / `HighbdEstimateNoise` share almost the same Sobel/Laplacian loop and scalar tail (~100 lines).\n\nPlease consolidate each pair with lightweight C++ templates (`template \u003ctypename Pixel, typename SseType\u003e` or `template \u003cbool kHighbd\u003e` with `if constexpr`) so fixes only need to land in one place. Optional perf follow-up: `HighbdEstimateNoiseFromSinglePlaneHwy` works in `int32_t` (16 px/vec), whereas 12-bit `|gx|, |gy| \u003c\u003d 16380` and `|v| \u003c\u003d 32760` fit in 16-bit lanes (`32 px/vec`, like NEON).",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "fa342252_9f178ce1",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 911,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "Two cleanups in the export wrapper section:\n- `force_align_arg_pointer` is x86-only and triggers `-Werror,-Wunknown-attributes` on non-x86 builds (`aarch64`). On x86-64 both GCC 15.2 and Clang 21 already emit `andq $-64, %rsp` automatically for `DECLARE_ALIGNED(64, ...)` stack arrays without it — please remove `AOM_TF_FORCE_ALIGN_ARG_POINTER` or guard it with `HWY_ARCH_X86`.\n- In `MAKE_TEMPORAL_FILTER` / `MAKE_HIGHBD_TEMPORAL_FILTER` (`L917-978`), drop the duplicate `extern \"C\"` forward declarations (`config/av1_rtcd.h` already declares them) and attach `extern \"C\" HWY_ATTR` directly to the definitions, matching `av1_quantize_hwy.h`, `encodetxb_hwy.h`, and `wedge_utils_hwy.h`.",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d72fbc7d_102640b1",
+        "filename": "test/temporal_filter_test.cc",
+        "patchSetId": 10
+      },
+      "lineNbr": 356,
+      "author": {
+        "id": 5960
+      },
+      "writtenOn": "2026-11-24T16:47:23Z",
+      "side": 1,
+      "message": "Nit: change `#if HAVE_AVX2 || HAVE_AVX512 || HAVE_NEON` to `#if HAVE_AVX2 || (CONFIG_HIGHWAY \u0026\u0026 HAVE_AVX512) || HAVE_NEON` to match the instantiation guards at `L450` and `L857` (avoids unused-variable warnings if built with `CONFIG_HIGHWAY\u003d0`). Also consider adding regression cases for the `EstimateNoise` `1920x1080` checkerboard overflow and small `width \u003c 3` / `height \u003c 3` dimensions once fixed.",
+      "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
