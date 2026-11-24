@@ -34,6 +34,24 @@
       "parentUuid": "2ea2568a_c95fe451",
       "revId": "d131c37795e7c2937af19115574f018a4d3682c2",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "aa904f46_539e484e",
+        "filename": "av1/encoder/pyramid_me.c",
+        "patchSetId": 4
+      },
+      "lineNbr": 1112,
+      "author": {
+        "id": 7525
+      },
+      "writtenOn": "2026-11-24T19:51:34Z",
+      "side": 0,
+      "message": "I agree with Yunqing that if this assert is getting triggered unexpectedly, it might be better to fix it.",
+      "parentUuid": "2d7ebf89_040faeb5",
+      "revId": "d131c37795e7c2937af19115574f018a4d3682c2",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
