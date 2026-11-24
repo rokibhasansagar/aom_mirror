@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <array>
 #include <cstdlib>
 #include <new>
 #include <ostream>
@@ -3886,7 +3887,7 @@ class CalcVarianceStatTest
 
 TEST_P(CalcVarianceStatTest, CompareWithC) {
   static const int kSizes[] = { 4, 8, 16, 32, 64, 128 };
-  DECLARE_ALIGNED(32, uint8_t, src[128 * 128]);
+  alignas(32) std::array<uint8_t, 128 * 128> src;
 
   for (int w : kSizes) {
     for (int h : kSizes) {
@@ -3898,8 +3899,8 @@ TEST_P(CalcVarianceStatTest, CompareWithC) {
             src[r * stride + c] = rnd_.Rand8();
           }
         }
-        int64_t res_c = aom_calc_variance_stat_c(src, stride, w, h);
-        int64_t res_target = target_func_(src, stride, w, h);
+        int64_t res_c = aom_calc_variance_stat_c(src.data(), stride, w, h);
+        int64_t res_target = target_func_(src.data(), stride, w, h);
         EXPECT_EQ(res_c, res_target) << "iter=" << iter;
       }
     }
@@ -3929,7 +3930,7 @@ class CalcVarianceStatHbdTest
 
 TEST_P(CalcVarianceStatHbdTest, CompareWithC) {
   static const int kSizes[] = { 4, 8, 16, 32, 64, 128 };
-  DECLARE_ALIGNED(32, uint16_t, src[128 * 128]);
+  alignas(32) std::array<uint16_t, 128 * 128> src;
 
   for (int w : kSizes) {
     for (int h : kSizes) {
@@ -3941,8 +3942,9 @@ TEST_P(CalcVarianceStatHbdTest, CompareWithC) {
             src[r * stride + c] = rnd_.Rand16() & 0xfff;  // 12-bit
           }
         }
-        int64_t res_c = aom_highbd_calc_variance_stat_c(src, stride, w, h);
-        int64_t res_target = target_func_(src, stride, w, h);
+        int64_t res_c =
+            aom_highbd_calc_variance_stat_c(src.data(), stride, w, h);
+        int64_t res_target = target_func_(src.data(), stride, w, h);
         EXPECT_EQ(res_c, res_target) << "iter=" << iter;
       }
     }
