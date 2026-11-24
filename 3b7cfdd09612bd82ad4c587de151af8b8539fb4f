@@ -19,6 +19,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "0c6e9da9_86148778",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 48,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Added if (width \u003c 3 || height \u003c 3 || edge_thresh \u003c\u003d 0) return -1.0; and assert(bit_depth \u003e\u003d 8 \u0026\u0026 bit_depth \u003c\u003d 12); (for HBD) in the unified EstimateNoiseFromSinglePlaneHwy, and switched the threshold comparison to unsigned uint16_t with AOMMIN(edge_thresh, 65535) so large edge_thresh values cannot wrap negative.",
+      "parentUuid": "34db6898_378ac5b2",
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "7854f172_10daaab3",
@@ -33,6 +51,24 @@
       "side": 1,
       "message": "`sum_accumulator` accumulates across the entire plane in signed `int32_t` and reduces via `hn::ReduceSum(di32, sum_accumulator)` (`L137` and `L245`), which overflows at `1080p`/`4K` on high-frequency flat-gradient inputs (`gx \u003d gy \u003d 0 \u003c 50`, e.g. checkerboard `0/255` at `1920x1080`: C returns `426.13`, AVX-512 returns `-7.78`; `12-bit`: `427.80` vs `-6.11`). Negative return values below `-2.5` then cause `log(2 * noise_levels[plane] + 5.0) \u003d NaN` in `temporal_filter.c`.\n\nPlease accumulate per-column `int32_t` sums and widen/reduce to `int64_t` (or `uint64_t`, like `highbd_temporal_filter_neon.c`) once per `w` stripe outside the inner `h` loop. Also note `count_row_accum` (`L60`, `int16_t`) wraps if `height \u003e 32769`, and `(6 * count)` at `L140`/`L248` should be `6.0 * count`.",
       "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "5bb9e3b7_5fdf8d92",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 137,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Per-column sums and counts are now accumulated in uint32_t inside the row loop via WidenMulPairwiseAdd and widened to uint64_t (total_sum64 / total_count64) once per column stripe, with the final ratio computed using 6.0 * static_cast\u003cdouble\u003e(count). Verified bit-exact against C on 1920x1080 and 3840x2160 checkerboards.",
+      "parentUuid": "7854f172_10daaab3",
       "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -55,6 +91,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "2c638ac7_f37b27c1",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 367,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Vectorized tf_wgt_calc_lvl \u003d\u003d 0 for both 8-bit and high-bit-depth using ExactExpNegPdHwy (Cody-Waite range reduction + degree-12 Taylor Horner polynomial in df64, \u003c\u003d 2 ULP on [0, 7]) followed by hn::DemoteTo(di32_half, ...), and refreshed the benchmark table in the commit message.",
+      "parentUuid": "34632a3b_4e41bee1",
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "ec059f63_64e44180",
@@ -69,6 +123,24 @@
       "side": 1,
       "message": "A few performance and hygiene cleanups inside `ApplyTemporalFilterPlaneHwy` / `ApplyTemporalFilterHwy`:\n- `subblock_mses_reg[16]` and `d_factor_mul_n_decay_qr_invs[16]` pre-broadcast `32` ZMM vectors (`2 KB`), overflowing the register file (`~58-60` spills in Clang). Broadcast directly on use via `hn::Set(df64, subblock_mses_scaled[subblock_idx])`.\n- Add `assert(wgt_step \u003c\u003d (block_width \u003e\u003e 2));` (exact fit of `8` for AVX-512 on 4:2:0 32×32 chroma) and `block_width % step \u003d\u003d 0` checks so wider future targets cannot silently mis-index `subblock_idx` or overrun buffers.\n- Skipping `memset(luma_sse_sum, 0, ...)` on `plane \u003d\u003d 0` (pass `nullptr` for Y, and use direct assignment instead of `+\u003d` in the `I422`/`I444` chroma fallback loop) avoids clearing and re-reading 16 KB of zeros on every call.\n- Minor: replace `hn::Sub(zero, scaled_diff_ps)` with `hn::Neg(scaled_diff_ps)`, add `HWY_INLINE` to `ApplyTemporalFilterPlaneHwy` (`L308`/`L626`), and drop unused includes `\u003cstddef.h\u003e` (`L17`) and `\"aom_dsp/mathutils.h\"` (`L25`).",
       "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "8cf2d507_7e53d6d1",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 406,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Replaced the two 16-vector pre-broadcast arrays with 16-element scalar arrays broadcast on use via hn::Set(df64, ...), added wgt_step \u003c\u003d (block_width \u003e\u003e 2) and block_width % step \u003d\u003d 0 asserts, skipped luma_sse_sum on plane \u003d\u003d AOM_PLANE_Y (nullptr / kHasLumaSse \u003d false) with direct assignment in the I422/I444 chroma fallback loop, switched to hn::Neg, added HWY_INLINE to ApplyTemporalFilterPlaneHwy, and dropped \u003cstddef.h\u003e and \"aom_dsp/mathutils.h\".",
+      "parentUuid": "ec059f63_64e44180",
       "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -91,6 +163,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "69e2f242_f57eeb28",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 549,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Replaced reinterpret_cast\u003cconst uint32_t *\u003e with hn::BitCast(du32_vec, hn::LoadU(du16_vec, src_0 + j * 2)).",
+      "parentUuid": "af202ad1_d0b95c13",
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "0c6d7b6b_252fd19d",
@@ -105,6 +195,24 @@
       "side": 1,
       "message": "`HighbdGetSquaredErrorHwy`, `HighbdLoadAndSum5RowHwy`, `HighbdApplyTemporalFilterPlaneHwy`, and `HighbdApplyTemporalFilterHwy` duplicate the low-bit-depth implementations (~300 lines) nearly verbatim, and `EstimateNoise` / `HighbdEstimateNoise` share almost the same Sobel/Laplacian loop and scalar tail (~100 lines).\n\nPlease consolidate each pair with lightweight C++ templates (`template \u003ctypename Pixel, typename SseType\u003e` or `template \u003cbool kHighbd\u003e` with `if constexpr`) so fixes only need to land in one place. Optional perf follow-up: `HighbdEstimateNoiseFromSinglePlaneHwy` works in `int32_t` (16 px/vec), whereas 12-bit `|gx|, |gy| \u003c\u003d 16380` and `|v| \u003c\u003d 32760` fit in 16-bit lanes (`32 px/vec`, like NEON).",
       "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "be033646_e755435d",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 587,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Consolidated all five LowBD/HighBD function pairs using C++ templates (template \u003cbool kHighbd\u003e / template \u003ctypename Pixel, typename SseType\u003e), and also updated EstimateNoiseFromSinglePlaneHwy\u003ctrue\u003e to run in 16-bit lanes (32 pixels/vector on AVX-512) alongside the 8-bit path.",
+      "parentUuid": "0c6d7b6b_252fd19d",
       "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
@@ -129,6 +237,24 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "33363639_005871f6",
+        "filename": "av1/encoder/temporal_filter_hwy.h",
+        "patchSetId": 10
+      },
+      "lineNbr": 911,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Removed AOM_TF_FORCE_ALIGN_ARG_POINTER and attached extern \"C\" HWY_ATTR directly to the function definitions in MAKE_TEMPORAL_FILTER / MAKE_HIGHBD_TEMPORAL_FILTER.",
+      "parentUuid": "fa342252_9f178ce1",
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "d72fbc7d_102640b1",
         "filename": "test/temporal_filter_test.cc",
         "patchSetId": 10
@@ -141,6 +267,24 @@
       "side": 1,
       "message": "Nit: change `#if HAVE_AVX2 || HAVE_AVX512 || HAVE_NEON` to `#if HAVE_AVX2 || (CONFIG_HIGHWAY \u0026\u0026 HAVE_AVX512) || HAVE_NEON` to match the instantiation guards at `L450` and `L857` (avoids unused-variable warnings if built with `CONFIG_HIGHWAY\u003d0`). Also consider adding regression cases for the `EstimateNoise` `1920x1080` checkerboard overflow and small `width \u003c 3` / `height \u003c 3` dimensions once fixed.",
       "isAi": true,
+      "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "cdbd5854_3fd5bcdb",
+        "filename": "test/temporal_filter_test.cc",
+        "patchSetId": 10
+      },
+      "lineNbr": 356,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T18:05:09Z",
+      "side": 1,
+      "message": "Done. Updated the #if guard to (CONFIG_HIGHWAY \u0026\u0026 HAVE_AVX512) and added EstimateNoiseEdgeCases and HBDEstimateNoiseEdgeCases covering 1920x1080 checkerboards, edge_thresh edge cases, and tiny plane dimensions (width \u003c 3 / height \u003c 3).",
+      "parentUuid": "d72fbc7d_102640b1",
       "revId": "3b7cfdd09612bd82ad4c587de151af8b8539fb4f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
