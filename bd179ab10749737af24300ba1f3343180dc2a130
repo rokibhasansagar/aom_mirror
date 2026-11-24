@@ -1,0 +1,44 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "59a43636_b8dac01d",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T23:42:02Z",
+      "side": 1,
+      "message": "Overall the changes look good.\n\nA couple of non-blocking suggestions:\n- Consider adding a small two-pass VBR regression test (e.g., in `test/encode_api_test.cc`, similar to `AomediaIssue3509VbrMinSection2Percent` / `Issue559079132`) with high `rc_target_bitrate` and low framerate to lock in both the `pct_error` and `2 * base_frame_target` / `2 * avg_frame_bandwidth` paths under UBSan.\n- One minor inline comment on `av1/encoder/pass2_strategy.c`.",
+      "revId": "bd179ab10749737af24300ba1f3343180dc2a130",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "231503fd_944a18f7",
+        "filename": "av1/encoder/pass2_strategy.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 4601,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-24T23:42:02Z",
+      "side": 1,
+      "message": "Minor: consider casting the first operand before subtracting (`((int64_t)p_rc-\u003erolling_target_bits - p_rc-\u003erolling_actual_bits) * 100`, and similarly on line 4612) so the subtraction itself is also done in `int64_t` rather than relying on `rolling_actual_bits \u003e\u003d 0`.",
+      "range": {
+        "startLine": 4598,
+        "startChar": 0,
+        "endLine": 4601,
+        "endChar": 9999
+      },
+      "revId": "bd179ab10749737af24300ba1f3343180dc2a130",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
