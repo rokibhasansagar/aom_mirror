@@ -73,6 +73,10 @@ function(add_intrinsics_object_library flag opt_name target_to_update sources)
     target_compile_options(${target_name} PUBLIC ${flag})
   endif()
 
+  if(CONFIG_HIGHWAY)
+    target_link_libraries(${target_name} PRIVATE aom_hwy)
+  endif()
+
   # GCC has a bug where it drops tokens after escaped quotes inside macros. This
   # causes the static assert statement in HWY_BEFORE_NAMESPACE() and
   # HWY_AFTER_NAMESPACE() to be dropped, leaving a stray semicolon which
