@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ee0f0829_2d3dae0a",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 2
+      },
+      "lineNbr": 20,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-25T04:31:49Z",
+      "side": 1,
+      "message": "I guess all this is needed to use the new functions, but it\u0027s quite involved. It would have been nice to introduce the use of the new function and then refactor so the change was clearer.",
+      "revId": "76efa550a9bd64c6b2db419b9940d099c0605d43",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "7f6707a7_6e6629cc",
+        "filename": "av1/encoder/encodemb.c",
+        "patchSetId": 2
+      },
+      "lineNbr": 701,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-25T04:31:49Z",
+      "side": 1,
+      "message": "There\u0027s really no consistency about struct name casing.",
+      "revId": "76efa550a9bd64c6b2db419b9940d099c0605d43",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
