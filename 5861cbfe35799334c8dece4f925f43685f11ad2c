@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "5984faec_02f87318",
+        "filename": "av1/encoder/x86/pickrst_avx2.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 243,
+      "author": {
+        "id": 9545
+      },
+      "writtenOn": "2026-11-25T22:48:16Z",
+      "side": 1,
+      "message": "I suggest moving this block of new code to where the original code was. This way we may be able to see some diffs from the original code (although that seems unlikely because this seems like a complete rewrite).",
+      "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9724aefc_ecee5b7a",
+        "filename": "av1/encoder/x86/pickrst_avx2.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 267,
+      "author": {
+        "id": 9545
+      },
+      "writtenOn": "2026-11-25T22:48:16Z",
+      "side": 1,
+      "message": "Compared with the original code, the new code has fewer comments that describe how it works. (For example, see acc_stat_highbd_avx2() in the original code.) Please make sure that the new code has the appropriate amount of comments. (We don\u0027t need to comment excessively.)",
+      "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
