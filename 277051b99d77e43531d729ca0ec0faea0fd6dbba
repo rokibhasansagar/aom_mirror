@@ -26,6 +26,31 @@
     {
       "unresolved": false,
       "key": {
+        "uuid": "80244dc3_dd316570",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 6
+      },
+      "lineNbr": 10,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-25T16:29:43Z",
+      "side": 1,
+      "message": "Ack — splitting predict_intra_block_facade_filter_intra() out of line keeps the hot luma facade small when filter-intra is disabled (e.g., realtime) while still skipping the extra directional/edge checks when it is active.",
+      "parentUuid": "2c661c73_cc5613cb",
+      "range": {
+        "startLine": 10,
+        "startChar": 38,
+        "endLine": 10,
+        "endChar": 50
+      },
+      "isAi": true,
+      "revId": "277051b99d77e43531d729ca0ec0faea0fd6dbba",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
         "uuid": "45fcac90_8001b602",
         "filename": "av1/common/reconintra.c",
         "patchSetId": 6
