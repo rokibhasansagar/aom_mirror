@@ -18,6 +18,7 @@ print <<EOF
 #include "aom_dsp/odintrin.h"
 #include "aom_dsp/txfm_common.h"
 #include "av1/common/av1_txfm.h"
+#include "av1/common/cdef_block.h"
 #include "av1/common/common.h"
 #include "av1/common/convolve.h"
 #include "av1/common/enums.h"
@@ -583,6 +584,10 @@ if (aom_config("CONFIG_AV1_ENCODER") eq "yes") {
     add_proto qw/int av1_denoiser_filter/, "const uint8_t *sig, int sig_stride, const uint8_t *mc_avg, int mc_avg_stride, uint8_t *avg, int avg_stride, int increase_denoising, BLOCK_SIZE bs, int motion_magnitude";
     specialize qw/av1_denoiser_filter neon sse2/;
   }
+
+  # CDEF search
+  add_proto qw/void av1_cdef_mse_calc_block_lvl4/, "const uint16_t *in, const uint8_t *ref_buffer, int ref_stride, int row, int col, const cdef_list *dlist, int cdef_count, int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int var[CDEF_NBLOCKS][CDEF_NBLOCKS], int damping, int pli, int xdec, uint64_t mse[4]";
+  specialize qw/av1_cdef_mse_calc_block_lvl4 avx2/;
 }
 # end encoder functions
 
