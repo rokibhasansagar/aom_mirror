@@ -301,9 +301,9 @@ if(CONFIG_HIGHWAY)
               "${AOM_ROOT}/third_party/highway/hwy/contrib/dot/dot-inl.h"
               "${AOM_ROOT}/third_party/highway/hwy/contrib/image/image.h"
               "${AOM_ROOT}/third_party/highway/hwy/contrib/math/math-inl.h")
-  add_definitions(-DHWY_HEADER_ONLY -DHWY_DISABLE_PCLMUL_AES)
   add_library(aom_hwy OBJECT ${AOM_HIGHWAY_SOURCES})
   set_target_properties(aom_hwy PROPERTIES LINKER_LANGUAGE CXX)
+  target_compile_definitions(aom_hwy PUBLIC HWY_HEADER_ONLY HWY_DISABLE_PCLMUL_AES)
   set(AOM_LIB_TARGETS ${AOM_LIB_TARGETS} aom_hwy)
 endif()
 
