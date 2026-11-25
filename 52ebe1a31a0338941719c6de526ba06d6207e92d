@@ -34,6 +34,25 @@
       "parentUuid": "65b24847_3d6cb86d",
       "revId": "52ebe1a31a0338941719c6de526ba06d6207e92d",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "41e98c58_1ba863b6",
+        "filename": "av1/encoder/encoder_alloc.h",
+        "patchSetId": 1
+      },
+      "lineNbr": 356,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-25T16:12:06Z",
+      "side": 1,
+      "message": "Yes, intended as noted in the function comment — passing SEARCH_PARTITION in teardown ensures all partition sub-trees are freed cleanly without tripping VAR_BASED_PARTITION debug asserts.",
+      "parentUuid": "e038986b_3a7b0928",
+      "isAi": true,
+      "revId": "52ebe1a31a0338941719c6de526ba06d6207e92d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
