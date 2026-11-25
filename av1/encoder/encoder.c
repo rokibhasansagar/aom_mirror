@@ -2138,14 +2138,14 @@ uint8_t av1_find_dominant_value(const uint8_t *src, int stride, int rows,
   uint8_t dominant_value = 0;
 
   for (int r = 0; r < rows; ++r) {
+    const uint8_t *row = src + r * (ptrdiff_t)stride;
     for (int c = 0; c < cols; ++c) {
-      const uint8_t value = src[r * (ptrdiff_t)stride + c];
+      const uint8_t value = row[c];
+      const uint32_t cnt = ++value_count[value];
 
-      value_count[value]++;
-
-      if (value_count[value] > dominant_value_count) {
+      if (cnt > dominant_value_count) {
         dominant_value = value;
-        dominant_value_count = value_count[value];
+        dominant_value_count = cnt;
       }
     }
   }
@@ -2175,6 +2175,47 @@ uint8_t av1_find_dominant_value(const uint8_t *src, int stride, int rows,
  */
 void av1_dilate_block(const uint8_t *src, int src_stride, uint8_t *dilated,
                       int dilated_stride, int rows, int cols) {
+  if (LIKELY(rows == 16 && cols == 16)) {
+    // Breaking once dominant_value_count > 128 at row end bounds every bin
+    // count to <= 144, so uint8_t cannot overflow and strict-majority tie
+    // breaking matches av1_find_dominant_value() exactly.
+    uint8_t value_count[256];
+    memset(value_count, 0, sizeof(value_count));
+    uint32_t dominant_value_count = 0;
+    uint8_t dominant_value = 0;
+    for (int r = 0; r < 16; ++r) {
+      const uint8_t *row = src + r * (ptrdiff_t)src_stride;
+      for (int c = 0; c < 16; ++c) {
+        const uint8_t val = row[c];
+        const uint32_t cnt = ++value_count[val];
+        if (cnt > dominant_value_count) {
+          dominant_value = val;
+          dominant_value_count = cnt;
+        }
+      }
+      if (dominant_value_count > 128) break;
+    }
+
+    uint16_t h_row[16];
+    for (int r = 0; r < 16; ++r) {
+      const uint8_t *row = src + r * (ptrdiff_t)src_stride;
+      uint16_t eq = 0;
+      for (int c = 0; c < 16; ++c) {
+        eq |= (uint16_t)((unsigned int)(row[c] == dominant_value) << c);
+      }
+      h_row[r] = eq | (uint16_t)(eq << 1) | (uint16_t)(eq >> 1);
+    }
+    for (int r = 0; r < 16; ++r) {
+      const uint16_t m =
+          h_row[r] | (r > 0 ? h_row[r - 1] : 0) | (r < 15 ? h_row[r + 1] : 0);
+      const uint8_t *srow = src + r * (ptrdiff_t)src_stride;
+      uint8_t *drow = dilated + r * (ptrdiff_t)dilated_stride;
+      for (int c = 0; c < 16; ++c) {
+        drow[c] = (m & (1u << c)) ? dominant_value : srow[c];
+      }
+    }
+    return;
+  }
   uint8_t dominant_value = av1_find_dominant_value(src, src_stride, rows, cols);
 
   for (int r = 0; r < rows; ++r) {
@@ -2227,47 +2268,38 @@ void av1_dilate_block(const uint8_t *src, int src_stride, uint8_t *dilated,
   }
 }
 
-/*!\brief Estimates if the source frame is a candidate to enable palette mode
- * and intra block copy, with an accurate detection of anti-aliased text and
- * graphics.
- *
- * Screen content detection is done by dividing frame's luma plane (Y) into
- * small blocks, counting how many unique colors each block contains and
- * their per-pixel variance, and classifying these blocks into three main
- * categories:
- * 1. Palettizable blocks, low variance (can use palette mode)
- * 2. Palettizable blocks, high variance (can use palette mode and IntraBC)
- * 3. Non palettizable, photo-like blocks (can neither use palette mode nor
- *    IntraBC)
- * Finally, this function decides whether the frame could benefit from
- * enabling palette mode with or without IntraBC, based on the ratio of the
- * three categories mentioned above.
- */
-static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
-                                                       FeatureFlags *features) {
+// Per-strip worker of estimate_screen_content_antialiasing_aware(): classifies
+// the 16x16 luma blocks whose top row lies in [r_begin, r_end) and accumulates
+// the integer block counts. Strips are independent and the counts are summed,
+// so splitting the frame across threads is exactly equivalent to the serial
+// scan.
+/*!\cond */
+typedef struct {
+  const AV1_COMP *cpi;
+  const MACROBLOCKD *xd;
+  const uint8_t *src;
+  int stride;
+  int width;
+  int use_hbd;
+  int bd;
+  int fast_detection;
+  int r_begin;
+  int r_end;
+#ifdef OUTPUT_SCR_DET_MODE2_STATS
+  FILE *stats_file;
+#endif
+  int64_t count_palette;
+  int64_t count_intrabc;
+  int64_t count_photo;
+} ScreenContentStrip;
+/*!\endcond */
+
+static void screen_content_strip(ScreenContentStrip *job) {
   enum {
     kBlockWidth = 16,
     kBlockHeight = 16,
     kBlockArea = kBlockWidth * kBlockHeight
   };
-
-  const bool fast_detection =
-      cpi->sf.hl_sf.screen_detection_mode2_fast_detection;
-  const AV1_COMMON *const cm = &cpi->common;
-  const MACROBLOCKD *const xd = &cpi->td.mb.e_mbd;
-  const uint8_t *src = cpi->unfiltered_source->y_buffer;
-  assert(src != NULL);
-  const int use_hbd = cpi->unfiltered_source->flags & YV12_FLAG_HIGHBITDEPTH;
-  const int stride = cpi->unfiltered_source->y_stride;
-  const int width = cpi->unfiltered_source->y_width;
-  const int height = cpi->unfiltered_source->y_height;
-  const int64_t area = (int64_t)width * height;
-  const int bd = cm->seq_params->bit_depth;
-  // Holds the down-converted block to 8 bit (if source is HBD)
-  uint8_t downconv_blk[kBlockArea];
-  // Holds the block after a round of dilation
-  uint8_t dilated_blk[kBlockArea];
-
   // These threshold values are selected experimentally
   // Detects text and glyphs without anti-aliasing, and graphics with a 4-color
   // palette
@@ -2280,46 +2312,29 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
   const int kComplexFinalColorThresh = 6;
   // Threshold used to classify low-variance and high-variance blocks
   const int kVarThresh = 5;
-  // Count of blocks that are candidates for using palette mode
-  int64_t count_palette = 0;
-  // Count of blocks that are candidates for using IntraBC
-  int64_t count_intrabc = 0;
-  // Count of "photo-like" blocks (i.e. can't use palette mode or IntraBC)
-  int64_t count_photo = 0;
-
-#ifdef OUTPUT_SCR_DET_MODE2_STATS
-  FILE *stats_file;
-  stats_file = fopen("scrdetm2.stt", "a");
-
-  fprintf(stats_file, "\n");
-  fprintf(stats_file, "Screen detection mode 2 image map legend\n");
-  if (fast_detection) {
-    fprintf(stats_file, "Fast detection enabled\n");
-  }
-  fprintf(stats_file,
-          "-------------------------------------------------------\n");
-  fprintf(stats_file,
-          "S: simple block, high var    C: complex block, high var\n");
-  fprintf(stats_file,
-          "-: simple block, low var     =: complex block, low var \n");
-  fprintf(stats_file,
-          "x: photo-like block          .: non-palettizable block \n");
-  fprintf(stats_file,
-          "(whitespace): solid block                              \n");
-  fprintf(stats_file,
-          "-------------------------------------------------------\n");
-#endif
-
-  // Skip every other block and weigh each block twice as much when performing
-  // fast detection
+  const AV1_COMP *const cpi = job->cpi;
+  const MACROBLOCKD *const xd = job->xd;
+  const uint8_t *const src = job->src;
+  const int stride = job->stride;
+  const int width = job->width;
+  const int use_hbd = job->use_hbd;
+  const int bd = job->bd;
+  const int fast_detection = job->fast_detection;
   const int multiplier = fast_detection ? 2 : 1;
+#ifdef OUTPUT_SCR_DET_MODE2_STATS
+  FILE *const stats_file = job->stats_file;
+#endif
+  // Holds the down-converted block to 8 bit (if source is HBD)
+  uint8_t downconv_blk[kBlockArea];
+  // Holds the block after a round of dilation
+  uint8_t dilated_blk[kBlockArea];
+  int64_t count_palette = 0, count_intrabc = 0, count_photo = 0;
 
-  for (int r = 0; r + kBlockHeight <= height; r += kBlockHeight) {
+  for (int r = job->r_begin; r < job->r_end; r += kBlockHeight) {
     // Alternate skipping in a "checkerboard" pattern when performing fast
     // detection
     const int initial_col =
         (fast_detection && (r / kBlockHeight) % 2) ? kBlockWidth : 0;
-
     for (int c = initial_col; c + kBlockWidth <= width;
          c += kBlockWidth * multiplier) {
       const uint8_t *blk_src = src + r * (ptrdiff_t)stride + c;
@@ -2329,7 +2344,6 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
       // Down-convert pixels to 8-bit domain if source is HBD
       if (use_hbd) {
         const uint16_t *blk_src_hbd = CONVERT_TO_SHORTPTR(blk_src);
-
         for (int blk_r = 0; blk_r < kBlockHeight; ++blk_r) {
           for (int blk_c = 0; blk_c < kBlockWidth; ++blk_c) {
             const int downconv_val =
@@ -2355,7 +2369,6 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
         struct buf_2d buf;
         buf.stride = stride;
         buf.buf = (uint8_t *)blk_src;
-
         if (number_of_colors <= kSimpleColorThresh) {
           // Simple block detected, add to block count with no further
           // processing required
@@ -2363,7 +2376,6 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
           // Variance always comes from the source image with no down-conversion
           int var = av1_get_perpixel_variance(cpi, xd, &buf, BLOCK_16X16,
                                               AOM_PLANE_Y, use_hbd);
-
           if (var > kVarThresh) {
             ++count_intrabc;
 #ifdef OUTPUT_SCR_DET_MODE2_STATS
@@ -2382,13 +2394,11 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
               dilated_blk, kBlockWidth, /*rows=*/kBlockHeight,
               /*cols=*/kBlockWidth, kComplexFinalColorThresh,
               &number_of_colors);
-
           if (under_threshold) {
             // Variance always comes from the source image with no
             // down-conversion
             int var = av1_get_perpixel_variance(cpi, xd, &buf, BLOCK_16X16,
                                                 AOM_PLANE_Y, use_hbd);
-
             if (var > kVarThresh) {
               ++count_palette;
               ++count_intrabc;
@@ -2419,6 +2429,130 @@ static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
     fprintf(stats_file, "\n");
 #endif
   }
+  job->count_palette = count_palette;
+  job->count_intrabc = count_intrabc;
+  job->count_photo = count_photo;
+}
+
+#if CONFIG_MULTITHREAD && !defined(OUTPUT_SCR_DET_MODE2_STATS)
+static int screen_content_strip_worker_hook(void *arg1, void *arg2) {
+  (void)arg2;
+  screen_content_strip((ScreenContentStrip *)arg1);
+  return 1;
+}
+#endif  // CONFIG_MULTITHREAD && !defined(OUTPUT_SCR_DET_MODE2_STATS)
+
+/*!\brief Estimates if the source frame is a candidate to enable palette mode
+ * and intra block copy, with an accurate detection of anti-aliased text and
+ * graphics.
+ *
+ * Screen content detection is done by dividing frame's luma plane (Y) into
+ * small blocks, counting how many unique colors each block contains and
+ * their per-pixel variance, and classifying these blocks into three main
+ * categories:
+ * 1. Palettizable blocks, low variance (can use palette mode)
+ * 2. Palettizable blocks, high variance (can use palette mode and IntraBC)
+ * 3. Non palettizable, photo-like blocks (can neither use palette mode nor
+ *    IntraBC)
+ * Finally, this function decides whether the frame could benefit from
+ * enabling palette mode with or without IntraBC, based on the ratio of the
+ * three categories mentioned above.
+ */
+static void estimate_screen_content_antialiasing_aware(AV1_COMP *cpi,
+                                                       FeatureFlags *features) {
+  enum {
+    kBlockWidth = 16,
+    kBlockHeight = 16,
+    kBlockArea = kBlockWidth * kBlockHeight
+  };
+  const AV1_COMMON *const cm = &cpi->common;
+  const uint8_t *src = cpi->unfiltered_source->y_buffer;
+  assert(src != NULL);
+  const int width = cpi->unfiltered_source->y_width;
+  const int height = cpi->unfiltered_source->y_height;
+  const int64_t area = (int64_t)width * height;
+  const int fast_detection =
+      cpi->sf.hl_sf.screen_detection_mode2_fast_detection;
+  const int multiplier = fast_detection ? 2 : 1;
+  const int num_block_rows = height / kBlockHeight;
+
+#ifdef OUTPUT_SCR_DET_MODE2_STATS
+  FILE *stats_file = fopen("scrdetm2.stt", "a");
+  fprintf(stats_file, "\n");
+  fprintf(stats_file, "Screen detection mode 2 image map legend\n");
+  if (fast_detection) {
+    fprintf(stats_file, "Fast detection enabled\n");
+  }
+  fprintf(stats_file,
+          "-------------------------------------------------------\n");
+  fprintf(stats_file,
+          "S: simple block, high var    C: complex block, high var\n");
+  fprintf(stats_file,
+          "-: simple block, low var     =: complex block, low var \n");
+  fprintf(stats_file,
+          "x: photo-like block          .: non-palettizable block \n");
+  fprintf(stats_file,
+          "(whitespace): solid block                              \n");
+  fprintf(stats_file,
+          "-------------------------------------------------------\n");
+#endif
+
+  enum { kMaxStrips = 16 };
+  ScreenContentStrip jobs[kMaxStrips];
+  int num_strips = 1;
+#if CONFIG_MULTITHREAD && !defined(OUTPUT_SCR_DET_MODE2_STATS)
+  const int max_workers =
+      AOMMIN(cpi->mt_info.num_workers, cpi->oxcf.max_threads);
+  if (cpi->mt_info.workers != NULL && max_workers > 1 && num_block_rows >= 8) {
+    num_strips = AOMMIN(AOMMIN(max_workers, kMaxStrips), num_block_rows / 4);
+    if (num_strips < 1) num_strips = 1;
+  }
+#endif
+  for (int i = 0; i < num_strips; ++i) {
+    ScreenContentStrip *job = &jobs[i];
+    job->cpi = cpi;
+    job->xd = &cpi->td.mb.e_mbd;
+    job->src = src;
+    job->stride = cpi->unfiltered_source->y_stride;
+    job->width = width;
+    job->use_hbd = cpi->unfiltered_source->flags & YV12_FLAG_HIGHBITDEPTH;
+    job->bd = cm->seq_params->bit_depth;
+    job->fast_detection = fast_detection;
+    job->r_begin =
+        (int)((int64_t)num_block_rows * i / num_strips) * kBlockHeight;
+    job->r_end =
+        (int)((int64_t)num_block_rows * (i + 1) / num_strips) * kBlockHeight;
+#ifdef OUTPUT_SCR_DET_MODE2_STATS
+    job->stats_file = stats_file;
+#endif
+    job->count_palette = 0;
+    job->count_intrabc = 0;
+    job->count_photo = 0;
+  }
+#if CONFIG_MULTITHREAD && !defined(OUTPUT_SCR_DET_MODE2_STATS)
+  const AVxWorkerInterface *const winterface =
+      (num_strips > 1) ? aom_get_worker_interface() : NULL;
+  for (int i = 1; i < num_strips; ++i) {
+    AVxWorker *const worker = &cpi->mt_info.workers[i];
+    worker->hook = screen_content_strip_worker_hook;
+    worker->data1 = &jobs[i];
+    worker->data2 = NULL;
+    worker->had_error = 0;
+    winterface->launch(worker);
+  }
+#endif
+  screen_content_strip(&jobs[0]);
+  int64_t count_palette = jobs[0].count_palette;
+  int64_t count_intrabc = jobs[0].count_intrabc;
+  int64_t count_photo = jobs[0].count_photo;
+#if CONFIG_MULTITHREAD && !defined(OUTPUT_SCR_DET_MODE2_STATS)
+  for (int i = 1; i < num_strips; ++i) {
+    winterface->sync(&cpi->mt_info.workers[i]);
+    count_palette += jobs[i].count_palette;
+    count_intrabc += jobs[i].count_intrabc;
+    count_photo += jobs[i].count_photo;
+  }
+#endif
 
   // Normalize counts to account for the blocks that were skipped
   if (fast_detection) {

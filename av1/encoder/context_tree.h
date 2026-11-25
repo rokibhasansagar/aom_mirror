@@ -25,12 +25,14 @@ extern "C" {
 struct AV1_PRIMARY;
 struct AV1_COMP;
 struct AV1Common;
+struct PmcPool;
 struct ThreadData;
 
 typedef struct {
   tran_low_t *coeff_buf[MAX_MB_PLANE];
   tran_low_t *qcoeff_buf[MAX_MB_PLANE];
   tran_low_t *dqcoeff_buf[MAX_MB_PLANE];
+  struct PmcPool *pmc_pool;
 } PC_TREE_SHARED_BUFFERS;
 
 // Structure to hold snapshot of coding context during the mode picking process
@@ -108,7 +110,8 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs);
 PC_TREE *av1_alloc_pc_tree_node(BLOCK_SIZE bsize);
 void av1_free_pc_tree_recursive(PC_TREE *tree, int num_planes, int keep_best,
                                 int keep_none,
-                                PARTITION_SEARCH_TYPE partition_search_type);
+                                PARTITION_SEARCH_TYPE partition_search_type,
+                                PC_TREE_SHARED_BUFFERS *shared_bufs);
 
 PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
                                  BLOCK_SIZE bsize,

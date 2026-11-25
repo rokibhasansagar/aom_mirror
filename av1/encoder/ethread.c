@@ -116,17 +116,45 @@ void av1_row_mt_sync_write_dummy(AV1EncRowMultiThreadSync *row_mt_sync, int r,
   (void)cols;
 }
 
+#if CONFIG_MULTITHREAD
+#if defined(__ATOMIC_ACQUIRE) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
+#define AOM_ROW_MT_HAVE_ATOMICS 1
+static inline int row_mt_load_acquire(const int *ptr) {
+  return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
+}
+
+static inline int row_mt_load_relaxed(const int *ptr) {
+  return __atomic_load_n(ptr, __ATOMIC_RELAXED);
+}
+
+static inline void row_mt_store_release(int *ptr, int val) {
+  __atomic_store_n(ptr, val, __ATOMIC_RELEASE);
+}
+#else
+#define AOM_ROW_MT_HAVE_ATOMICS 0
+static inline int row_mt_load_relaxed(const int *ptr) { return *ptr; }
+
+static inline void row_mt_store_release(int *ptr, int val) { *ptr = val; }
+#endif
+#endif  // CONFIG_MULTITHREAD
+
 void av1_row_mt_sync_read(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c) {
 #if CONFIG_MULTITHREAD
-  const int nsync = row_mt_sync->sync_range;
-
   if (r) {
+    const int min_finished = c + row_mt_sync->sync_range +
+                             row_mt_sync->intrabc_extra_top_right_sb_delay;
+    const int *const finished_col = &row_mt_sync->num_finished_cols[r - 1];
+#if AOM_ROW_MT_HAVE_ATOMICS
+    if (LIKELY(row_mt_load_acquire(finished_col) >= min_finished)) {
+      return;
+    }
+#endif
     pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r - 1];
+    pthread_cond_t *const cond = &row_mt_sync->cond_[r - 1];
     pthread_mutex_lock(mutex);
 
-    while (c > row_mt_sync->num_finished_cols[r - 1] - nsync -
-                   row_mt_sync->intrabc_extra_top_right_sb_delay) {
-      pthread_cond_wait(&row_mt_sync->cond_[r - 1], mutex);
+    while (row_mt_load_relaxed(finished_col) < min_finished) {
+      pthread_cond_wait(cond, mutex);
     }
     pthread_mutex_unlock(mutex);
   }
@@ -147,24 +175,27 @@ void av1_row_mt_sync_write(AV1EncRowMultiThreadSync *row_mt_sync, int r, int c,
 
   if (c < cols - 1) {
     cur = c;
-    if (c % nsync) sig = 0;
+    if (nsync > 1 && (c % nsync)) sig = 0;
   } else {
     cur = cols + nsync + row_mt_sync->intrabc_extra_top_right_sb_delay;
   }
 
   if (sig) {
-    pthread_mutex_lock(&row_mt_sync->mutex_[r]);
+    pthread_mutex_t *const mutex = &row_mt_sync->mutex_[r];
+    pthread_mutex_lock(mutex);
 
     // When a thread encounters an error, num_finished_cols[r] is set to maximum
     // column number. In this case, the AOMMAX operation here ensures that
     // num_finished_cols[r] is not overwritten with a smaller value thus
     // preventing the infinite waiting of threads in the relevant sync_read()
     // function.
-    row_mt_sync->num_finished_cols[r] =
-        AOMMAX(row_mt_sync->num_finished_cols[r], cur);
+    const int prev_cols =
+        row_mt_load_relaxed(&row_mt_sync->num_finished_cols[r]);
+    const int next_cols = AOMMAX(prev_cols, cur);
+    row_mt_store_release(&row_mt_sync->num_finished_cols[r], next_cols);
 
     pthread_cond_signal(&row_mt_sync->cond_[r]);
-    pthread_mutex_unlock(&row_mt_sync->mutex_[r]);
+    pthread_mutex_unlock(mutex);
   }
 #else
   (void)row_mt_sync;
@@ -744,7 +775,8 @@ static int enc_row_mt_worker_hook(void *arg1, void *unused) {
     launch_loop_filter_rows(cm, thread_data, enc_row_mt, mib_size_log2);
   }
   av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm), 0, 0,
-                             cpi->sf.part_sf.partition_search_type);
+                             cpi->sf.part_sf.partition_search_type,
+                             &thread_data->td->shared_coeff_buf);
   thread_data->td->pc_root = NULL;
   error_info->setjmp = 0;
   return 1;
@@ -795,7 +827,8 @@ static int enc_worker_hook(void *arg1, void *arg2) {
   }
 
   av1_free_pc_tree_recursive(thread_data->td->pc_root, av1_num_planes(cm), 0, 0,
-                             cpi->sf.part_sf.partition_search_type);
+                             cpi->sf.part_sf.partition_search_type,
+                             &thread_data->td->shared_coeff_buf);
   thread_data->td->pc_root = NULL;
   error_info->setjmp = 0;
   return 1;

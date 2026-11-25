@@ -353,7 +353,7 @@ static inline void dealloc_compressor_data(AV1_COMP *cpi) {
 #endif
 
   av1_free_pc_tree_recursive(cpi->td.pc_root, num_planes, 0, 0,
-                             cpi->sf.part_sf.partition_search_type);
+                             cpi->sf.part_sf.partition_search_type, NULL);
   cpi->td.pc_root = NULL;
 
   for (int i = 0; i < 2; i++) {
@@ -629,7 +629,8 @@ static inline void free_thread_data(AV1_PRIMARY *ppi) {
     aom_free(td->mb.rdcost);
     td->mb.rdcost = NULL;
 #endif
-    av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0, SEARCH_PARTITION);
+    av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0, SEARCH_PARTITION,
+                               NULL);
     td->pc_root = NULL;
     av1_dealloc_mb_wiener_var_pred_buf(td);
     aom_free(td);

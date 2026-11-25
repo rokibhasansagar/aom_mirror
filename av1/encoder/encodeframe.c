@@ -217,14 +217,49 @@ void av1_setup_src_planes(MACROBLOCK *x, const YV12_BUFFER_CONFIG *src,
   // Set current frame pointer.
   x->e_mbd.cur_buf = src;
 
-  // We use AOMMIN(num_planes, MAX_MB_PLANE) instead of num_planes to quiet
-  // the static analysis warnings.
-  for (int i = 0; i < AOMMIN(num_planes, MAX_MB_PLANE); i++) {
-    const int is_uv = i > 0;
-    setup_pred_plane(
-        &x->plane[i].src, bsize, src->buffers[i], src->crop_widths[is_uv],
-        src->crop_heights[is_uv], src->strides[is_uv], mi_row, mi_col, NULL,
-        x->e_mbd.plane[i].subsampling_x, x->e_mbd.plane[i].subsampling_y);
+  const int end = AOMMIN(num_planes, MAX_MB_PLANE);
+  if (end > 0) {
+    struct buf_2d *const dst0 = &x->plane[0].src;
+    uint8_t *const buf0 = src->buffers[0];
+    const int stride0 = src->strides[0];
+    dst0->buf =
+        buf0 + (int64_t)(MI_SIZE * mi_row) * stride0 + (MI_SIZE * mi_col);
+    dst0->buf0 = buf0;
+    dst0->width = src->crop_widths[0];
+    dst0->height = src->crop_heights[0];
+    dst0->stride = stride0;
+  }
+  if (end > 1) {
+    const int ss_x = x->e_mbd.plane[1].subsampling_x;
+    const int ss_y = x->e_mbd.plane[1].subsampling_y;
+    const int uv_row = (ss_y && (mi_row & 0x01) && (mi_size_high[bsize] == 1))
+                           ? mi_row - 1
+                           : mi_row;
+    const int uv_col = (ss_x && (mi_col & 0x01) && (mi_size_wide[bsize] == 1))
+                           ? mi_col - 1
+                           : mi_col;
+    const int uv_stride = src->strides[1];
+    const int uv_width = src->crop_widths[1];
+    const int uv_height = src->crop_heights[1];
+    const int64_t uv_offset =
+        (int64_t)((MI_SIZE * uv_row) >> ss_y) * uv_stride +
+        ((MI_SIZE * uv_col) >> ss_x);
+    struct buf_2d *const dst1 = &x->plane[1].src;
+    uint8_t *const buf1 = src->buffers[1];
+    dst1->buf = buf1 + uv_offset;
+    dst1->buf0 = buf1;
+    dst1->width = uv_width;
+    dst1->height = uv_height;
+    dst1->stride = uv_stride;
+    if (end > 2) {
+      struct buf_2d *const dst2 = &x->plane[2].src;
+      uint8_t *const buf2 = src->buffers[2];
+      dst2->buf = buf2 + uv_offset;
+      dst2->buf0 = buf2;
+      dst2->width = uv_width;
+      dst2->height = uv_height;
+      dst2->stride = uv_stride;
+    }
   }
 }
 
@@ -902,7 +937,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
-                               sf->part_sf.partition_search_type);
+                               sf->part_sf.partition_search_type,
+                               &td->shared_coeff_buf);
     td->pc_root = NULL;
 #if CONFIG_COLLECT_COMPONENT_TIMING
     end_timing(cpi, rd_use_partition_time);
@@ -922,7 +958,8 @@ static inline void encode_rd_sb(AV1_COMP *cpi, ThreadData *td,
     av1_rd_use_partition(cpi, td, tile_data, mi, tp, mi_row, mi_col, sb_size,
                          &dummy_rate, &dummy_dist, 1, td->pc_root);
     av1_free_pc_tree_recursive(td->pc_root, num_planes, 0, 0,
-                               sf->part_sf.partition_search_type);
+                               sf->part_sf.partition_search_type,
+                               &td->shared_coeff_buf);
     td->pc_root = NULL;
   } else {
     // The most exhaustive recursive partition search
@@ -2740,7 +2777,8 @@ static inline void encode_frame_internal(AV1_COMP *cpi) {
 
       encode_tiles(cpi);
       av1_free_pc_tree_recursive(td->pc_root, av1_num_planes(cm), 0, 0,
-                                 cpi->sf.part_sf.partition_search_type);
+                                 cpi->sf.part_sf.partition_search_type,
+                                 &td->shared_coeff_buf);
       td->pc_root = NULL;
     }
   }
