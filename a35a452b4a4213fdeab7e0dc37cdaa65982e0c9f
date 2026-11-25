@@ -16,6 +16,24 @@
       "message": "For this patch, on top of https://aomedia-review.git.corp.google.com/c/aom/+/220701/3 (the first one in the chain), I see some encode_time regression ~5% for screen speed 11 on some tests. This is on latest code, with cherry-pick of 220701 and this one (220862). Can you run some tests and check. I didn\u0027t see any regression from the first one (22070).\n\nThe command line we used is:\n --profile\u003d0 --kf-max-dist\u003d90000  --end-usage\u003dcbr --cpu-used\u003d11 --min-q\u003d2 --max-q\u003d52 --undershoot-pct\u003d50 --overshoot-pct\u003d50 --buf-sz\u003d1000 --buf-initial-sz\u003d500 --buf-optimal-sz\u003d600 --max-intra-rate\u003d300 --passes\u003d1 --rt --lag-in-frames\u003d0  --error-resilient\u003d0 --tile-columns\u003d0 --aq-mode\u003d3 --enable-obmc\u003d0 --enable-global-motion\u003d0 --enable-warped-motion\u003d0 --deltaq-mode\u003d0 --enable-tpl-model\u003d0 --mode-cost-upd-freq\u003d3 --coeff-cost-upd-freq\u003d3  --enable-ref-frame-mvs\u003d0 --mv-cost-upd-freq\u003d3 --dv-cost-upd-freq\u003d3 --enable-order-hint\u003d0 --enable-palette\u003d1 --enable-intrabc\u003d0 --tune-content\u003dscreen --threads\u003d0\n \nClips are 1080p screen with slide changes and scrolling, some with video playing in the screen. Bitrates range from 400k to 2000k.",
       "revId": "a35a452b4a4213fdeab7e0dc37cdaa65982e0c9f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "48787bf9_4932a1fd",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 3
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5220824
+      },
+      "writtenOn": "2026-11-25T19:29:30Z",
+      "side": 1,
+      "message": "Hey, thanks for the review. I reproduced it, give me pls some time",
+      "parentUuid": "69dbfbed_26936b5d",
+      "revId": "a35a452b4a4213fdeab7e0dc37cdaa65982e0c9f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
