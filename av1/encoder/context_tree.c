@@ -10,9 +10,25 @@
  */
 
 #include "av1/encoder/context_tree.h"
+
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/encoder/encoder.h"
 #include "av1/encoder/rd.h"
-#include <assert.h>
+
+static_assert(offsetof(PC_TREE, none) ==
+                  (sizeof(BLOCK_SIZE) > 2 ? 8 : sizeof(void *)),
+              "from_arena must fit in existing PC_TREE padding");
+static_assert((sizeof(PmcPoolHeader) & 31) == 0,
+              "PmcPoolHeader must preserve 32-byte alignment of coeff_buf[0]");
+static_assert(offsetof(PICK_MODE_CONTEXT, mic) == 0 &&
+                  offsetof(PICK_MODE_CONTEXT, color_index_map) >
+                      offsetof(PICK_MODE_CONTEXT, mbmi_ext_best),
+              "av1_zero_pmc_fast assumes mic/mbmi_ext_best precede "
+              "color_index_map");
 
 void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,
                            PICK_MODE_CONTEXT *src_ctx) {
@@ -42,8 +58,16 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
   for (int i = 0; i < num_planes; i++) {
     const int max_num_pix =
         (i == AOM_PLANE_Y) ? max_sb_square_y : max_sb_square_uv;
-    AOM_CHECK_MEM_ERROR(error, shared_bufs->coeff_buf[i],
-                        aom_memalign(32, max_num_pix * sizeof(tran_low_t)));
+    const size_t extra = (i == AOM_PLANE_Y) ? sizeof(PmcPoolHeader) : 0;
+    AOM_CHECK_MEM_ERROR(
+        error, shared_bufs->coeff_buf[i],
+        aom_memalign(32, extra + max_num_pix * sizeof(tran_low_t)));
+    if (i == AOM_PLANE_Y) {
+      memset(shared_bufs->coeff_buf[0], 0, sizeof(PmcPoolHeader));
+      shared_bufs->coeff_buf[0] =
+          (tran_low_t *)((uint8_t *)shared_bufs->coeff_buf[0] +
+                         sizeof(PmcPoolHeader));
+    }
     AOM_CHECK_MEM_ERROR(error, shared_bufs->qcoeff_buf[i],
                         aom_memalign(32, max_num_pix * sizeof(tran_low_t)));
     AOM_CHECK_MEM_ERROR(error, shared_bufs->dqcoeff_buf[i],
@@ -51,8 +75,41 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
   }
 }
 
+static void free_pmc_bucket_list(PICK_MODE_CONTEXT **head, uint8_t *count) {
+  PICK_MODE_CONTEXT *cur = *head;
+  while (cur != NULL) {
+    PICK_MODE_CONTEXT *next = av1_pmc_get_next_free(cur);
+    aom_free(cur);
+    cur = next;
+  }
+  *head = NULL;
+  *count = 0;
+}
+
+void av1_pmc_pool_drain_pal(PmcPoolHeader *pool) {
+  if (pool == NULL || !pool->has_pal_cached) return;
+  for (int idx = 0; idx < PMC_POOL_NUM_SIZES; ++idx) {
+    free_pmc_bucket_list(&pool->pmc_free[1][idx], &pool->count[1][idx]);
+  }
+  pool->has_pal_cached = 0;
+}
+
 void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
-  for (int i = 0; i < 3; i++) {
+  if (shared_bufs->coeff_buf[0] != NULL) {
+    PmcPoolHeader *pool = av1_pmc_pool_from_coeff(shared_bufs->coeff_buf[0]);
+    for (int pal = 0; pal < PMC_POOL_NUM_PAL; ++pal) {
+      for (int idx = 0; idx < PMC_POOL_NUM_SIZES; ++idx) {
+        free_pmc_bucket_list(&pool->pmc_free[pal][idx], &pool->count[pal][idx]);
+      }
+    }
+    aom_free(pool);
+    shared_bufs->coeff_buf[0] = NULL;
+  }
+  aom_free(shared_bufs->qcoeff_buf[0]);
+  aom_free(shared_bufs->dqcoeff_buf[0]);
+  shared_bufs->qcoeff_buf[0] = NULL;
+  shared_bufs->dqcoeff_buf[0] = NULL;
+  for (int i = 1; i < 3; i++) {
     aom_free(shared_bufs->coeff_buf[i]);
     aom_free(shared_bufs->qcoeff_buf[i]);
     aom_free(shared_bufs->dqcoeff_buf[i]);
@@ -62,23 +119,18 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
   }
 }
 
-PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
-                                 BLOCK_SIZE bsize,
-                                 PC_TREE_SHARED_BUFFERS *shared_bufs) {
-  const AV1_COMMON *const cm = &cpi->common;
-  const int num_planes = av1_num_planes(cm);
-  const int num_pix = block_size_wide[bsize] * block_size_high[bsize];
-  const int num_blk = num_pix / 16;
-
-  // Allocate PICK_MODE_CONTEXT and all sub-arrays (eobs, txb_entropy_ctx,
-  // color_index_map, tx_type_map) in a single 32-byte aligned memory block to
-  // avoid multiple aom_memalign/aom_free calls per partition context.
+// Keep cold PMC allocation out of the hot free-list pop path in av1_alloc_pmc.
+static AOM_NOINLINE PICK_MODE_CONTEXT *alloc_pmc_slow(
+    int num_pix, int num_blk, bool use_palette,
+    PC_TREE_SHARED_BUFFERS *shared_bufs) {
+  // Size plane arrays by shared_bufs capacity rather than per-frame
+  // av1_num_planes(cm), because monochrome can dynamically toggle 0 -> 1 -> 0
+  // across frames while reusing pooled PICK_MODE_CONTEXT nodes.
+  const int num_planes = (shared_bufs->coeff_buf[1] != NULL) ? MAX_MB_PLANE : 1;
   const size_t ctx_sz = (sizeof(PICK_MODE_CONTEXT) + 31) & ~(size_t)31;
   const size_t eob_sz = (num_blk * sizeof(uint16_t) + 31) & ~(size_t)31;
   const size_t txb_ctx_sz =
       (num_blk * sizeof(ENTROPY_CONTEXT) + 31) & ~(size_t)31;
-  const bool use_palette = (num_pix <= MAX_PALETTE_SQUARE) &&
-                           cm->features.allow_screen_content_tools;
   const size_t pal_sz =
       use_palette ? ((num_pix * sizeof(uint8_t) + 31) & ~(size_t)31) : 0;
   const size_t tx_type_sz = num_blk * sizeof(uint8_t);
@@ -90,7 +142,6 @@ PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
 
   PICK_MODE_CONTEXT *ctx = (PICK_MODE_CONTEXT *)raw;
   memset(ctx, 0, sizeof(*ctx));
-  ctx->rd_mode_is_ready = 0;
   ctx->num_4x4_blk = num_blk;
 
   uint8_t *ptr = raw + ctx_sz;
@@ -109,21 +160,34 @@ PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
     ptr += pal_sz;
     ctx->color_index_map[1] = ptr;
     ptr += pal_sz;
-  } else {
-    ctx->color_index_map[0] = NULL;
-    ctx->color_index_map[1] = NULL;
   }
 
   ctx->tx_type_map = ptr;
-  memset(ctx->tx_type_map, 0, tx_type_sz);
-
+  av1_zero_tx_type_map_fast(ctx->tx_type_map, num_blk);
   av1_invalid_rd_stats(&ctx->rd_stats);
-
   return ctx;
 }
 
+PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
+                                 BLOCK_SIZE bsize,
+                                 PC_TREE_SHARED_BUFFERS *shared_bufs) {
+  const AV1_COMMON *const cm = &cpi->common;
+  int idx, use_palette;
+  av1_pmc_bucket_params(bsize, cm->features.allow_screen_content_tools != 0,
+                        &idx, &use_palette);
+  const int num_blk = 1 << idx;
+  const int num_pix = num_blk * 16;
+  PmcPoolHeader *const pool = av1_pmc_pool(shared_bufs);
+  if (pool != NULL) {
+    PICK_MODE_CONTEXT *const ctx =
+        av1_pmc_pool_pop(pool, use_palette, idx, num_blk);
+    if (ctx != NULL) return ctx;
+  }
+  return alloc_pmc_slow(num_pix, num_blk, use_palette != 0, shared_bufs);
+}
+
 void av1_reset_pmc(PICK_MODE_CONTEXT *ctx) {
-  av1_zero_array(ctx->tx_type_map, ctx->num_4x4_blk);
+  av1_zero_tx_type_map_fast(ctx->tx_type_map, ctx->num_4x4_blk);
   av1_invalid_rd_stats(&ctx->rd_stats);
 }
 
@@ -143,10 +207,14 @@ PC_TREE *av1_alloc_pc_tree_node(BLOCK_SIZE bsize) {
   return pc_tree;
 }
 
-#define FREE_PMC_NODE(CTX)         \
-  do {                             \
-    av1_free_pmc(CTX, num_planes); \
-    CTX = NULL;                    \
+void av1_free_pc_tree_arena(struct PcTreeArena *arena) { aom_free(arena); }
+
+#define FREE_PMC_NODE(CTX)                                                \
+  do {                                                                    \
+    if (CTX != NULL) {                                                    \
+      av1_pmc_pool_push(av1_pmc_pool_from_coeff((CTX)->coeff[0]), (CTX)); \
+      (CTX) = NULL;                                                       \
+    }                                                                     \
   } while (0)
 
 void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
@@ -154,43 +222,68 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
                                 PARTITION_SEARCH_TYPE partition_search_type) {
   if (pc_tree == NULL) return;
 
-  // Avoid freeing of extended partitions as they are not supported when
-  // partition_search_type is VAR_BASED_PARTITION.
-  if (partition_search_type == VAR_BASED_PARTITION && !keep_best &&
-      !keep_none) {
+  const BLOCK_SIZE bsize = pc_tree->block_size;
+  if (!keep_best && !keep_none) {
     FREE_PMC_NODE(pc_tree->none);
-
-    for (int i = 0; i < 2; ++i) {
-      FREE_PMC_NODE(pc_tree->horizontal[i]);
-      FREE_PMC_NODE(pc_tree->vertical[i]);
-    }
-
-#if !defined(NDEBUG) && !CONFIG_REALTIME_ONLY
-    for (int i = 0; i < 3; ++i) {
-      assert(pc_tree->horizontala[i] == NULL);
-      assert(pc_tree->horizontalb[i] == NULL);
-      assert(pc_tree->verticala[i] == NULL);
-      assert(pc_tree->verticalb[i] == NULL);
-    }
-    for (int i = 0; i < 4; ++i) {
-      assert(pc_tree->horizontal4[i] == NULL);
-      assert(pc_tree->vertical4[i] == NULL);
-    }
+    if (bsize != BLOCK_4X4) {
+      for (int i = 0; i < 2; ++i) {
+        FREE_PMC_NODE(pc_tree->horizontal[i]);
+        FREE_PMC_NODE(pc_tree->vertical[i]);
+      }
+#if !CONFIG_REALTIME_ONLY
+      if (bsize >= BLOCK_8X8) {
+        if (partition_search_type != VAR_BASED_PARTITION) {
+          for (int i = 0; i < 3; ++i) {
+            FREE_PMC_NODE(pc_tree->horizontala[i]);
+            FREE_PMC_NODE(pc_tree->horizontalb[i]);
+            FREE_PMC_NODE(pc_tree->verticala[i]);
+            FREE_PMC_NODE(pc_tree->verticalb[i]);
+          }
+          if (bsize > BLOCK_8X8) {
+            for (int i = 0; i < 4; ++i) {
+              FREE_PMC_NODE(pc_tree->horizontal4[i]);
+              FREE_PMC_NODE(pc_tree->vertical4[i]);
+            }
+          }
+        } else {
+          // Avoid freeing of extended partitions as they are not supported
+          // when partition_search_type is VAR_BASED_PARTITION.
+#if !defined(NDEBUG)
+          for (int i = 0; i < 3; ++i) {
+            assert(pc_tree->horizontala[i] == NULL);
+            assert(pc_tree->horizontalb[i] == NULL);
+            assert(pc_tree->verticala[i] == NULL);
+            assert(pc_tree->verticalb[i] == NULL);
+          }
+          for (int i = 0; i < 4; ++i) {
+            assert(pc_tree->horizontal4[i] == NULL);
+            assert(pc_tree->vertical4[i] == NULL);
+          }
 #endif
-
-    for (int i = 0; i < 4; ++i) {
-      if (pc_tree->split[i] != NULL) {
-        av1_free_pc_tree_recursive(pc_tree->split[i], num_planes, 0, 0,
-                                   partition_search_type);
-        pc_tree->split[i] = NULL;
+        }
+      }
+#endif
+      for (int i = 0; i < 4; ++i) {
+        if (pc_tree->split[i] != NULL) {
+          av1_free_pc_tree_recursive(pc_tree->split[i], num_planes, 0, 0,
+                                     partition_search_type);
+          pc_tree->split[i] = NULL;
+        }
       }
     }
-    aom_free(pc_tree);
+    if (!pc_tree->from_arena) aom_free(pc_tree);
+    return;
+  }
+
+  if (bsize == BLOCK_4X4) {
+    if (!keep_none &&
+        (!keep_best || (pc_tree->partitioning != PARTITION_NONE))) {
+      FREE_PMC_NODE(pc_tree->none);
+    }
     return;
   }
 
   const PARTITION_TYPE partition = pc_tree->partitioning;
-
   if (!keep_none && (!keep_best || (partition != PARTITION_NONE)))
     FREE_PMC_NODE(pc_tree->none);
 
@@ -201,21 +294,27 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
       FREE_PMC_NODE(pc_tree->vertical[i]);
   }
 #if !CONFIG_REALTIME_ONLY
-  for (int i = 0; i < 3; ++i) {
-    if (!keep_best || (partition != PARTITION_HORZ_A))
-      FREE_PMC_NODE(pc_tree->horizontala[i]);
-    if (!keep_best || (partition != PARTITION_HORZ_B))
-      FREE_PMC_NODE(pc_tree->horizontalb[i]);
-    if (!keep_best || (partition != PARTITION_VERT_A))
-      FREE_PMC_NODE(pc_tree->verticala[i]);
-    if (!keep_best || (partition != PARTITION_VERT_B))
-      FREE_PMC_NODE(pc_tree->verticalb[i]);
-  }
-  for (int i = 0; i < 4; ++i) {
-    if (!keep_best || (partition != PARTITION_HORZ_4))
-      FREE_PMC_NODE(pc_tree->horizontal4[i]);
-    if (!keep_best || (partition != PARTITION_VERT_4))
-      FREE_PMC_NODE(pc_tree->vertical4[i]);
+  if (bsize >= BLOCK_8X8) {
+    if (!keep_best || (partition != PARTITION_HORZ_A)) {
+      for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->horizontala[i]);
+    }
+    if (!keep_best || (partition != PARTITION_HORZ_B)) {
+      for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->horizontalb[i]);
+    }
+    if (!keep_best || (partition != PARTITION_VERT_A)) {
+      for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->verticala[i]);
+    }
+    if (!keep_best || (partition != PARTITION_VERT_B)) {
+      for (int i = 0; i < 3; ++i) FREE_PMC_NODE(pc_tree->verticalb[i]);
+    }
+    if (bsize > BLOCK_8X8) {
+      if (!keep_best || (partition != PARTITION_HORZ_4)) {
+        for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->horizontal4[i]);
+      }
+      if (!keep_best || (partition != PARTITION_VERT_4)) {
+        for (int i = 0; i < 4; ++i) FREE_PMC_NODE(pc_tree->vertical4[i]);
+      }
+    }
   }
 #endif
   if (!keep_best || (partition != PARTITION_SPLIT)) {
@@ -227,9 +326,8 @@ void av1_free_pc_tree_recursive(PC_TREE *pc_tree, int num_planes, int keep_best,
       }
     }
   }
-
-  if (!keep_best && !keep_none) aom_free(pc_tree);
 }
+#undef FREE_PMC_NODE
 
 // Normal end-of-frame callers pass partition_search_type to keep
 // VAR_BASED_PARTITION debug asserts; error/teardown paths pass

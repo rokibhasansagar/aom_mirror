@@ -1079,11 +1079,12 @@ void av1_change_config(struct AV1_COMP *cpi, const AV1EncoderConfig *oxcf,
   }
   if (alloc_width > cpi->data_alloc_width ||
       alloc_height > cpi->data_alloc_height || is_sb_size_changed) {
+    av1_free_pc_tree_root(&cpi->td, av1_num_planes(cm), SEARCH_PARTITION);
+    av1_free_pmc(cpi->td.firstpass_ctx, av1_num_planes(cm));
+    cpi->td.firstpass_ctx = NULL;
     av1_free_context_buffers(cm);
     av1_free_shared_coeff_buffer(&cpi->td.shared_coeff_buf);
     av1_free_sms_tree(&cpi->td);
-    av1_free_pmc(cpi->td.firstpass_ctx, av1_num_planes(cm));
-    cpi->td.firstpass_ctx = NULL;
     alloc_compressor_data(cpi);
     realloc_segmentation_maps(cpi);
     alloc_rdmult_scaling_factors(cpi);
@@ -2662,11 +2663,12 @@ static int set_size_literal(AV1_COMP *cpi, int width, int height) {
 
   if (cm->width > cpi->data_alloc_width ||
       cm->height > cpi->data_alloc_height) {
+    av1_free_pc_tree_root(&cpi->td, av1_num_planes(cm), SEARCH_PARTITION);
+    av1_free_pmc(cpi->td.firstpass_ctx, av1_num_planes(cm));
+    cpi->td.firstpass_ctx = NULL;
     av1_free_context_buffers(cm);
     av1_free_shared_coeff_buffer(&cpi->td.shared_coeff_buf);
     av1_free_sms_tree(&cpi->td);
-    av1_free_pmc(cpi->td.firstpass_ctx, av1_num_planes(cm));
-    cpi->td.firstpass_ctx = NULL;
     alloc_compressor_data(cpi);
     realloc_segmentation_maps(cpi);
     alloc_rdmult_scaling_factors(cpi);

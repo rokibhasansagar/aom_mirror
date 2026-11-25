@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <climits>
 #include <csetjmp>
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +22,9 @@
 #include "config/aom_config.h"
 #include "config/av1_rtcd.h"
 
+#include "aom/aom_encoder.h"
 #include "aom/aom_image.h"
+#include "aom/aomcx.h"
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_mem/aom_mem.h"
 #include "aom_ports/mem.h"
@@ -32,6 +35,8 @@
 #include "av1/common/enums.h"
 #include "av1/common/reconintra.h"
 #include "av1/encoder/allintra_vis.h"
+#include "av1/encoder/context_tree.h"
+#include "av1/encoder/encoder.h"
 #include "test/acm_random.h"
 
 namespace {
@@ -1317,5 +1322,207 @@ TEST(EncodeInternal, IntraPredictHbdFacade) {
   }
 }
 #endif  // CONFIG_AV1_HIGHBITDEPTH
+
+TEST(EncodeInternal, PmcPoolAndFreePcTreeRecursive) {
+  std::unique_ptr<AV1_COMP> cpi_test(new AV1_COMP());
+  SequenceHeader seq_params = {};
+  seq_params.sb_size = BLOCK_64X64;
+  seq_params.subsampling_x = 1;
+  seq_params.subsampling_y = 1;
+  cpi_test->common.seq_params = &seq_params;
+  struct aom_internal_error_info error = {};
+  if (setjmp(error.jmp)) FAIL();
+  error.setjmp = 1;
+
+  PC_TREE_SHARED_BUFFERS shared_bufs = {};
+  av1_setup_shared_coeff_buffer(&seq_params, &shared_bufs, &error);
+  PmcPoolHeader *const pool = av1_pmc_pool(&shared_bufs);
+  ASSERT_NE(pool, nullptr);
+
+  // Verify per-bucket depth cap for BLOCK_4X4 (128) and BLOCK_128X128 (2).
+  PICK_MODE_CONTEXT *ctxs_4x4[130];
+  for (int i = 0; i < 130; ++i) {
+    ctxs_4x4[i] = av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+    ASSERT_NE(ctxs_4x4[i], nullptr);
+  }
+  for (int i = 0; i < 130; ++i) {
+    av1_pmc_pool_push(pool, ctxs_4x4[i]);
+  }
+  EXPECT_EQ(pool->count[0][0], 128);
+
+  PICK_MODE_CONTEXT *popped =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(popped, nullptr);
+  EXPECT_EQ(pool->count[0][0], 127);
+  popped->rd_mode_is_ready = 1;
+  popped->tx_type_map[0] = 7;
+  popped->rd_stats.rate = 42;
+  av1_pmc_pool_push(pool, popped);
+  EXPECT_EQ(pool->count[0][0], 128);
+
+  PICK_MODE_CONTEXT *reused =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  EXPECT_EQ(reused, popped);
+  EXPECT_EQ(reused->rd_mode_is_ready, 0);
+  EXPECT_EQ(reused->tx_type_map[0], 0);
+  EXPECT_EQ(reused->rd_stats.rate, INT_MAX);
+  av1_pmc_pool_push(pool, reused);
+  EXPECT_EQ(pool->count[0][0], 128);
+
+  PICK_MODE_CONTEXT *ctxs_128[4];
+  for (int i = 0; i < 4; ++i) {
+    ctxs_128[i] = av1_alloc_pmc(cpi_test.get(), BLOCK_128X128, &shared_bufs);
+    ASSERT_NE(ctxs_128[i], nullptr);
+  }
+  for (int i = 0; i < 4; ++i) {
+    av1_pmc_pool_push(pool, ctxs_128[i]);
+  }
+  EXPECT_EQ(pool->count[0][10], 2);
+
+  // Verify av1_free_pc_tree_recursive handles from_arena nodes, uninitialized
+  // split[] on BLOCK_4X4 arena nodes, and sparse slots where [0] is NULL.
+  PC_TREE *root = av1_alloc_pc_tree_node(BLOCK_32X32);
+  ASSERT_NE(root, nullptr);
+  EXPECT_EQ(root->from_arena, 0);
+
+  PC_TREE arena_child = {};
+  arena_child.from_arena = 1;
+  arena_child.block_size = BLOCK_16X16;
+  arena_child.horizontal[1] =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_16X8, &shared_bufs);
+  ASSERT_NE(arena_child.horizontal[1], nullptr);
+#if !CONFIG_REALTIME_ONLY
+  arena_child.horizontala[1] =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_8X8, &shared_bufs);
+  arena_child.horizontala[2] =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_16X8, &shared_bufs);
+  arena_child.horizontal4[2] =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_16X4, &shared_bufs);
+  ASSERT_NE(arena_child.horizontala[1], nullptr);
+  ASSERT_NE(arena_child.horizontala[2], nullptr);
+  ASSERT_NE(arena_child.horizontal4[2], nullptr);
+#endif
+
+  PC_TREE arena_4x4 = {};
+  arena_4x4.from_arena = 1;
+  arena_4x4.block_size = BLOCK_4X4;
+  arena_4x4.none = av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(arena_4x4.none, nullptr);
+  // Simulate stale split[] in unzeroed BLOCK_4X4 arena node; must not deref.
+  arena_4x4.split[0] = reinterpret_cast<PC_TREE *>(uintptr_t{ 0x1234 });
+
+  arena_child.split[2] = &arena_4x4;
+  root->split[1] = &arena_child;
+
+  // Drain pool buckets so returned PMCs are observable via pool->count.
+  while (pool->count[0][0] > 0) {
+    av1_free_pmc(av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs), 3);
+  }
+
+  av1_free_pc_tree_recursive(root, 3, 0, 0, SEARCH_PARTITION);
+
+  EXPECT_EQ(arena_child.horizontal[1], nullptr);
+  EXPECT_EQ(arena_child.split[2], nullptr);
+  EXPECT_EQ(arena_4x4.none, nullptr);
+  EXPECT_EQ(arena_4x4.split[0],
+            reinterpret_cast<PC_TREE *>(uintptr_t{ 0x1234 }));
+  EXPECT_EQ(pool->count[0][0], 1);
+#if !CONFIG_REALTIME_ONLY
+  EXPECT_EQ(arena_child.horizontala[1], nullptr);
+  EXPECT_EQ(arena_child.horizontala[2], nullptr);
+  EXPECT_EQ(arena_child.horizontal4[2], nullptr);
+#endif
+
+  // Verify screen-content palette bucket draining leaves non-palette pools.
+  cpi_test->common.features.allow_screen_content_tools = 1;
+  PICK_MODE_CONTEXT *pal_ctx =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(pal_ctx, nullptr);
+  av1_pmc_pool_push(pool, pal_ctx);
+  EXPECT_EQ(pool->has_pal_cached, 1);
+  EXPECT_EQ(pool->count[1][0], 1);
+  av1_pmc_pool_drain_pal(pool);
+  EXPECT_EQ(pool->has_pal_cached, 0);
+  EXPECT_EQ(pool->count[1][0], 0);
+  EXPECT_EQ(pool->count[0][0], 1);
+
+  av1_free_pc_tree_arena(nullptr);
+  av1_free_shared_coeff_buffer(&shared_bufs);
+}
+
+#if !CONFIG_REALTIME_ONLY
+TEST(EncodeInternal, AllIntraPartitionArenaAndLeafFastPath) {
+  aom_codec_iface_t *const iface = aom_codec_av1_cx();
+  ASSERT_NE(iface, nullptr);
+
+  struct Case {
+    unsigned int width;
+    unsigned int height;
+    aom_img_fmt_t fmt;
+    int monochrome;
+    aom_tune_metric tuning;
+    int superblock_size;
+    int deltaq_mode;
+  };
+  static constexpr Case kCases[] = {
+    { 96, 80, AOM_IMG_FMT_I420, 0, AOM_TUNE_PSNR, AOM_SUPERBLOCK_SIZE_64X64,
+      0 },
+    { 96, 80, AOM_IMG_FMT_I444, 0, AOM_TUNE_SSIM, AOM_SUPERBLOCK_SIZE_64X64,
+      0 },
+    { 96, 80, AOM_IMG_FMT_I420, 1, AOM_TUNE_SSIMULACRA2,
+      AOM_SUPERBLOCK_SIZE_64X64, 0 },
+    { 144, 144, AOM_IMG_FMT_I420, 0, AOM_TUNE_SSIM, AOM_SUPERBLOCK_SIZE_128X128,
+      3 },
+  };
+
+  for (const Case &tc : kCases) {
+    aom_codec_enc_cfg_t cfg;
+    ASSERT_EQ(aom_codec_enc_config_default(iface, &cfg, AOM_USAGE_ALL_INTRA),
+              AOM_CODEC_OK);
+    cfg.g_w = tc.width;
+    cfg.g_h = tc.height;
+    cfg.g_threads = 1;
+    cfg.monochrome = tc.monochrome;
+    cfg.rc_end_usage = AOM_Q;
+    cfg.g_profile = (tc.fmt == AOM_IMG_FMT_I444) ? 1 : 0;
+
+    aom_codec_ctx_t enc;
+    ASSERT_EQ(aom_codec_enc_init(&enc, iface, &cfg, 0), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(&enc, AOME_SET_CPUUSED, 6), AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(&enc, AOME_SET_TUNING, tc.tuning),
+              AOM_CODEC_OK);
+    ASSERT_EQ(
+        aom_codec_control(&enc, AV1E_SET_SUPERBLOCK_SIZE, tc.superblock_size),
+        AOM_CODEC_OK);
+    ASSERT_EQ(aom_codec_control(&enc, AV1E_SET_DELTAQ_MODE, tc.deltaq_mode),
+              AOM_CODEC_OK);
+
+    aom_image_t img;
+    ASSERT_NE(aom_img_alloc(&img, tc.fmt, tc.width, tc.height, 16), nullptr);
+    for (int f = 0; f < 2; ++f) {
+      ASSERT_EQ(
+          aom_codec_control(&enc, AV1E_SET_TUNE_CONTENT,
+                            f == 0 ? AOM_CONTENT_SCREEN : AOM_CONTENT_DEFAULT),
+          AOM_CODEC_OK);
+      for (int p = 0; p < (tc.monochrome ? 1 : 3); ++p) {
+        const unsigned int pw =
+            (p == 0 || tc.fmt == AOM_IMG_FMT_I444) ? tc.width : tc.width / 2;
+        const unsigned int ph =
+            (p == 0 || tc.fmt == AOM_IMG_FMT_I444) ? tc.height : tc.height / 2;
+        for (unsigned int r = 0; r < ph; ++r) {
+          for (unsigned int c = 0; c < pw; ++c) {
+            img.planes[p][r * img.stride[p] + c] =
+                static_cast<uint8_t>((r * 7 + c * 13 + f * 31) & 0xff);
+          }
+        }
+      }
+      ASSERT_EQ(aom_codec_encode(&enc, &img, f, 1, 0), AOM_CODEC_OK);
+    }
+    ASSERT_EQ(aom_codec_encode(&enc, nullptr, 0, 0, 0), AOM_CODEC_OK);
+    aom_img_free(&img);
+    ASSERT_EQ(aom_codec_destroy(&enc), AOM_CODEC_OK);
+  }
+}
+#endif  // !CONFIG_REALTIME_ONLY
 
 }  // namespace

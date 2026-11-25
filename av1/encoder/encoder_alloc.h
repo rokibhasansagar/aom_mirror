@@ -357,6 +357,8 @@ static inline void dealloc_compressor_data(AV1_COMP *cpi) {
 #endif
 
   av1_free_pc_tree_root(&cpi->td, num_planes, SEARCH_PARTITION);
+  av1_free_pc_tree_arena(cpi->td.sb_pc_arena);
+  cpi->td.sb_pc_arena = NULL;
 
   for (int i = 0; i < 2; i++) {
     aom_free(cpi->td.mb.intrabc_hash_info.hash_value_buffer[i]);
@@ -608,6 +610,9 @@ static inline void free_thread_data(AV1_PRIMARY *ppi) {
     td->dv_costs_alloc = NULL;
     td->mb.dv_costs = NULL;
     aom_free(td->counts);
+    av1_free_pc_tree_root(td, num_planes, SEARCH_PARTITION);
+    av1_free_pc_tree_arena(td->sb_pc_arena);
+    td->sb_pc_arena = NULL;
     av1_free_pmc(td->firstpass_ctx, num_planes);
     td->firstpass_ctx = NULL;
     av1_free_shared_coeff_buffer(&td->shared_coeff_buf);
@@ -633,7 +638,6 @@ static inline void free_thread_data(AV1_PRIMARY *ppi) {
     aom_free(td->mb.rdcost);
     td->mb.rdcost = NULL;
 #endif
-    av1_free_pc_tree_root(td, num_planes, SEARCH_PARTITION);
     av1_dealloc_mb_wiener_var_pred_buf(td);
     aom_free(td);
     thread_data->td = NULL;
