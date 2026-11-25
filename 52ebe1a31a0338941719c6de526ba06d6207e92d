@@ -16,6 +16,24 @@
       "message": "Is this one always `SEARCH_PARTITION`, not ` cpi-\u003esf.part_sf.partition_search_type`.",
       "revId": "52ebe1a31a0338941719c6de526ba06d6207e92d",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e038986b_3a7b0928",
+        "filename": "av1/encoder/encoder_alloc.h",
+        "patchSetId": 1
+      },
+      "lineNbr": 356,
+      "author": {
+        "id": 5020
+      },
+      "writtenOn": "2026-11-25T15:48:19Z",
+      "side": 1,
+      "message": "\u003e Is this one always `SEARCH_PARTITION`, not ` cpi-\u003esf.part_sf.partition_search_type`.\n\nI guess I missed the function comment. It sounds like this was intended.",
+      "parentUuid": "65b24847_3d6cb86d",
+      "revId": "52ebe1a31a0338941719c6de526ba06d6207e92d",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
