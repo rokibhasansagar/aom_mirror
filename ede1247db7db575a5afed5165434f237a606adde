@@ -1,0 +1,27 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "02a24405_05e78b65",
+        "filename": "av1/encoder/tokenize.c",
+        "patchSetId": 10
+      },
+      "lineNbr": 214,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:25:19Z",
+      "side": 1,
+      "message": "Nit: Could you add a brief comment explaining why Clang loop vectorization is disabled here (e.g., short loop with loop-carried `n0` / gather overhead)? This is the first `#pragma clang loop` in libaom, so noting the rationale would help future readers.",
+      "range": {
+        "startLine": 212,
+        "startChar": 0,
+        "endLine": 214,
+        "endChar": 9999
+      },
+      "revId": "ede1247db7db575a5afed5165434f237a606adde",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
