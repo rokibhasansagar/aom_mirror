@@ -1,0 +1,130 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "49747c25_da29ffc2",
+        "filename": "/COMMIT_MSG",
+        "patchSetId": 8
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "Minor nit: the commit message lists 4x4..32x32 but omits 4x16, 16x4, 8x32, and 32x8, which also received DCT_DCT fast paths in av1_fwd_txfm_sse2.c.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3181b5ed_bcfcd476",
+        "filename": "aom_dsp/x86/txfm_common_avx2.h",
+        "patchSetId": 8
+      },
+      "lineNbr": 117,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "load_32bit_to_16bit_w8_avx2() and load_buffer_32bit_to_16bit_w8_avx2() are not called anywhere in this CL or elsewhere in libaom. Since these are the only edits in this file, please drop them / revert this file.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e594bf96_17e44423",
+        "filename": "av1/common/x86/av1_txfm_sse2.h",
+        "patchSetId": 8
+      },
+      "lineNbr": 57,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "btf_16_lat9_sse2 executes the exact same intrinsics in the exact same order as btf_16_sse2 right below (lines 93-114), differing only in const qualifiers and _-prefixed local names. Please remove btf_16_lat9_sse2 and keep btf_16_sse2 at av1/encoder/x86/av1_fwd_txfm_sse2.h:107.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "66841f70_7b8a75b8",
+        "filename": "av1/common/x86/av1_txfm_sse2.h",
+        "patchSetId": 8
+      },
+      "lineNbr": 132,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "Minor nit: MSVC does not define __SSE4_1__ even under /arch:AVX2 (it defines __AVX2__), so MSVC falls back to the SSE2 #else branch here and on lines 15 and 143. Guarding with #if defined(__SSE4_1__) || defined(__AVX2__) would enable _mm_cvtepi16_epi32 on MSVC AVX2 builds too.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "29d4d020_43dffb64",
+        "filename": "av1/encoder/x86/av1_fwd_txfm2d_avx2.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1411,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "Optional maintainability note: the ~105-line 16-pt DCT body is now duplicated 4x (fdct16x16_new_avx2, fdct16x16_load_sll_avx2, fdct16x16_row_cb12_avx2, and inlined in lowbd_fwd_txfm2d_16x16_avx2) and the ~137-line 16-pt ADST body is duplicated 3x (fadst16x16_new_avx2, fadst16x16_col_cb13_avx2, fadst16x16_row_cb12_avx2). If factoring the shared even/odd butterfly passes into AOM_FORCE_INLINE helpers preserves identical codegen, it would cut ~500 lines of duplicate intrinsics.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ba40ebc5_c2067f49",
+        "filename": "av1/encoder/x86/av1_fwd_txfm2d_avx2.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 2558,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "This CL defines AOM_NOINLINE (including MSVC __declspec(noinline)) in av1/common/x86/av1_txfm_sse2.h, which this file already includes on line 17. Please replace these 7 raw #if defined(__GNUC__) || defined(__clang__) __attribute__((noinline)) blocks (lines 2558, 2659, 2889, 2998, 3056, 3785, 3880) with AOM_NOINLINE for consistency and MSVC support. Optionally, AOM_NOINLINE would also fit nicely next to AOM_FORCE_INLINE in aom_dsp/aom_dsp_common.h.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e9afce9c_5265b35a",
+        "filename": "av1/encoder/x86/av1_fwd_txfm2d_avx2.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 2608,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:45:27Z",
+      "side": 1,
+      "message": "Nit/suggestion: lowbd_fwd_txfm2d_16x8_avx2 and lowbd_fwd_txfm2d_16x8_non_dct_avx2 previously loaded input with 16-byte SSE2 loads (_mm_load_si128) and now call load_buffer_16bit_to_16bit_sll_avx2 -\u003e _mm256_load_si256 (32-byte aligned). Current encoder call sites and AV1FwdTxfm2dMatchTest are 32-byte aligned, but switching this to _mm256_loadu_si256 (matching _mm_loadu_si128 in 8x8/8x16 and _mm256_storeu_si256 in the new store helpers) has zero overhead on aligned addresses on AVX2 CPUs and prevents a crash if any caller passes a 16-byte-aligned buffer.",
+      "isAi": true,
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
