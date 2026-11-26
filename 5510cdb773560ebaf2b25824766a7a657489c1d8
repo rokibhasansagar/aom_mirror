@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c4690a1d_6619b2d9",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 5
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 9616
+      },
+      "writtenOn": "2026-11-26T10:48:08Z",
+      "side": 1,
+      "message": "The result for different resolutions are as follows:\n```\n\n                  Encoder Instruction                    BD-Rate Loss(%)\ncpu   Resolution      Count Redn(%)   avg.psnr    ssim     vmaf   vmaf_neg  uvq_1p5\n 1       LOWRES2       -0.001          0.0000   0.0000   0.0000   0.0000    0.0000 \n 1       MIDRES2        0.368          0.0049   0.0033   0.0242   0.0143   -0.1755 \n 1    SHORTS608P        3.233          0.0062   0.0115   0.0114   0.0194   -0.2246 \n 1    SHORTS720P        3.806          0.0366   0.0670   0.0567   0.0462   -0.4566 \n 1   SHORTS1080P        3.443          0.0529   0.0457   0.0121   0.0292   -0.4472 \n 1        HDRES2        3.646          0.0305   0.0136   0.0208   0.0350   -0.6491 \n 1       Average        2.514          0.0228   0.0251   0.0214   0.0247   -0.3301\n```\n\nThe instruction count reduction specified has been measured using command:\n`$ perf stat -e instructions:u ./aomenc …`\n\nPlease review.",
+      "revId": "5510cdb773560ebaf2b25824766a7a657489c1d8",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
