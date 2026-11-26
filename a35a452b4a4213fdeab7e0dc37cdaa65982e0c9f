@@ -34,6 +34,24 @@
       "parentUuid": "69dbfbed_26936b5d",
       "revId": "a35a452b4a4213fdeab7e0dc37cdaa65982e0c9f",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "69a9158d_3fa3fdce",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 3
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 5220824
+      },
+      "writtenOn": "2026-11-26T12:27:05Z",
+      "side": 1,
+      "message": "Done.\n\nPS4 keeps the skip when the chroma source of the block hasn\u0027t changed since LAST was coded. Coding it again would only spend bits on old error. Without SVC it also requires LAST to be the previous frame, and a new test covers a frame that doesn\u0027t refresh LAST.\n\nWith your command line, 6 screen captures, 400/1000/2000 kbps, 7 runs, PS4 against main:\n```\n                     4:2:0            4:4:4\n                 all    static    all    static\n  Mac clang      +1.11  +2.82     +2.48  +4.90\n  x86 clang-cl   +1.01  +3.25     +2.36  +4.48\n  A/A range      -0.53 to +1.06\n```\n\nBytes on the static capture match main. The rest is the cost of the check itself on zero mv skip blocks.\n\nI also tried a cheaper version. It reused the superblock chroma SAD that the partition search already computes, and skipped the check when that SAD was the same as in the previous frame. That brought the cost down to about 0.5%. But an equal SAD doesn\u0027t prove the chroma is unchanged, and in testing it skipped a real color change once. So I kept the exact compare: it costs a bit more, but it doesn\u0027t guess.",
+      "parentUuid": "48787bf9_4932a1fd",
+      "revId": "a35a452b4a4213fdeab7e0dc37cdaa65982e0c9f",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
