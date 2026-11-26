@@ -1,0 +1,55 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c0dd91f3_41f8fccd",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:28:25Z",
+      "side": 1,
+      "message": "Thanks for adding this test! Looks good overall.\n\nA couple of minor non-blocking notes:\n- Commit message typo: `an UBsan build` -\u003e `a UBSan build` (matches `UBSan` in CL 223041).\n- Left two small inline notes on `test/encode_api_test.cc`.",
+      "revId": "88c9fa102615e73b29adca681de162ca4da3f111",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "cb86a3e4_5523bee8",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 1542,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:28:25Z",
+      "side": 1,
+      "message": "Minor: consider adding `SCOPED_TRACE(kf_max_dist);` inside the loop so any failure identifies which iteration failed.",
+      "revId": "88c9fa102615e73b29adca681de162ca4da3f111",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "fff08db3_40985d11",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 1567,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:28:25Z",
+      "side": 1,
+      "message": "Note (only relevant if `calculate_boost_bits()` is also fixed in CL 223041): once `kf_bits` is clamped to `INT_MAX` instead of wrapping, `(8,000,000,000 - INT_MAX) / 3` is `1,950,838,784 \u003c\u003d INT_MAX`, so encoding 4 frames would no longer trigger the `allocate_gf_group_bits()` clamp on its own. Encoding a few more frames (so `baseline_gf_interval \u003c frames_to_key`) would keep covering that path too.",
+      "revId": "88c9fa102615e73b29adca681de162ca4da3f111",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
