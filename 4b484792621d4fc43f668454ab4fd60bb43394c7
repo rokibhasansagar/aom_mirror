@@ -1,0 +1,44 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "1ba79511_c716bb76",
+        "filename": "av1/encoder/pass2_strategy.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 910,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:22:53Z",
+      "side": 1,
+      "message": "Related pre-existing bug: unlike line 897, this casts the 64-bit result directly to `(int)` without clamping to `INT_MAX`.\n\nWhen the result exceeds `INT_MAX`, `(int)` wraps around (and values in `(INT_MAX, 2^32 - 1]` wrap negative and become `0` via `AOMMAX`). In this repro, `kf_bits` (`5,333,333,333`) wrapped to `1,038,366,037`, which is why `kf_group_bits` became `6,961,633,963`.\n\nSuggest clamping before casting:\n\n    return (int)clamp64(\n        ((int64_t)boost * total_group_bits) / allocation_chunks, 0, INT_MAX);\n\n(Note: if fixed, the 4-frame test in CL 223042 would drop below `INT_MAX` in `allocate_gf_group_bits()` and would need more frames to still hit line 1002.)",
+      "range": {
+        "startLine": 909,
+        "startChar": 0,
+        "endLine": 910,
+        "endChar": 9999
+      },
+      "revId": "4b484792621d4fc43f668454ab4fd60bb43394c7",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "99796b87_fcf8ccb8",
+        "filename": "av1/encoder/pass2_strategy.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 1002,
+      "author": {
+        "id": 31132
+      },
+      "writtenOn": "2026-11-26T18:22:53Z",
+      "side": 1,
+      "message": "Minor: `AOMMIN` is a macro, so this evaluates `total_group_bits / num_frames` twice and does not guard against negative values. Using `clamp64` avoids both:\n\n    base_frame_bits \u003d (int)clamp64(total_group_bits / num_frames, 0, INT_MAX);",
+      "revId": "4b484792621d4fc43f668454ab4fd60bb43394c7",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
