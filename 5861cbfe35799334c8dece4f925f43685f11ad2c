@@ -36,6 +36,42 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "0e8cac9d_6f8e7185",
+        "filename": "av1/encoder/x86/pickrst_avx2.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 243,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-26T23:16:34Z",
+      "side": 1,
+      "message": "Done. Moved the #if CONFIG_AV1_HIGHBITDEPTH Wiener block back to its original position above the shared 8-bit helpers (with forward declarations) so unchanged 8-bit code has zero diff noise.",
+      "parentUuid": "5984faec_02f87318",
+      "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "22f2dfb2_2afe43cf",
+        "filename": "av1/encoder/x86/pickrst_avx2.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 243,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-26T23:16:34Z",
+      "side": 1,
+      "message": "Ack, moving it back turned out to be cleaner for diff locality as well (avoids ~215 lines of unrelated move diff while keeping av1_compute_stats_highbd_avx2\u0027s diff visible in place).",
+      "parentUuid": "1fb033e7_4144a459",
+      "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "9724aefc_ecee5b7a",
@@ -49,6 +85,24 @@
       "writtenOn": "2026-11-25T22:48:16Z",
       "side": 1,
       "message": "Compared with the original code, the new code has fewer comments that describe how it works. (For example, see acc_stat_highbd_avx2() in the original code.) Please make sure that the new code has the appropriate amount of comments. (We don\u0027t need to comment excessively.)",
+      "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "b04159d4_da10f50d",
+        "filename": "av1/encoder/x86/pickrst_avx2.c",
+        "patchSetId": 1
+      },
+      "lineNbr": 267,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-26T23:16:34Z",
+      "side": 1,
+      "message": "Done. Added concise overview and per-helper comments explaining the mean-subtracted tile accumulation, register-pressure split in 7x7 Pass 1, horizontal/vertical border-delta recurrences, 64-row overflow banding, and bit-depth scaling.",
+      "parentUuid": "9724aefc_ecee5b7a",
       "revId": "5861cbfe35799334c8dece4f925f43685f11ad2c",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
