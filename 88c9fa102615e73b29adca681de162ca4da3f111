@@ -50,6 +50,24 @@
       "message": "Note (only relevant if `calculate_boost_bits()` is also fixed in CL 223041): once `kf_bits` is clamped to `INT_MAX` instead of wrapping, `(8,000,000,000 - INT_MAX) / 3` is `1,950,838,784 \u003c\u003d INT_MAX`, so encoding 4 frames would no longer trigger the `allocate_gf_group_bits()` clamp on its own. Encoding a few more frames (so `baseline_gf_interval \u003c frames_to_key`) would keep covering that path too.",
       "revId": "88c9fa102615e73b29adca681de162ca4da3f111",
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "4874f971_7b8e53b8",
+        "filename": "test/encode_api_test.cc",
+        "patchSetId": 1
+      },
+      "lineNbr": 1567,
+      "author": {
+        "id": 5355788
+      },
+      "writtenOn": "2026-11-26T23:51:19Z",
+      "side": 1,
+      "message": "More frames did not help: with the boost fix, the per-frame share stayed below INT_MAX for 4 to 100 frames, so the test covers calculate_boost_bits() only and the second clamp is defensive.",
+      "parentUuid": "fff08db3_40985d11",
+      "revId": "88c9fa102615e73b29adca681de162ca4da3f111",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     }
   ]
 }
