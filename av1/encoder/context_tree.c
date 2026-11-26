@@ -12,7 +12,9 @@
 #include "av1/encoder/context_tree.h"
 
 #include <assert.h>
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "aom_dsp/aom_dsp_common.h"
@@ -26,9 +28,18 @@ static_assert((sizeof(PmcPoolHeader) & 31) == 0,
               "PmcPoolHeader must preserve 32-byte alignment of coeff_buf[0]");
 static_assert(offsetof(PICK_MODE_CONTEXT, mic) == 0 &&
                   offsetof(PICK_MODE_CONTEXT, color_index_map) >
-                      offsetof(PICK_MODE_CONTEXT, mbmi_ext_best),
+                      offsetof(PICK_MODE_CONTEXT, mbmi_ext_best) &&
+                  offsetof(PICK_MODE_CONTEXT, from_slab) >=
+                      offsetof(PICK_MODE_CONTEXT, color_index_map) &&
+                  offsetof(PICK_MODE_CONTEXT, from_slab) >=
+                      sizeof(PICK_MODE_CONTEXT *),
               "av1_zero_pmc_fast assumes mic/mbmi_ext_best precede "
-              "color_index_map");
+              "color_index_map and from_slab is preserved");
+#if CONFIG_AV1_TEMPORAL_DENOISING
+static_assert(offsetof(PICK_MODE_CONTEXT, from_slab) <
+                  offsetof(PICK_MODE_CONTEXT, newmv_sse),
+              "av1_zero_pmc_fast must not clear from_slab");
+#endif
 
 void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,
                            PICK_MODE_CONTEXT *src_ctx) {
@@ -48,6 +59,12 @@ void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,
   dst_ctx->rd_mode_is_ready = src_ctx->rd_mode_is_ready;
 }
 
+// Approximate sum of kMaxBucketDepth[i] * aligned PMC size (3 planes, LP64)
+// is ~497 KiB for SB128; SB64 (~454 KiB max) is intentionally capped at
+// 320 KiB to limit per-thread RSS with heap fallback on deep trees.
+#define PMC_SLAB_CAP_SB128 ((size_t)512 << 10)
+#define PMC_SLAB_CAP_SB64 ((size_t)320 << 10)
+
 void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
                                    PC_TREE_SHARED_BUFFERS *shared_bufs,
                                    struct aom_internal_error_info *error) {
@@ -64,6 +81,11 @@ void av1_setup_shared_coeff_buffer(const SequenceHeader *const seq_params,
         aom_memalign(32, extra + max_num_pix * sizeof(tran_low_t)));
     if (i == AOM_PLANE_Y) {
       memset(shared_bufs->coeff_buf[0], 0, sizeof(PmcPoolHeader));
+      PmcPoolHeader *const pool =
+          (PmcPoolHeader *)(void *)shared_bufs->coeff_buf[0];
+      pool->slab_cap = (seq_params->sb_size == BLOCK_128X128)
+                           ? PMC_SLAB_CAP_SB128
+                           : PMC_SLAB_CAP_SB64;
       shared_bufs->coeff_buf[0] =
           (tran_low_t *)((uint8_t *)shared_bufs->coeff_buf[0] +
                          sizeof(PmcPoolHeader));
@@ -79,7 +101,7 @@ static void free_pmc_bucket_list(PICK_MODE_CONTEXT **head, uint8_t *count) {
   PICK_MODE_CONTEXT *cur = *head;
   while (cur != NULL) {
     PICK_MODE_CONTEXT *next = av1_pmc_get_next_free(cur);
-    aom_free(cur);
+    if (!cur->from_slab) aom_free(cur);
     cur = next;
   }
   *head = NULL;
@@ -102,6 +124,7 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
         free_pmc_bucket_list(&pool->pmc_free[pal][idx], &pool->count[pal][idx]);
       }
     }
+    aom_free(pool->slab_base);
     aom_free(pool);
     shared_bufs->coeff_buf[0] = NULL;
   }
@@ -121,8 +144,10 @@ void av1_free_shared_coeff_buffer(PC_TREE_SHARED_BUFFERS *shared_bufs) {
 
 // Keep cold PMC allocation out of the hot free-list pop path in av1_alloc_pmc.
 static AOM_NOINLINE PICK_MODE_CONTEXT *alloc_pmc_slow(
-    int num_pix, int num_blk, bool use_palette,
-    PC_TREE_SHARED_BUFFERS *shared_bufs) {
+    int num_blk, bool use_palette, PC_TREE_SHARED_BUFFERS *shared_bufs,
+    PmcPoolHeader *pool) {
+  assert(num_blk > 0 && shared_bufs != NULL);
+  const int num_pix = num_blk * 16;
   // Size plane arrays by shared_bufs capacity rather than per-frame
   // av1_num_planes(cm), because monochrome can dynamically toggle 0 -> 1 -> 0
   // across frames while reusing pooled PICK_MODE_CONTEXT nodes.
@@ -137,11 +162,35 @@ static AOM_NOINLINE PICK_MODE_CONTEXT *alloc_pmc_slow(
 
   const size_t total_sz = ctx_sz + (size_t)num_planes * (eob_sz + txb_ctx_sz) +
                           2 * pal_sz + tx_type_sz;
-  uint8_t *raw = (uint8_t *)aom_memalign(32, total_sz);
+  bool from_slab = false;
+  uint8_t *raw = NULL;
+  if (pool != NULL && !use_palette && pool->slab_cap > 0) {
+    const int idx = av1_pmc_size_idx(num_blk);
+    if (pool->slab_bucket_used[idx] < av1_pmc_max_bucket_depth(idx)) {
+      if (pool->slab_base == NULL) {
+        pool->slab_base = (uint8_t *)aom_memalign(32, pool->slab_cap);
+        if (pool->slab_base == NULL) pool->slab_cap = 0;
+      }
+      const size_t aligned_sz = (total_sz + 31) & ~(size_t)31;
+      if (pool->slab_base != NULL &&
+          pool->slab_cap - pool->slab_used >= aligned_sz) {
+        raw = pool->slab_base + pool->slab_used;
+        pool->slab_used += aligned_sz;
+        ++pool->slab_bucket_used[idx];
+        ++pool->slab_out[idx];
+        from_slab = true;
+      }
+    }
+  }
+  if (!raw) {
+    raw = (uint8_t *)aom_memalign(32, total_sz);
+  }
   if (!raw) return NULL;
+  assert(((uintptr_t)raw & 31) == 0);
 
   PICK_MODE_CONTEXT *ctx = (PICK_MODE_CONTEXT *)raw;
   memset(ctx, 0, sizeof(*ctx));
+  ctx->from_slab = (uint8_t)from_slab;
   ctx->num_4x4_blk = num_blk;
 
   uint8_t *ptr = raw + ctx_sz;
@@ -176,14 +225,24 @@ PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
   av1_pmc_bucket_params(bsize, cm->features.allow_screen_content_tools != 0,
                         &idx, &use_palette);
   const int num_blk = 1 << idx;
-  const int num_pix = num_blk * 16;
   PmcPoolHeader *const pool = av1_pmc_pool(shared_bufs);
   if (pool != NULL) {
     PICK_MODE_CONTEXT *const ctx =
         av1_pmc_pool_pop(pool, use_palette, idx, num_blk);
     if (ctx != NULL) return ctx;
   }
-  return alloc_pmc_slow(num_pix, num_blk, use_palette != 0, shared_bufs);
+  return alloc_pmc_slow(num_blk, use_palette != 0, shared_bufs, pool);
+}
+
+PICK_MODE_CONTEXT *av1_alloc_pmc_unpooled(const struct AV1_COMP *const cpi,
+                                          BLOCK_SIZE bsize,
+                                          PC_TREE_SHARED_BUFFERS *shared_bufs) {
+  const AV1_COMMON *const cm = &cpi->common;
+  int idx, use_palette;
+  av1_pmc_bucket_params(bsize, cm->features.allow_screen_content_tools != 0,
+                        &idx, &use_palette);
+  const int num_blk = 1 << idx;
+  return alloc_pmc_slow(num_blk, use_palette != 0, shared_bufs, NULL);
 }
 
 void av1_reset_pmc(PICK_MODE_CONTEXT *ctx) {
@@ -194,7 +253,8 @@ void av1_reset_pmc(PICK_MODE_CONTEXT *ctx) {
 void av1_free_pmc(PICK_MODE_CONTEXT *ctx, int num_planes) {
   (void)num_planes;
   if (ctx == NULL) return;
-  aom_free(ctx);
+  assert(!ctx->from_slab);
+  if (!ctx->from_slab) aom_free(ctx);
 }
 
 PC_TREE *av1_alloc_pc_tree_node(BLOCK_SIZE bsize) {

@@ -67,6 +67,7 @@ typedef struct PICK_MODE_CONTEXT {
 
   int rd_mode_is_ready;  // Flag to indicate whether rd pick mode decision has
                          // been made.
+  uint8_t from_slab;
 #if CONFIG_AV1_TEMPORAL_DENOISING
   int64_t newmv_sse;
   int64_t zeromv_sse;
@@ -118,13 +119,19 @@ typedef struct SIMPLE_MOTION_DATA_TREE {
 
 typedef struct PmcPoolHeader {
   PICK_MODE_CONTEXT *pmc_free[PMC_POOL_NUM_PAL][PMC_POOL_NUM_SIZES];
+  uint8_t *slab_base;
+  size_t slab_used;
+  size_t slab_cap;
   uint8_t count[PMC_POOL_NUM_PAL][PMC_POOL_NUM_SIZES];
+  uint8_t slab_bucket_used[PMC_POOL_NUM_SIZES];  // Lifetime slab allocs/bucket.
+  uint8_t slab_out[PMC_POOL_NUM_SIZES];          // Slab PMCs currently in use.
   uint8_t has_pal_cached;
-  uint8_t pad[(32 - ((sizeof(PICK_MODE_CONTEXT *) *
-                          (PMC_POOL_NUM_PAL * PMC_POOL_NUM_SIZES) +
-                      PMC_POOL_NUM_PAL * PMC_POOL_NUM_SIZES + 1) &
-                     31)) &
-              31];
+  uint8_t pad[32 - ((sizeof(PICK_MODE_CONTEXT *) *
+                         (PMC_POOL_NUM_PAL * PMC_POOL_NUM_SIZES) +
+                     sizeof(uint8_t *) + 2 * sizeof(size_t) +
+                     PMC_POOL_NUM_PAL * PMC_POOL_NUM_SIZES +
+                     2 * PMC_POOL_NUM_SIZES + 1) &
+                    31)];
 } PmcPoolHeader;
 
 static inline uint8_t av1_pmc_max_bucket_depth(int idx) {
@@ -239,6 +246,8 @@ static inline PICK_MODE_CONTEXT *av1_pmc_pool_pop(PmcPoolHeader *pool,
   if (ctx != NULL) {
     pool->pmc_free[use_pal][idx] = av1_pmc_get_next_free(ctx);
     --pool->count[use_pal][idx];
+    assert(!use_pal || !ctx->from_slab);
+    if (ctx->from_slab) ++pool->slab_out[idx];
     av1_pmc_reset_reused(ctx, num_blk);
   }
   return ctx;
@@ -249,7 +258,21 @@ static inline void av1_pmc_pool_push(PmcPoolHeader *pool,
   if (pool != NULL) {
     const int use_pal = (ctx->color_index_map[0] != NULL);
     const int idx = av1_pmc_size_idx(ctx->num_4x4_blk);
-    if (pool->count[use_pal][idx] < av1_pmc_max_bucket_depth(idx)) {
+    if (ctx->from_slab) {
+      assert(!use_pal);
+      assert(pool->slab_out[idx] > 0);
+      assert((uintptr_t)ctx >= (uintptr_t)pool->slab_base &&
+             (uintptr_t)ctx < (uintptr_t)pool->slab_base + pool->slab_used);
+      --pool->slab_out[idx];
+      av1_pmc_set_next_free(ctx, pool->pmc_free[0][idx]);
+      pool->pmc_free[0][idx] = ctx;
+      ++pool->count[0][idx];
+      return;
+    }
+    const int limit = use_pal
+                          ? av1_pmc_max_bucket_depth(idx)
+                          : av1_pmc_max_bucket_depth(idx) - pool->slab_out[idx];
+    if (pool->count[use_pal][idx] < limit) {
       if (use_pal) pool->has_pal_cached = 1;
       av1_pmc_set_next_free(ctx, pool->pmc_free[use_pal][idx]);
       pool->pmc_free[use_pal][idx] = ctx;
@@ -257,7 +280,8 @@ static inline void av1_pmc_pool_push(PmcPoolHeader *pool,
       return;
     }
   }
-  aom_free(ctx);
+  assert(!ctx->from_slab);
+  if (!ctx->from_slab) aom_free(ctx);
 }
 
 void av1_pmc_pool_drain_pal(PmcPoolHeader *pool);
@@ -282,6 +306,11 @@ void av1_free_pc_tree_arena(struct PcTreeArena *arena);
 PICK_MODE_CONTEXT *av1_alloc_pmc(const struct AV1_COMP *const cpi,
                                  BLOCK_SIZE bsize,
                                  PC_TREE_SHARED_BUFFERS *shared_bufs);
+// Allocates a standalone heap PICK_MODE_CONTEXT outside the pool and slab
+// (for long-lived contexts such as firstpass_ctx freed via av1_free_pmc()).
+PICK_MODE_CONTEXT *av1_alloc_pmc_unpooled(const struct AV1_COMP *const cpi,
+                                          BLOCK_SIZE bsize,
+                                          PC_TREE_SHARED_BUFFERS *shared_bufs);
 void av1_reset_pmc(PICK_MODE_CONTEXT *ctx);
 void av1_free_pmc(PICK_MODE_CONTEXT *ctx, int num_planes);
 void av1_copy_tree_context(PICK_MODE_CONTEXT *dst_ctx,

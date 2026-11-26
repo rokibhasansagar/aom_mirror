@@ -1415,8 +1415,12 @@ TEST(EncodeInternal, PmcPoolAndFreePcTreeRecursive) {
   root->split[1] = &arena_child;
 
   // Drain pool buckets so returned PMCs are observable via pool->count.
+  PICK_MODE_CONTEXT *drained_4x4[128];
+  int num_drained = 0;
   while (pool->count[0][0] > 0) {
-    av1_free_pmc(av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs), 3);
+    ASSERT_LT(num_drained, 128);
+    drained_4x4[num_drained++] =
+        av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
   }
 
   av1_free_pc_tree_recursive(root, 3, 0, 0, SEARCH_PARTITION);
@@ -1446,6 +1450,9 @@ TEST(EncodeInternal, PmcPoolAndFreePcTreeRecursive) {
   EXPECT_EQ(pool->count[1][0], 0);
   EXPECT_EQ(pool->count[0][0], 1);
 
+  for (int i = 0; i < num_drained; ++i) {
+    av1_pmc_pool_push(pool, drained_4x4[i]);
+  }
   av1_free_pc_tree_arena(nullptr);
   av1_free_shared_coeff_buffer(&shared_bufs);
 }
@@ -1524,5 +1531,191 @@ TEST(EncodeInternal, AllIntraPartitionArenaAndLeafFastPath) {
   }
 }
 #endif  // !CONFIG_REALTIME_ONLY
+
+TEST(EncodeInternal, PmcPoolSlabAndLifecycle) {
+  std::unique_ptr<AV1_COMP> cpi_test(new AV1_COMP());
+  SequenceHeader seq_params = {};
+  seq_params.sb_size = BLOCK_128X128;
+  seq_params.subsampling_x = 1;
+  seq_params.subsampling_y = 1;
+  cpi_test->common.seq_params = &seq_params;
+  struct aom_internal_error_info error = {};
+  if (setjmp(error.jmp)) FAIL();
+  error.setjmp = 1;
+
+  PC_TREE_SHARED_BUFFERS shared_bufs = {};
+  av1_setup_shared_coeff_buffer(&seq_params, &shared_bufs, &error);
+  PmcPoolHeader *const pool = av1_pmc_pool(&shared_bufs);
+  ASSERT_NE(pool, nullptr);
+
+  // Lazy slab allocation: setup sets slab_cap only, leaving slab_base NULL.
+  EXPECT_EQ(pool->slab_base, nullptr);
+  EXPECT_EQ(pool->slab_used, size_t{ 0 });
+  EXPECT_EQ(pool->slab_cap, size_t{ 512 } << 10);
+
+  SequenceHeader seq64 = seq_params;
+  seq64.sb_size = BLOCK_64X64;
+  PC_TREE_SHARED_BUFFERS bufs64 = {};
+  av1_setup_shared_coeff_buffer(&seq64, &bufs64, &error);
+  PmcPoolHeader *const pool64 = av1_pmc_pool(&bufs64);
+  ASSERT_NE(pool64, nullptr);
+  EXPECT_EQ(pool64->slab_base, nullptr);
+  EXPECT_EQ(pool64->slab_cap, size_t{ 320 } << 10);
+  av1_free_shared_coeff_buffer(&bufs64);
+
+  // av1_alloc_pmc_unpooled() must bypass both pool and slab.
+  PICK_MODE_CONTEXT *unpooled =
+      av1_alloc_pmc_unpooled(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(unpooled, nullptr);
+  EXPECT_EQ(unpooled->from_slab, 0);
+  EXPECT_EQ(pool->slab_base, nullptr);
+  EXPECT_EQ(pool->slab_used, size_t{ 0 });
+
+  // First non-palette av1_alloc_pmc() lazily allocates 32-byte aligned slab.
+  PICK_MODE_CONTEXT *slab_ctx =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(slab_ctx, nullptr);
+  ASSERT_NE(pool->slab_base, nullptr);
+  EXPECT_GT(pool->slab_used, size_t{ 0 });
+  EXPECT_EQ(slab_ctx->from_slab, 1);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(slab_ctx) & 31, uintptr_t{ 0 });
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(slab_ctx->eobs[0]) & 31,
+            uintptr_t{ 0 });
+  EXPECT_EQ(pool->slab_out[0], 1);
+
+  // av1_copy_tree_context() must preserve dst_ctx->from_slab in both ways.
+  slab_ctx->rd_mode_is_ready = 1;
+  slab_ctx->rd_stats.rate = 17;
+  slab_ctx->tx_type_map[0] = 3;
+  av1_copy_tree_context(unpooled, slab_ctx);
+  EXPECT_EQ(unpooled->from_slab, 0);
+  EXPECT_EQ(unpooled->rd_stats.rate, 17);
+  unpooled->rd_stats.rate = 99;
+  av1_copy_tree_context(slab_ctx, unpooled);
+  EXPECT_EQ(slab_ctx->from_slab, 1);
+  EXPECT_EQ(slab_ctx->rd_stats.rate, 99);
+  av1_free_pmc(unpooled, 3);
+
+  // Pool push/pop must preserve from_slab and track slab_out accurately.
+  av1_pmc_pool_push(pool, slab_ctx);
+  EXPECT_EQ(pool->count[0][0], 1);
+  EXPECT_EQ(pool->slab_out[0], 0);
+  PICK_MODE_CONTEXT *unpooled_cached =
+      av1_alloc_pmc_unpooled(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_NE(unpooled_cached, nullptr);
+  EXPECT_NE(unpooled_cached, slab_ctx);
+  EXPECT_EQ(unpooled_cached->from_slab, 0);
+  EXPECT_EQ(pool->count[0][0], 1);
+  EXPECT_EQ(pool->slab_out[0], 0);
+  av1_free_pmc(unpooled_cached, 3);
+  PICK_MODE_CONTEXT *popped =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  ASSERT_EQ(popped, slab_ctx);
+  EXPECT_EQ(popped->from_slab, 1);
+  EXPECT_EQ(pool->slab_out[0], 1);
+  av1_pmc_pool_push(pool, popped);
+  EXPECT_EQ(pool->count[0][0], 1);
+  EXPECT_EQ(pool->slab_out[0], 0);
+
+  // Palette PMCs must bypass the slab so av1_pmc_pool_drain_pal() reclaims
+  // them without consuming or stranding monotonic slab memory.
+  const size_t used_before_pal = pool->slab_used;
+  cpi_test->common.features.allow_screen_content_tools = 1;
+  PICK_MODE_CONTEXT *pal_4x4 =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_4X4, &shared_bufs);
+  PICK_MODE_CONTEXT *pal_64x64 =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_64X64, &shared_bufs);
+  ASSERT_NE(pal_4x4, nullptr);
+  ASSERT_NE(pal_64x64, nullptr);
+  EXPECT_EQ(pal_4x4->from_slab, 0);
+  EXPECT_EQ(pal_64x64->from_slab, 0);
+  EXPECT_NE(pal_4x4->color_index_map[0], nullptr);
+  EXPECT_NE(pal_64x64->color_index_map[0], nullptr);
+  EXPECT_EQ(pool->slab_used, used_before_pal);
+
+  PICK_MODE_CONTEXT *pal_unpooled =
+      av1_alloc_pmc_unpooled(cpi_test.get(), BLOCK_16X16, &shared_bufs);
+  ASSERT_NE(pal_unpooled, nullptr);
+  EXPECT_EQ(pal_unpooled->from_slab, 0);
+  EXPECT_EQ(pool->slab_used, used_before_pal);
+  av1_free_pmc(pal_unpooled, 3);
+
+  av1_pmc_pool_push(pool, pal_4x4);
+  av1_pmc_pool_push(pool, pal_64x64);
+  EXPECT_EQ(pool->has_pal_cached, 1);
+  av1_pmc_pool_drain_pal(pool);
+  EXPECT_EQ(pool->has_pal_cached, 0);
+  EXPECT_EQ(pool->count[1][0], 0);
+  EXPECT_EQ(pool->count[1][8], 0);
+  EXPECT_EQ(pool->count[0][0], 1);
+  EXPECT_EQ(pool->slab_used, used_before_pal);
+
+  // Bucket overflow + reverse (heap-first) push must never orphan slab nodes.
+  cpi_test->common.features.allow_screen_content_tools = 0;
+  PICK_MODE_CONTEXT *ctxs_128[4];
+  for (int i = 0; i < 4; ++i) {
+    ctxs_128[i] = av1_alloc_pmc(cpi_test.get(), BLOCK_128X128, &shared_bufs);
+    ASSERT_NE(ctxs_128[i], nullptr);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(ctxs_128[i]) & 31, uintptr_t{ 0 });
+  }
+  EXPECT_EQ(ctxs_128[0]->from_slab, 1);
+  EXPECT_EQ(ctxs_128[1]->from_slab, 1);
+  EXPECT_EQ(ctxs_128[2]->from_slab, 0);
+  EXPECT_EQ(ctxs_128[3]->from_slab, 0);
+  EXPECT_EQ(pool->slab_bucket_used[10], 2);
+  EXPECT_EQ(pool->slab_out[10], 2);
+  for (int i = 3; i >= 0; --i) {
+    av1_pmc_pool_push(pool, ctxs_128[i]);
+  }
+  EXPECT_EQ(pool->count[0][10], 2);
+  EXPECT_EQ(pool->slab_out[10], 0);
+
+  const size_t used_after_128 = pool->slab_used;
+  PICK_MODE_CONTEXT *repop_128_0 =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_128X128, &shared_bufs);
+  PICK_MODE_CONTEXT *repop_128_1 =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_128X128, &shared_bufs);
+  ASSERT_NE(repop_128_0, nullptr);
+  ASSERT_NE(repop_128_1, nullptr);
+  EXPECT_EQ(repop_128_0->from_slab, 1);
+  EXPECT_EQ(repop_128_1->from_slab, 1);
+  EXPECT_EQ(pool->slab_used, used_after_128);
+  av1_pmc_pool_push(pool, repop_128_0);
+  av1_pmc_pool_push(pool, repop_128_1);
+
+  av1_free_shared_coeff_buffer(&shared_bufs);
+
+  // Verify slab-exhaustion heap fallback and reverse-order cleanup.
+  PC_TREE_SHARED_BUFFERS exhausted_bufs = {};
+  av1_setup_shared_coeff_buffer(&seq_params, &exhausted_bufs, &error);
+  PmcPoolHeader *const pool2 = av1_pmc_pool(&exhausted_bufs);
+  ASSERT_NE(pool2, nullptr);
+
+  PICK_MODE_CONTEXT *ctxs_8x8[130];
+  ctxs_8x8[0] = av1_alloc_pmc(cpi_test.get(), BLOCK_8X8, &exhausted_bufs);
+  ASSERT_NE(ctxs_8x8[0], nullptr);
+  EXPECT_EQ(ctxs_8x8[0]->from_slab, 1);
+  pool2->slab_cap = pool2->slab_used + 32;
+  const size_t exhausted_used = pool2->slab_used;
+  for (int i = 1; i < 130; ++i) {
+    ctxs_8x8[i] = av1_alloc_pmc(cpi_test.get(), BLOCK_8X8, &exhausted_bufs);
+    ASSERT_NE(ctxs_8x8[i], nullptr);
+    EXPECT_EQ(ctxs_8x8[i]->from_slab, 0);
+  }
+  EXPECT_EQ(pool2->slab_used, exhausted_used);
+  EXPECT_EQ(pool2->slab_bucket_used[2], 1);
+  EXPECT_EQ(pool2->slab_out[2], 1);
+  for (int i = 129; i >= 0; --i) {
+    av1_pmc_pool_push(pool2, ctxs_8x8[i]);
+  }
+  EXPECT_EQ(pool2->count[0][2], 128);
+  EXPECT_EQ(pool2->slab_out[2], 0);
+  PICK_MODE_CONTEXT *first_pop =
+      av1_alloc_pmc(cpi_test.get(), BLOCK_8X8, &exhausted_bufs);
+  ASSERT_EQ(first_pop, ctxs_8x8[0]);
+  EXPECT_EQ(first_pop->from_slab, 1);
+  av1_pmc_pool_push(pool2, first_pop);
+  av1_free_shared_coeff_buffer(&exhausted_bufs);
+}
 
 }  // namespace

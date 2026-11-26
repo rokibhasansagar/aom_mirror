@@ -988,8 +988,8 @@ void av1_init_tile_thread_data(AV1_PRIMARY *ppi, int is_first_pass) {
       if ((is_first_pass || ppi->lap_enabled) &&
           i < p_mt_info->num_mod_workers[MOD_FP]) {
         // Set up firstpass PICK_MODE_CONTEXT.
-        td->firstpass_ctx =
-            av1_alloc_pmc(ppi->cpi, BLOCK_16X16, &td->shared_coeff_buf);
+        td->firstpass_ctx = av1_alloc_pmc_unpooled(ppi->cpi, BLOCK_16X16,
+                                                   &td->shared_coeff_buf);
         if (!td->firstpass_ctx)
           aom_internal_error(&ppi->error, AOM_CODEC_MEM_ERROR,
                              "Failed to allocate PICK_MODE_CONTEXT");
