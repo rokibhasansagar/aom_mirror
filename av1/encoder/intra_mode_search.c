@@ -9,8 +9,13 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
+#include <limits.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
+#include "aom_dsp/aom_dsp_common.h"
 #include "av1/common/av1_common_int.h"
 #include "av1/common/cfl.h"
 #include "av1/common/reconintra.h"
@@ -822,6 +827,57 @@ static bool should_prune_chroma_smooth_pred_based_on_source_variance(
   return true;
 }
 
+/*!\cond */
+// Keep out-of-line to avoid duplicating CfL finish+store logic across callers.
+static AOM_NOINLINE void sby_cfl_materialize(MACROBLOCK *x, BLOCK_SIZE bsize,
+                                             TX_SIZE tx_size) {
+  assert(x != NULL);
+  assert((unsigned)bsize < BLOCK_SIZES_ALL);
+  assert((unsigned)tx_size < TX_SIZES_ALL);
+  av1_sby_cfl_finish_recon(x);
+#if !CONFIG_REALTIME_ONLY
+  cfl_store_block(&x->e_mbd, bsize, tx_size);
+#else
+  (void)bsize;
+  (void)tx_size;
+#endif
+}
+
+// Keep out-of-line to avoid duplicating the guard at both sby winner sites.
+static AOM_NOINLINE uint8_t sby_cfl_can_track(const AV1_COMP *cpi,
+                                              const MACROBLOCK *x,
+                                              const MB_MODE_INFO *mbmi) {
+  assert(cpi != NULL && x != NULL && mbmi != NULL);
+#if !CONFIG_REALTIME_ONLY
+  const AV1_COMMON *const cm = &cpi->common;
+  const MACROBLOCKD *const xd = &x->e_mbd;
+  const TxfmSearchParams *const tp = &x->txfm_search_params;
+  // Require bit-exact equivalence between WINNER_MODE_EVAL search_tx_type()
+  // and av1_encode_intra_block_plane(): active CfL RDO, winner-mode trellis/
+  // quant settings (dequant_QTX[1] >= 8 matches qstep != 0), no border-pad or
+  // non-qm-dist divergence, 8-bit non-lossless/non-skip, full in-frame edges,
+  // and non-palette mode.
+  return !cpi->sf.rt_sf.use_nonrd_pick_mode && !is_stat_generation_stage(cpi) &&
+         store_cfl_required_rdo(cm, x) &&
+         cpi->sf.winner_mode_sf.enable_winner_mode_for_coeff_opt == 1 &&
+         tp->coeff_opt_thresholds[0] == UINT_MAX &&
+         tp->coeff_opt_thresholds[1] == UINT_MAX && tp->predict_dc_level == 0 &&
+         (!cm->quant_params.using_qmatrix || tp->use_qm_dist_metric) &&
+         !cpi->do_border_pad && !is_cur_buf_hbd(xd) && xd->bd == 8 &&
+         !xd->lossless[mbmi->segment_id] && !x->seg_skip_block &&
+         x->plane[0].dequant_QTX[1] >= 8 && x->pix_to_bottom_edge >= 0 &&
+         x->pix_to_right_edge >= 0 && xd->mb_to_bottom_edge >= 0 &&
+         xd->mb_to_right_edge >= 0 &&
+         mbmi->palette_mode_info.palette_size[0] == 0;
+#else
+  (void)cpi;
+  (void)x;
+  (void)mbmi;
+  return 0;
+#endif
+}
+/*!\endcond */
+
 int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
                                     int *rate, int *rate_tokenonly,
                                     int64_t *distortion, uint8_t *skippable,
@@ -830,6 +886,9 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   MACROBLOCKD *xd = &x->e_mbd;
   MB_MODE_INFO *mbmi = xd->mi[0];
   assert(!is_inter_block(mbmi));
+  const uint8_t sby_valid = x->sby_cfl.valid;
+  x->sby_cfl.valid = 0;
+  xd->cfl.store_y = 0;
   MB_MODE_INFO best_mbmi = *mbmi;
   int64_t best_rd = INT64_MAX, this_rd;
   const ModeCosts *mode_costs = &x->mode_costs;
@@ -846,15 +905,17 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
     return INT64_MAX;
   }
 
+  // Rewrite eob == 0 tx_type_map entries upfront so last-txb IDCT and
+  // cfl_store_block() remain deferred until UV_CFL_PRED survives pruning.
+  if (sby_valid && x->sby_cfl.rewrote_txk) {
+    av1_sby_cfl_rewrite_txk(x);
+  }
   // Only store reconstructed luma when there's chroma RDO. When there's no
   // chroma RDO, the reconstructed luma will be stored in encode_superblock().
-  xd->cfl.store_y = store_cfl_required_rdo(cm, x);
-  if (xd->cfl.store_y) {
-    // Restore reconstructed luma values.
-    // TODO(chiyotsai@google.com): right now we are re-computing the txfm in
-    // this function everytime we search through uv modes. There is some
-    // potential speed up here if we cache the result to avoid redundant
-    // computation.
+  const CFL_ALLOWED_TYPE need_cfl_y = store_cfl_required_rdo(cm, x);
+  const int defer_cfl_y = need_cfl_y && sby_valid;
+  if (need_cfl_y && !defer_cfl_y) {
+    xd->cfl.store_y = 1;
     av1_encode_intra_block_plane(cpi, x, mbmi->bsize, AOM_PLANE_Y,
                                  DRY_RUN_NORMAL,
                                  cpi->optimize_seg_arr[mbmi->segment_id]);
@@ -909,6 +970,9 @@ int64_t av1_rd_pick_intra_sbuv_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
     if (uv_mode == UV_CFL_PRED) {
       if (!cfl_allowed || !intra_mode_cfg->enable_cfl_intra) continue;
       assert(!is_directional_mode);
+      if (defer_cfl_y) {
+        sby_cfl_materialize(x, mbmi->bsize, mbmi->tx_size);
+      }
       const TX_SIZE uv_tx_size = av1_get_tx_size(AOM_PLANE_U, xd);
       if (!cfl_rd_pick_alpha(x, cpi, uv_tx_size, best_rd,
                              sf->intra_sf.cfl_search_range, &tokenonly_rd_stats,
@@ -1055,6 +1119,7 @@ int av1_search_palette_mode(IntraModeSearchState *intra_search_state,
     if (intra_search_state->rate_uv_intra == INT_MAX) {
       // We have not found any good uv mode yet, so we need to search for it.
       TX_SIZE uv_tx = av1_get_tx_size(AOM_PLANE_U, xd);
+      x->sby_cfl.valid = 0;
       av1_rd_pick_intra_sbuv_mode(cpi, x, &intra_search_state->rate_uv_intra,
                                   &intra_search_state->rate_uv_tokenonly,
                                   &intra_search_state->dist_uvs,
@@ -1371,6 +1436,7 @@ int av1_search_intra_uv_modes_in_interframe(
   assert(intra_search_state->rate_uv_intra == INT_MAX);
   // If no good uv-predictor had been found, search for it.
   const TX_SIZE uv_tx = av1_get_tx_size(AOM_PLANE_U, xd);
+  x->sby_cfl.valid = 0;
   av1_rd_pick_intra_sbuv_mode(cpi, x, &intra_search_state->rate_uv_intra,
                               &intra_search_state->rate_uv_tokenonly,
                               &intra_search_state->dist_uvs,
@@ -1444,6 +1510,8 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
   MACROBLOCKD *const xd = &x->e_mbd;
   MB_MODE_INFO *const mbmi = xd->mi[0];
   assert(!is_inter_block(mbmi));
+  x->sby_cfl.valid = 0;
+  x->sby_cfl.track = 0;
   int64_t best_model_rd = INT64_MAX;
   uint8_t directional_mode_skip_mask[INTRA_MODES] = { 0 };
   // Flag to check rd of any intra mode is better than best_rd passed to this
@@ -1651,6 +1719,9 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
 
     for (int mode_idx = 0; mode_idx < x->winner_mode_count; mode_idx++) {
       *mbmi = x->winner_mode_stats[mode_idx].mbmi;
+      // Clear prior CfL state on every candidate so a non-tracked winner
+      // (such as palette mode) cannot leave an earlier candidate's valid=1.
+      x->sby_cfl.valid = 0;
       if (is_winner_mode_processing_enabled(cpi, x, mbmi, 0)) {
         // Restore color_map of palette mode before winner mode processing
         if (mbmi->palette_mode_info.palette_size[0] > 0) {
@@ -1666,10 +1737,17 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
         // If previous searches use only the default tx type/no R-D optimization
         // of quantized coeffs, do an extra search for the best tx type/better
         // R-D optimization of quantized coeffs
+        x->sby_cfl.track = sby_cfl_can_track(cpi, x, mbmi);
+        x->sby_cfl.rewrote_txk = 0;
         if (intra_block_yrd(cpi, x, bsize, bmode_costs, &best_rd, rate,
                             rate_tokenonly, distortion, skippable, &best_mbmi,
-                            ctx))
+                            ctx)) {
           best_mode_idx = mode_idx;
+        } else {
+          // Clear in case a losing candidate set valid=1 before failing RD.
+          x->sby_cfl.valid = 0;
+        }
+        x->sby_cfl.track = 0;
       }
     }
     // Copy color_map of palette mode for final winner mode
@@ -1687,8 +1765,14 @@ int64_t av1_rd_pick_intra_sby_mode(const AV1_COMP *const cpi, MACROBLOCK *x,
       // Set params for winner mode evaluation
       set_mode_eval_params(cpi, x, WINNER_MODE_EVAL);
       *mbmi = best_mbmi;
-      intra_block_yrd(cpi, x, bsize, bmode_costs, &best_rd, rate,
-                      rate_tokenonly, distortion, skippable, &best_mbmi, ctx);
+      x->sby_cfl.track = sby_cfl_can_track(cpi, x, mbmi);
+      x->sby_cfl.rewrote_txk = 0;
+      if (!intra_block_yrd(cpi, x, bsize, bmode_costs, &best_rd, rate,
+                           rate_tokenonly, distortion, skippable, &best_mbmi,
+                           ctx)) {
+        x->sby_cfl.valid = 0;
+      }
+      x->sby_cfl.track = 0;
     }
   }
   *mbmi = best_mbmi;

@@ -1804,6 +1804,8 @@ void av1_rd_use_partition(AV1_COMP *cpi, ThreadData *td, TileDataEnc *tile_data,
   BLOCK_SIZE bs_type = mib[0]->bsize;
   int use_partition_none = 0;
   x->try_merge_partition = 0;
+  x->sby_cfl.valid = 0;
+  x->sby_cfl.track = 0;
 
   if (pc_tree->none == NULL) {
     pc_tree->none = av1_alloc_pmc(cpi, bsize, &td->shared_coeff_buf);
@@ -4877,6 +4879,8 @@ static RD_STATS rd_search_for_fixed_partition(
   const AV1_COMMON *const cm = &cpi->common;
   const int num_planes = av1_num_planes(cm);
   MACROBLOCK *const x = &td->mb;
+  x->sby_cfl.valid = 0;
+  x->sby_cfl.track = 0;
   MACROBLOCKD *const xd = &x->e_mbd;
   TileInfo *const tile_info = &tile_data->tile_info;
   RD_STATS best_rdc;
@@ -5700,6 +5704,8 @@ bool av1_rd_pick_partition(AV1_COMP *const cpi, ThreadData *td,
   RD_SEARCH_MACROBLOCK_CONTEXT x_ctx;
   const TokenExtra *const tp_orig = *tp;
   PartitionSearchState part_search_state;
+  x->sby_cfl.valid = 0;
+  x->sby_cfl.track = 0;
 
   // Initialization of state variables used in partition search.
   init_partition_search_state_params(x, cpi, &part_search_state, mi_row, mi_col,
@@ -6072,6 +6078,8 @@ BEGIN_PARTITION_SEARCH:
   if (bsize == cm->seq_params->sb_size) {
     assert(best_rdc.rate < INT_MAX);
     assert(best_rdc.dist < INT64_MAX);
+    x->sby_cfl.valid = 0;
+    x->sby_cfl.track = 0;
   } else {
     assert(tp_orig == *tp);
   }

@@ -197,6 +197,14 @@ int av1_txfm_search(const AV1_COMP *cpi, MACROBLOCK *x, BLOCK_SIZE bsize,
                     RD_STATS *rd_stats, RD_STATS *rd_stats_y,
                     RD_STATS *rd_stats_uv, int mode_rate, int64_t ref_best_rd);
 
+/*!\cond */
+// Completes luma reconstruction (the skipped last-txb IDCT add) from
+// WINNER_MODE_EVAL before CfL subsampling.
+void av1_sby_cfl_finish_recon(MACROBLOCK *x);
+// Rewrites tx_type_map entries for eob == 0 luma blocks from WINNER_MODE_EVAL.
+void av1_sby_cfl_rewrite_txk(MACROBLOCK *x);
+/*!\endcond */
+
 #if defined(AOM_INTERNAL_HIDDEN_VISIBILITY) && defined(__ELF__) && \
     (defined(__GNUC__) || defined(__clang__))
 #pragma GCC visibility pop
