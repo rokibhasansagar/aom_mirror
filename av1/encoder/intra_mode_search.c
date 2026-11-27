@@ -9,7 +9,9 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <assert.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "av1/common/av1_common_int.h"
 #include "av1/common/cfl.h"
@@ -596,6 +598,32 @@ static int64_t cfl_compute_rd(const AV1_COMP *const cpi, MACROBLOCK *x,
 
 static const int cfl_dir_ls[2] = { 1, -1 };
 
+#if !CONFIG_REALTIME_ONLY
+static AOM_FORCE_INLINE int cfl_pick_plane_lbd(MACROBLOCK *x, int plane,
+                                               TX_SIZE tx_size) {
+  assert(x != NULL);
+  assert(plane == AOM_PLANE_U || plane == AOM_PLANE_V);
+  assert((unsigned)tx_size < TX_SIZES_ALL);
+  MACROBLOCKD *const xd = &x->e_mbd;
+  CFL_CTX *const cfl = &xd->cfl;
+  const CFL_PRED_TYPE pred_plane = get_cfl_pred_type(plane);
+  uint8_t dc_val;
+  if (cfl->dc_pred_is_cached[pred_plane]) {
+    dc_val = ((const uint8_t *)cfl->dc_pred_cache[pred_plane])[0];
+  } else {
+    dc_val = av1_compute_dc_val_cfl_lbd(xd, plane, tx_size);
+    if (cfl->use_dc_pred_cache) {
+      assert(tx_size_wide[tx_size] <= CFL_BUF_LINE);
+      memset(cfl->dc_pred_cache[pred_plane], dc_val, tx_size_wide[tx_size]);
+      cfl->dc_pred_is_cached[pred_plane] = true;
+    }
+  }
+  const struct macroblock_plane *const p = &x->plane[plane];
+  return av1_cfl_pick_plane_parameter_lbd(cfl->ac_buf_q3, p->src.buf,
+                                          p->src.stride, dc_val, tx_size);
+}
+#endif  // !CONFIG_REALTIME_ONLY
+
 // If cfl_search_range is CFL_MAGS_SIZE, return zero. Otherwise return the index
 // of the best alpha found using intra_model_rd().
 static int cfl_pick_plane_parameter(const AV1_COMP *const cpi, MACROBLOCK *x,
@@ -722,10 +750,31 @@ static int cfl_rd_pick_alpha(MACROBLOCK *const x, const AV1_COMP *const cpi,
   // returning to avoid the unintentional usage of cached dc pred data.
   xd->cfl.use_dc_pred_cache = true;
   // Evaluate alpha parameter of each chroma plane.
-  est_best_cfl_idx_u =
-      cfl_pick_plane_parameter(cpi, x, 1, tx_size, cfl_search_range);
-  est_best_cfl_idx_v =
-      cfl_pick_plane_parameter(cpi, x, 2, tx_size, cfl_search_range);
+#if !CONFIG_REALTIME_ONLY
+  const MB_MODE_INFO *const mbmi_cfl = xd->mi[0];
+  if (cfl_search_range < CFL_MAGS_SIZE && !is_cur_buf_hbd(xd) &&
+      !mbmi_cfl->palette_mode_info.palette_size[1] &&
+      (!cpi->do_border_pad ||
+       (x->pix_to_bottom_edge >= 0 && x->pix_to_right_edge >= 0))) {
+    assert(cfl_get_predict_lbd_fn(tx_size) != NULL);
+    const int is_ac_flat = xd->cfl.are_parameters_computed
+                               ? 0
+                               : av1_cfl_prepare_ac_lbd(&xd->cfl, tx_size);
+    if (is_ac_flat) {
+      est_best_cfl_idx_u = CFL_INDEX_ZERO;
+      est_best_cfl_idx_v = CFL_INDEX_ZERO;
+    } else {
+      est_best_cfl_idx_u = cfl_pick_plane_lbd(x, 1, tx_size);
+      est_best_cfl_idx_v = cfl_pick_plane_lbd(x, 2, tx_size);
+    }
+  } else
+#endif  // !CONFIG_REALTIME_ONLY
+  {
+    est_best_cfl_idx_u =
+        cfl_pick_plane_parameter(cpi, x, 1, tx_size, cfl_search_range);
+    est_best_cfl_idx_v =
+        cfl_pick_plane_parameter(cpi, x, 2, tx_size, cfl_search_range);
+  }
 
   if (cfl_search_range == 1) {
     // For cfl_search_range=1, further refinement of alpha is not enabled. Hence

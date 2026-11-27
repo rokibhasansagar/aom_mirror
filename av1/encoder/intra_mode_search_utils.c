@@ -13,6 +13,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "config/aom_config.h"
 #include "config/aom_dsp_rtcd.h"
@@ -21,8 +23,15 @@
 #include "aom_dsp/aom_dsp_common.h"
 #include "aom_ports/mem.h"
 
-#if HAVE_NEON
+#if HAVE_NEON || !CONFIG_REALTIME_ONLY
 #include "av1/common/enums.h"
+#endif
+
+#if !CONFIG_REALTIME_ONLY
+#include "av1/common/cfl.h"
+#endif
+
+#if HAVE_NEON
 #include "av1/common/reconintra.h"
 #include "av1/encoder/encodemb.h"
 #include "av1/encoder/hybrid_fwd_txfm.h"
@@ -129,3 +138,87 @@ int64_t av1_intra_model_rd_slow(const AV1_COMMON *cm, MACROBLOCK *const x,
   return satd_cost;
 }
 #endif  // HAVE_NEON
+
+#if !CONFIG_REALTIME_ONLY
+int av1_cfl_prepare_ac_lbd_c(CFL_CTX *cfl, TX_SIZE tx_size) {
+  assert(cfl != NULL);
+  assert((unsigned)tx_size < TX_SIZES_ALL);
+  const int w = tx_size_wide[tx_size];
+  const int h = tx_size_high[tx_size];
+  assert((w == 4 || w == 8 || w == 16 || w == 32) && h >= 4 &&
+         h <= CFL_BUF_LINE);
+  assert(cfl->buf_width > 0 && cfl->buf_height > 0);
+  if (w > cfl->buf_width || h > cfl->buf_height) {
+    cfl_pad(cfl, w, h);
+  }
+  const cfl_subtract_average_fn sub_avg = cfl_get_subtract_average_fn(tx_size);
+  assert(sub_avg != NULL);
+  sub_avg(cfl->recon_buf_q3, cfl->ac_buf_q3);
+  cfl->are_parameters_computed = 1;
+
+  // See av1_cfl_prepare_ac_lbd_avx2(): when max(|ac_q3|) <= 31, alpha_q3 = +/-1
+  // rounds scaled luma to 0 at every pixel and terminates hill-climbing at 0.
+  enum { kCflFlatAcThreshold = 31 };
+  for (int y = 0; y < h; ++y) {
+    const int16_t *const row = cfl->ac_buf_q3 + y * CFL_BUF_LINE;
+    for (int x = 0; x < w; ++x) {
+      if (abs(row[x]) > kCflFlatAcThreshold) return 0;
+    }
+  }
+  return 1;
+}
+
+int av1_cfl_pick_plane_parameter_lbd_c(const int16_t *ac_buf_q3,
+                                       const uint8_t *src, int src_stride,
+                                       uint8_t dc_val, TX_SIZE tx_size) {
+  assert(ac_buf_q3 != NULL && src != NULL);
+  assert((unsigned)tx_size < TX_SIZES_ALL);
+  const int w = tx_size_wide[tx_size];
+  const int h = tx_size_high[tx_size];
+  const int n_coeffs = tx_size_2d[tx_size];
+  assert((w == 4 || w == 8 || w == 16 || w == 32) && h >= 4 &&
+         h <= CFL_BUF_LINE);
+  const cfl_predict_lbd_fn predict_lbd = cfl_get_predict_lbd_fn(tx_size);
+  assert(predict_lbd != NULL);
+
+  DECLARE_ALIGNED(32, uint8_t, dst[32 * 32]);
+  DECLARE_ALIGNED(32, int16_t, src_diff[32 * 32]);
+  DECLARE_ALIGNED(32, tran_low_t, coeff[32 * 32]);
+  TxfmParam txfm_param;
+  txfm_param.tx_type = DCT_DCT;
+  txfm_param.tx_size = tx_size;
+  txfm_param.lossless = 0;
+  txfm_param.bd = 8;
+  txfm_param.is_hbd = 0;
+  txfm_param.tx_set_type = EXT_TX_SET_ALL16;
+
+  for (int y = 0; y < h; ++y) {
+    memset(dst + y * 32, dc_val, w);
+  }
+  aom_subtract_block(h, w, src_diff, w, src, src_stride, dst, 32);
+  av1_lowbd_fwd_txfm(src_diff, coeff, w, &txfm_param);
+  int64_t best_cfl_cost = aom_satd(coeff, n_coeffs);
+  int est_best_cfl_idx = CFL_INDEX_ZERO;
+
+  for (int si = 0; si < 2; ++si) {
+    const int dir = si ? -1 : 1;
+    for (int i = 1; i <= CFL_INDEX_ZERO; ++i) {
+      const int alpha_q3 = dir * i;
+      for (int y = 0; y < h; ++y) {
+        memset(dst + y * 32, dc_val, w);
+      }
+      predict_lbd(ac_buf_q3, dst, 32, alpha_q3);
+      aom_subtract_block(h, w, src_diff, w, src, src_stride, dst, 32);
+      av1_lowbd_fwd_txfm(src_diff, coeff, w, &txfm_param);
+      const int64_t cfl_cost = aom_satd(coeff, n_coeffs);
+      if (cfl_cost < best_cfl_cost) {
+        best_cfl_cost = cfl_cost;
+        est_best_cfl_idx = CFL_INDEX_ZERO + alpha_q3;
+      } else {
+        break;
+      }
+    }
+  }
+  return est_best_cfl_idx;
+}
+#endif  // !CONFIG_REALTIME_ONLY

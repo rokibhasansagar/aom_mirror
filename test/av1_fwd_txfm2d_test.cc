@@ -9,6 +9,7 @@
  * PATENTS file, you can obtain it at www.aomedia.org/license/patent.
  */
 
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,13 +19,19 @@
 #include <vector>
 
 #include "config/aom_config.h"
+#include "config/aom_dsp_rtcd.h"
 #include "config/av1_rtcd.h"
 
 #include "test/acm_random.h"
+#include "test/register_state_check.h"
 #include "test/util.h"
 #include "test/av1_txfm_test.h"
 #include "av1/common/av1_txfm.h"
 #include "av1/encoder/hybrid_fwd_txfm.h"
+#if CONFIG_AV1_ENCODER && !CONFIG_REALTIME_ONLY && !CONFIG_SHARED
+#include "av1/common/cfl.h"
+#include "av1/common/reconintra.h"
+#endif  // CONFIG_AV1_ENCODER && !CONFIG_REALTIME_ONLY && !CONFIG_SHARED
 
 using libaom_test::ACMRandom;
 using libaom_test::bd;
@@ -872,5 +879,331 @@ INSTANTIATE_TEST_SUITE_P(NEON, AV1HighbdFwdTxfm2dTest,
                          Combine(ValuesIn(Highbd_fwd_txfm_for_neon),
                                  Values(av1_highbd_fwd_txfm)));
 #endif  // HAVE_NEON
+
+#if CONFIG_AV1_ENCODER && !CONFIG_REALTIME_ONLY && !CONFIG_SHARED
+TEST(CflLbd, DispatchAndFallback) {
+  static constexpr TX_SIZE kCflTxSizes[] = {
+    TX_4X4,  TX_4X8,  TX_8X4,  TX_4X16,  TX_16X4,  TX_8X8,   TX_8X16,
+    TX_16X8, TX_8X32, TX_32X8, TX_16X16, TX_16X32, TX_32X16, TX_32X32,
+  };
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  DECLARE_ALIGNED(32, uint8_t, src[32 * 48]);
+  for (int i = 0; i < 32 * 48; ++i) src[i] = rnd.Rand8();
+
+  for (TX_SIZE tx_size : kCflTxSizes) {
+    const int w = tx_size_wide[tx_size];
+    const int h = tx_size_high[tx_size];
+    const cfl_subtract_average_fn sub_avg =
+        cfl_get_subtract_average_fn(tx_size);
+
+    // Flat buffer (<= kCflFlatAcThreshold = 31): both C and RTCD return 1.
+    CFL_CTX cfl_flat = {};
+    cfl_flat.buf_width = w;
+    cfl_flat.buf_height = h;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        cfl_flat.recon_buf_q3[y * CFL_BUF_LINE + x] =
+            1000 + ((y & 1) ? 31 : -31);
+      }
+    }
+    CFL_CTX cfl_flat_rtcd = cfl_flat;
+    EXPECT_EQ(av1_cfl_prepare_ac_lbd_c(&cfl_flat, tx_size), 1);
+    EXPECT_EQ(cfl_flat.are_parameters_computed, 1);
+    int rtcd_flat = -1;
+    API_REGISTER_STATE_CHECK(
+        rtcd_flat = av1_cfl_prepare_ac_lbd(&cfl_flat_rtcd, tx_size));
+    EXPECT_EQ(rtcd_flat, 1);
+    EXPECT_EQ(cfl_flat_rtcd.are_parameters_computed, 1);
+
+    // Non-flat correlated buffer: C and RTCD agree on ac_buf_q3 and alpha idx.
+    CFL_CTX cfl_c = {};
+    cfl_c.buf_width = w;
+    cfl_c.buf_height = h;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        cfl_c.recon_buf_q3[y * CFL_BUF_LINE + x] =
+            static_cast<uint16_t>(rnd.Rand8() << 3);
+      }
+    }
+    CFL_CTX cfl_rtcd = cfl_c;
+    CFL_CTX cfl_ref = cfl_c;
+    sub_avg(cfl_ref.recon_buf_q3, cfl_ref.ac_buf_q3);
+
+    const int prep_c = av1_cfl_prepare_ac_lbd_c(&cfl_c, tx_size);
+    int prep_rtcd = -1;
+    API_REGISTER_STATE_CHECK(prep_rtcd =
+                                 av1_cfl_prepare_ac_lbd(&cfl_rtcd, tx_size));
+    EXPECT_EQ(prep_c, 0);
+    EXPECT_EQ(prep_rtcd, prep_c);
+    EXPECT_EQ(cfl_c.are_parameters_computed, 1);
+    EXPECT_EQ(cfl_rtcd.are_parameters_computed, 1);
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        ASSERT_EQ(cfl_c.ac_buf_q3[y * CFL_BUF_LINE + x],
+                  cfl_ref.ac_buf_q3[y * CFL_BUF_LINE + x]);
+        ASSERT_EQ(cfl_rtcd.ac_buf_q3[y * CFL_BUF_LINE + x],
+                  cfl_ref.ac_buf_q3[y * CFL_BUF_LINE + x]);
+      }
+    }
+
+    const int pick_c = av1_cfl_pick_plane_parameter_lbd_c(cfl_c.ac_buf_q3, src,
+                                                          48, 128, tx_size);
+    int pick_rtcd = -1;
+    API_REGISTER_STATE_CHECK(pick_rtcd = av1_cfl_pick_plane_parameter_lbd(
+                                 cfl_rtcd.ac_buf_q3, src, 48, 128, tx_size));
+    EXPECT_GE(pick_c, 0);
+    EXPECT_LT(pick_c, CFL_MAGS_SIZE);
+    EXPECT_EQ(pick_rtcd, pick_c);
+  }
+}
+
+TEST(CflLbd, ComputeDcValCflLbdMatchRef) {
+  av1_init_intra_predictors();
+  static constexpr TX_SIZE kCflTxSizes[] = {
+    TX_4X4,  TX_4X8,  TX_8X4,  TX_4X16,  TX_16X4,  TX_8X8,   TX_8X16,
+    TX_16X8, TX_8X32, TX_32X8, TX_16X16, TX_16X32, TX_32X16, TX_32X32,
+  };
+  static constexpr int kSubsampling[3][2] = { { 1, 1 }, { 1, 0 }, { 0, 0 } };
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  const int stride = 65;
+  DECLARE_ALIGNED(32, uint8_t, buf[48 * 80]);
+  DECLARE_ALIGNED(32, uint8_t, ref_dst[32 * 80]);
+  uint8_t *const dst = buf + 2 * stride + 16;
+
+  for (TX_SIZE tx_size : kCflTxSizes) {
+    const int w = tx_size_wide[tx_size];
+    const int h = tx_size_high[tx_size];
+    const int right_cases[] = { w + 4, w, std::max(4, w - 4), 4, 0, -4 };
+    const int bottom_cases[] = { h + 4, h, std::max(4, h - 4), 4, 0, -4 };
+
+    for (int ss_idx = 0; ss_idx < 3; ++ss_idx) {
+      const int ss_x = kSubsampling[ss_idx][0];
+      const int ss_y = kSubsampling[ss_idx][1];
+      const int plane = (ss_idx & 1) ? AOM_PLANE_V : AOM_PLANE_U;
+      for (int have_top = 0; have_top <= 1; ++have_top) {
+        for (int have_left = 0; have_left <= 1; ++have_left) {
+          for (int r_idx = 0; r_idx < 6; ++r_idx) {
+            for (int b_idx = 0; b_idx < 6; ++b_idx) {
+              for (int x = -1; x < w; ++x) dst[-stride + x] = rnd.Rand8();
+              for (int y = 0; y < h; ++y) dst[y * stride - 1] = rnd.Rand8();
+              ref_dst[0] = 0x5a;
+
+              MACROBLOCKD xd = {};
+              YV12_BUFFER_CONFIG cur_buf = {};
+              MB_MODE_INFO mbmi = {};
+              MB_MODE_INFO *mi_ptr = &mbmi;
+              xd.cur_buf = &cur_buf;
+              xd.bd = 8;
+              xd.mi = &mi_ptr;
+              xd.chroma_up_available = have_top != 0;
+              xd.chroma_left_available = have_left != 0;
+              xd.up_available = have_top != 0;
+              xd.left_available = have_left != 0;
+              xd.plane[plane].dst.buf = dst;
+              xd.plane[plane].dst.stride = stride;
+              xd.plane[plane].subsampling_x = ss_x;
+              xd.plane[plane].subsampling_y = ss_y;
+              xd.plane[plane].width = w;
+              xd.plane[plane].height = h;
+              xd.mb_to_right_edge =
+                  (right_cases[r_idx] - w) * (1 << (3 + ss_x));
+              xd.mb_to_bottom_edge =
+                  (bottom_cases[b_idx] - h) * (1 << (3 + ss_y));
+
+              const uint8_t got_dc =
+                  av1_compute_dc_val_cfl_lbd(&xd, plane, tx_size);
+              av1_predict_intra_block(&xd, BLOCK_INVALID, 0, w, h, tx_size,
+                                      DC_PRED, 0, 0, FILTER_INTRA_MODES, dst,
+                                      stride, ref_dst, 64, 0, 0, plane);
+              ASSERT_EQ(got_dc, ref_dst[0])
+                  << w << "x" << h << " plane=" << plane << " ss=" << ss_x
+                  << "x" << ss_y << " top=" << have_top << " left=" << have_left
+                  << " right=" << right_cases[r_idx]
+                  << " bottom=" << bottom_cases[b_idx];
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+#if HAVE_AVX2 && !CONFIG_HIGHWAY
+TEST(AVX2, Av1CflPickPlaneParameterLbdMatchRef) {
+  static constexpr TX_SIZE kCflTxSizes[] = {
+    TX_4X4,  TX_4X8,  TX_8X4,  TX_4X16,  TX_16X4,  TX_8X8,   TX_8X16,
+    TX_16X8, TX_8X32, TX_32X8, TX_16X16, TX_16X32, TX_32X16, TX_32X32,
+  };
+  ACMRandom rnd(ACMRandom::DeterministicSeed());
+  const int dst_stride = 64;
+  DECLARE_ALIGNED(32, uint8_t, src_buf[32 * 64 + 16]);
+  DECLARE_ALIGNED(32, uint8_t, dst[64 * 64]);
+  DECLARE_ALIGNED(32, int16_t, src_diff[32 * 32]);
+  DECLARE_ALIGNED(32, tran_low_t, coeff[32 * 32]);
+
+  for (TX_SIZE tx_size : kCflTxSizes) {
+    const int w = tx_size_wide[tx_size];
+    const int h = tx_size_high[tx_size];
+    const int n_coeffs = tx_size_2d[tx_size];
+    const cfl_predict_lbd_fn predict_lbd = cfl_get_predict_lbd_fn(tx_size);
+    ASSERT_NE(predict_lbd, nullptr);
+    const cfl_subtract_average_fn sub_avg =
+        cfl_get_subtract_average_fn(tx_size);
+
+    for (int mode = 0; mode < 7; ++mode) {
+      // Mix tight (w), odd (37), and misaligned (src_buf + 1) src pointers.
+      const int src_stride = (mode == 1) ? w : ((mode & 1) ? 37 : 48);
+      uint8_t *const src = src_buf + ((mode & 1) ? 1 : 0);
+      CFL_CTX cfl_got = {};
+      CFL_CTX cfl_ref = {};
+      const int bw = (mode == 1 && w > 4) ? (w - 4) : w;
+      const int bh = (mode == 1 && h > 4) ? (h - 4) : h;
+      cfl_got.buf_width = bw;
+      cfl_got.buf_height = bh;
+      cfl_ref.buf_width = w;
+      cfl_ref.buf_height = h;
+      memset(cfl_got.ac_buf_q3, 0x5a, sizeof(cfl_got.ac_buf_q3));
+
+      const uint16_t base_q3 = static_cast<uint16_t>(rnd.Rand8() << 3);
+      for (int y = 0; y < bh; ++y) {
+        for (int x = 0; x < bw; ++x) {
+          uint16_t val_q3 = 0;
+          if (mode == 2) {
+            val_q3 = static_cast<uint16_t>(
+                (base_q3 >= 1 && base_q3 <= 2039)
+                    ? base_q3 + (static_cast<int>(rnd(3)) - 1)
+                    : 1000);
+          } else if (mode == 3) {
+            // Exact boundary inside kCflFlatAcThreshold (31): ac_q3 = +/-31.
+            val_q3 = static_cast<uint16_t>(1000 + ((y & 1) ? 31 : -31));
+          } else if (mode == 4) {
+            // Exact boundary above kCflFlatAcThreshold (31): ac_q3 = +/-32.
+            val_q3 = static_cast<uint16_t>(1000 + ((y & 1) ? 32 : -32));
+          } else if (mode == 6) {
+            // Structured spatial frequencies to catch vertical row
+            // permutations.
+            val_q3 = static_cast<uint16_t>(
+                ((y * 17 + x * 11 + static_cast<int>(rnd(16))) & 0x7f) << 3);
+          } else {
+            val_q3 = static_cast<uint16_t>(rnd.Rand8() << 3);
+          }
+          cfl_got.recon_buf_q3[y * CFL_BUF_LINE + x] = val_q3;
+        }
+      }
+      for (int y = 0; y < h; ++y) {
+        const int sy = (y < bh) ? y : (bh - 1);
+        for (int x = 0; x < w; ++x) {
+          const int sx = (x < bw) ? x : (bw - 1);
+          cfl_ref.recon_buf_q3[y * CFL_BUF_LINE + x] =
+              cfl_got.recon_buf_q3[sy * CFL_BUF_LINE + sx];
+        }
+      }
+
+      int got_flat = -1;
+      API_REGISTER_STATE_CHECK(
+          got_flat = av1_cfl_prepare_ac_lbd_avx2(&cfl_got, tx_size));
+      sub_avg(cfl_ref.recon_buf_q3, cfl_ref.ac_buf_q3);
+      for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+          ASSERT_EQ(cfl_got.ac_buf_q3[y * CFL_BUF_LINE + x],
+                    cfl_ref.ac_buf_q3[y * CFL_BUF_LINE + x])
+              << w << "x" << h << " mode=" << mode << " y=" << y << " x=" << x;
+        }
+        for (int x = w; x < CFL_BUF_LINE; ++x) {
+          ASSERT_EQ(cfl_got.ac_buf_q3[y * CFL_BUF_LINE + x], 0x5a5a);
+        }
+      }
+      for (int y = h; y < CFL_BUF_LINE; ++y) {
+        for (int x = 0; x < CFL_BUF_LINE; ++x) {
+          ASSERT_EQ(cfl_got.ac_buf_q3[y * CFL_BUF_LINE + x], 0x5a5a);
+        }
+      }
+      if (mode == 2 || mode == 3) {
+        EXPECT_EQ(got_flat, 1) << w << "x" << h << " mode=" << mode;
+      } else if (mode == 4) {
+        EXPECT_EQ(got_flat, 0) << w << "x" << h << " mode=" << mode;
+      }
+
+      uint8_t dc_val = rnd.Rand8();
+      if (mode == 5) {
+        // Extreme 0/255 checkerboard residuals to stress non-wrapping bounds.
+        dc_val = (static_cast<int>(tx_size) & 1) ? 0 : 255;
+        for (int y = 0; y < h; ++y) {
+          for (int x = 0; x < w; ++x) {
+            src[y * src_stride + x] = ((x ^ y) & 1) ? 255 : 0;
+          }
+        }
+      } else if (mode == 6) {
+        dc_val = 128;
+        const int target_alpha = (static_cast<int>(tx_size) & 1) ? 5 : -6;
+        for (int y = 0; y < h; ++y) {
+          for (int x = 0; x < w; ++x) {
+            const int pred =
+                dc_val +
+                ROUND_POWER_OF_TWO_SIGNED(
+                    target_alpha * cfl_ref.ac_buf_q3[y * CFL_BUF_LINE + x], 6) +
+                (static_cast<int>(rnd(5)) - 2);
+            src[y * src_stride + x] =
+                static_cast<uint8_t>(std::max(0, std::min(255, pred)));
+          }
+        }
+      } else {
+        for (int y = 0; y < h; ++y) {
+          for (int x = 0; x < w; ++x) {
+            src[y * src_stride + x] = rnd.Rand8();
+          }
+        }
+      }
+
+      int got_idx = -1;
+      API_REGISTER_STATE_CHECK(
+          got_idx = av1_cfl_pick_plane_parameter_lbd_avx2(
+              cfl_got.ac_buf_q3, src, src_stride, dc_val, tx_size));
+
+      TxfmParam txfm_param = {};
+      txfm_param.tx_type = DCT_DCT;
+      txfm_param.tx_size = tx_size;
+      txfm_param.lossless = 0;
+      txfm_param.bd = 8;
+      txfm_param.is_hbd = 0;
+      txfm_param.tx_set_type = EXT_TX_SET_ALL16;
+
+      for (int y = 0; y < h; ++y) {
+        memset(dst + y * dst_stride, dc_val, w);
+      }
+      aom_subtract_block(h, w, src_diff, w, src, src_stride, dst, dst_stride);
+      av1_lowbd_fwd_txfm(src_diff, coeff, w, &txfm_param);
+      int64_t best_cfl_cost = aom_satd(coeff, n_coeffs);
+      int ref_idx = CFL_INDEX_ZERO;
+
+      for (int si = 0; si < 2; ++si) {
+        const int dir = si ? -1 : 1;
+        for (int i = 1; i <= CFL_INDEX_ZERO; ++i) {
+          const int alpha_q3 = dir * i;
+          for (int y = 0; y < h; ++y) {
+            memset(dst + y * dst_stride, dc_val, w);
+          }
+          predict_lbd(cfl_ref.ac_buf_q3, dst, dst_stride, alpha_q3);
+          aom_subtract_block(h, w, src_diff, w, src, src_stride, dst,
+                             dst_stride);
+          av1_lowbd_fwd_txfm(src_diff, coeff, w, &txfm_param);
+          const int64_t cfl_cost = aom_satd(coeff, n_coeffs);
+          if (cfl_cost < best_cfl_cost) {
+            best_cfl_cost = cfl_cost;
+            ref_idx = CFL_INDEX_ZERO + alpha_q3;
+          } else {
+            break;
+          }
+        }
+      }
+      ASSERT_EQ(got_idx, ref_idx) << w << "x" << h << " mode=" << mode;
+      if (got_flat) {
+        ASSERT_EQ(got_idx, CFL_INDEX_ZERO) << w << "x" << h << " flat mode";
+      }
+    }
+  }
+}
+#endif  // HAVE_AVX2 && !CONFIG_HIGHWAY
+#endif  // CONFIG_AV1_ENCODER && !CONFIG_REALTIME_ONLY && !CONFIG_SHARED
 
 }  // namespace
