@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "22160b88_ea815664",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 4
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 32923
+      },
+      "writtenOn": "2026-11-27T05:54:26Z",
+      "side": 1,
+      "message": "This CL adds a framework to configure sub-pel search methods independently across different sub-pel motion search caller sites. In the parent code, mv_sf.subpel_search_method and the corresponding function pointer find_fractional_mv_step were used to configure the sub-pel search method uniformly across all sites. This CL converts them into arrays indexed by SUBPEL_SEARCH_CASE, enabling independent tuning across caller sites.\n\nThe separate TPL and TF sub-pel search speed features (tpl_sf.subpel_search_method, hl_sf.tf_subpel_search_method, and their dedicated function pointers), introduced in https://aomedia-review.googlesource.com/c/aom/+/221701, have been removed, with their functionality incorporated into the new framework.\n\nThis is a bit-exact change. \n\nPlease review.",
+      "revId": "65e5c4759c28d1ecb3e1f5085be52b5672c2f183",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    }
+  ]
+}
