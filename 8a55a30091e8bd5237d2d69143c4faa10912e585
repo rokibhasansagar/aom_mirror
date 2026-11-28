@@ -181,6 +181,24 @@
       "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "0e9e0626_0b989a4c",
+        "filename": "av1/encoder/x86/av1_fwd_txfm2d_avx2.c",
+        "patchSetId": 8
+      },
+      "lineNbr": 1411,
+      "author": {
+        "id": 7060
+      },
+      "writtenOn": "2026-11-28T00:13:14Z",
+      "side": 1,
+      "message": "Follow-up with empirical numbers (Clang 21.1.8 -O3 -mavx2, AMD EPYC 7B13, bit-exact): we prototyped register-level AOM_FORCE_INLINE butterfly helpers (fdct16_even_btf_avx2 / fdct16_odd_btf_avx2 + 6-step fadst16 helpers, no buf[16] staging array, -292 LOC). Because fdct16_even_btf_avx2 keeps outputs {0, 8, 4, 12} live across the second half instead of storing them mid-butterfly, Clang adds +64B stack and +4 spills (12-\u003e16 sp_ops) in all three fdct16x16_{col_cb13,row_cb12,cb13}_avx2 kernels and +96 B .text, slowing 32x16 DCT_DCT by +16.36% (385-\u003e448 us), 16x32 MIXED by +6.86% (192.5-\u003e205.7 ns), and 720p_niklas_good 8T by +1.80% (16.673-\u003e16.972 s, 8 paired reps). Also verified PS 9 vs PS 8 head-to-head (6 paired reps, isolated cores): 1080p_4f_ai 1T -0.06%, 720p_ai 1T -0.07%, and _mm256_loadu_si256 vs _mm256_load_si256 has zero overhead (-0.53% / +0.11% / +0.16%). Keeping PS 9 unrolled as-is; ready for another look!",
+      "parentUuid": "29d4d020_43dffb64",
+      "revId": "8a55a30091e8bd5237d2d69143c4faa10912e585",
+      "serverId": "e5514cf8-2d6e-3e29-adb4-24cd6dde4bf0"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "ba40ebc5_c2067f49",
